@@ -12,7 +12,7 @@ internal sealed record TerrariaMenuSnapshot(
     string? Text, string? Seed, bool CanSubmit, bool[]? SpecialSeeds,
     IReadOnlyDictionary<string, int> PlayerValues, int[] KeyboardWords, string Detail, PointF? MousePosition = null, float UiScale = 1f,
     int? TextMaximumLength = null, IReadOnlyList<string>? SecretSeeds = null, string? SpecialSeedLayoutError = null,
-    string? ActivePlayerPath = null, Size ScreenSize = default, bool MouseReleased = true)
+    string? ActivePlayerPath = null, Size ScreenSize = default, bool MouseReleased = true, string? ActiveWorldPath = null)
 {
     public bool Ready => Valid && Page != TerrariaMenuPage.Unknown && !LayoutDirty && ClickDisabledMs <= 0 &&
         !MouseDown && (!UsesMenuUi || !UiMouseDown);
@@ -198,6 +198,7 @@ internal sealed class TerrariaMenuStateReader
         return new(true, page, state, dirty, disabled, down, wasDown, hover, lastDown, width, gameMode, evil,
             difficulty, category, text, seed, canSubmit, seeds, playerValues, keys,
             $"mode={mode}; page={page}; state=0x{state.ToInt64():X}; dirty={dirty}; disabledMs={disabled:F0}; mouse={down}/{wasDown}; released={mouseReleased}; hover=0x{hover.ToInt64():X}; lastDown=0x{lastDown.ToInt64():X}; cursor={mousePosition}; uiScale={uiScale}; gameScreen={screenSize}; width={width}; gameMode={gameMode}; evil={evil}; category={category}; playerDifficulty={difficulty}; canSubmit={canSubmit}; input={text}; maxInput={textMaximumLength}; seed={seed}; specials={(seeds is null ? "unreadable" : string.Join(",", seeds))}; secrets={(secretSeeds is null ? "unreadable" : string.Join("|", secretSeeds))}; layoutError={specialSeedLayoutError}; activePlayer={activePlayerPath}",
-            mousePosition, uiScale, textMaximumLength, secretSeeds, specialSeedLayoutError, activePlayerPath, screenSize, mouseReleased);
+            mousePosition, uiScale, textMaximumLength, secretSeeds, specialSeedLayoutError, activePlayerPath, screenSize, mouseReleased,
+            page is TerrariaMenuPage.Generating or TerrariaMenuPage.WorldSelect ? Text(worldData, "FileData._path") : null);
     }
 }

@@ -44,8 +44,8 @@ internal static class ApplicationFlowTests
         ApplicationUpdate applied = controller.HandleSystemEvent(new ControlCommandSystemEvent(AppCommand.ApplySettings(changed)));
         Check.Equal(changed.General.AlwaysOnTop, controller.Settings.General.AlwaysOnTop);
         Check.True(applied.Effects.OfType<SaveSettingsEffect>().Any());
-        Check.True(applied.Effects.OfType<SubmitRuntimeCommandEffect>().Count() >= 2);
-        Check.True(applied.DisplayInvalidations.Any(item => item.Level == DisplayRefreshLevel.FullRebuild));
+        Check.Equal(0, applied.Effects.OfType<SubmitRuntimeCommandEffect>().Count());
+        Check.True(applied.DisplayInvalidations.Any(item => item.Level == DisplayRefreshLevel.DisplaySettings));
 
         RuntimeRunSnapshot runtimeBeforeRaceUpdate = controller.ViewState.RuntimeSnapshot;
         RaceSettings raceSettings = AppSettingsCloner.CloneRaceSettings(controller.BaseSettings.Race);

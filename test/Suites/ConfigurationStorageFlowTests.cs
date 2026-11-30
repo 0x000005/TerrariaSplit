@@ -201,26 +201,18 @@ internal static class ConfigurationStorageFlowTests
         settings.Comparison.ActiveReferenceSplitSet = routeAReference.Name;
 
         SettingsNormalizer.Normalize(settings);
-        Check.Equal("00:20", routeBReference.Splits[routeBKey]);
+        RouteComparisonService.Capture(settings);
+        string routeAId = settings.Route.ActiveRouteId;
         Check.True(repository.Save(settings).Succeeded);
-        Check.Equal(
-            "00:20",
-            splitSets.LoadReferenceSets().Single(set => set.Name == routeBReference.Name).Splits[routeBKey]);
-
+        Check.True(RoutePresetService.Add(settings.Route, "B"));
         settings.Route.SplitRoute = [routeBEntry];
-        SettingsNormalizer.Normalize(settings);
-        Check.Equal("00:10", routeAReference.Splits[routeAKey]);
-        Check.Equal("00:20", routeBReference.Splits[routeBKey]);
-
+        RouteComparisonService.Select(settings);
+        settings.Comparison.ReferenceSplitSets = [routeBReference];
         settings.Comparison.ActiveReferenceSplitSet = routeBReference.Name;
-
-        SettingsNormalizer.Normalize(settings);
-        Check.Equal("00:20", routeBReference.Splits[routeBKey]);
-        Check.Equal("00:10", routeAReference.Splits[routeAKey]);
         Check.True(repository.Save(settings).Succeeded);
         Check.Equal(
-            "00:10",
-            splitSets.LoadReferenceSets().Single(set => set.Name == routeAReference.Name).Splits[routeAKey]);
+            "0:10.00",
+            splitSets.ForRoute(routeAId).LoadReferenceSets(false).Single(set => set.Name == routeAReference.Name).Splits[routeAKey]);
     }
 
     private static void PersonalBestModePreservesReferenceEdits()
@@ -230,6 +222,7 @@ internal static class ConfigurationStorageFlowTests
         var repository = new AppSettingsRepository(paths);
         AppSettings settings = AppSettingsDefaults.Create();
         settings.Comparison.UsePersonalBestAsReferenceTime = true;
+        string key = SplitConditionDataRows.BuildKeys(settings).First();
         settings.Comparison.ReferenceSplitSets =
         [
             new ReferenceSplitSet
@@ -237,7 +230,7 @@ internal static class ConfigurationStorageFlowTests
                 Name = "Edited WR",
                 Splits = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
                 {
-                    ["split:edited"] = "00:30"
+                    [key] = "00:30"
                 }
             }
         ];
@@ -248,7 +241,7 @@ internal static class ConfigurationStorageFlowTests
         AppSettings loaded = new AppSettingsRepository(paths).Load();
         ReferenceSplitSet edited = loaded.Comparison.ReferenceSplitSets
             .Single(set => set.Name == "Edited WR");
-        Check.Equal("00:30", edited.Splits["split:edited"]);
+        Check.Equal("0:30.00", edited.Splits[key]);
         Check.True(loaded.Comparison.UsePersonalBestAsReferenceTime);
     }
 
@@ -256,11 +249,14 @@ internal static class ConfigurationStorageFlowTests
     {
         using var directory = new TestDirectory();
         var paths = new AppContextRuntimeDataPaths(directory.Path);
-        Directory.CreateDirectory(paths.DataDirectory);
-        File.WriteAllText(paths.ReferenceTimesDirectory, "blocks directory creation");
+        AppSettings settings = AppSettingsDefaults.Create();
+        RouteComparisonService.Capture(settings);
+        string referenceDirectory = new SplitTimeSetRepository(paths).ForRoute(settings.Route.ActiveRouteId).ReferenceDirectory;
+        Directory.CreateDirectory(Path.GetDirectoryName(referenceDirectory)!);
+        File.WriteAllText(referenceDirectory, "blocks directory creation");
         var repository = new AppSettingsRepository(paths);
 
-        OperationResult result = repository.Save(AppSettingsDefaults.Create());
+        OperationResult result = repository.Save(settings);
 
         Check.True(result.Failed);
         Check.True(result.Message.Contains(

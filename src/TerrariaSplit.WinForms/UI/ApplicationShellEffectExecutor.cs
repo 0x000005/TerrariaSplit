@@ -108,7 +108,11 @@ internal sealed class ApplicationShellEffectExecutor
                 {
                     showSettingsSaveFailure(saveResult);
                 }
-                else AppLog.Event(LogLevel.Information, "Storage", "settings.saved");
+                else
+                {
+                    AppLog.Event(LogLevel.Information, "Storage", "settings.saved");
+                    publishSystemEvent(new SettingsSavedSystemEvent(save.Settings));
+                }
                 break;
             case ShowPersistenceFailureEffect failure:
                 showSettingsSaveFailure(failure.Result);
@@ -149,7 +153,7 @@ internal sealed class ApplicationShellEffectExecutor
                 queueRaceProgressReports(queueRaceProgress.RunStarted, queueRaceProgress.RunCompleted);
                 break;
             case RecordRunStatisticsEffect recordRun:
-                OperationResult recordResult = runFinalization.RecordStatistics(recordRun.Statuses);
+                OperationResult recordResult = runFinalization.RecordStatistics(recordRun.Statuses, recordRun.RouteId, recordRun.Route);
                 if (recordResult.Failed)
                 {
                     showSettingsSaveFailure(recordResult);

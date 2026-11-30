@@ -1,6 +1,5 @@
 using System.Windows;
 using System.Windows.Controls;
-using TerrariaSplit.UI.Wpf.Controls;
 using WpfButton = System.Windows.Controls.Button;
 using WpfHorizontalAlignment = System.Windows.HorizontalAlignment;
 using WpfOrientation = System.Windows.Controls.Orientation;
@@ -13,7 +12,7 @@ internal sealed class WpfAboutSettingsPage : WpfSettingsPageBase
     private readonly IApplicationUpdateService updateService;
     private readonly TextBlock versionValue = new();
     private readonly WpfProgressBar progressBar = new();
-    private SettingCard updateCard = null!;
+    private TextBlock updateStatus = null!;
     private WpfButton updateButton = null!;
     private CancellationTokenSource? operationCancellation;
     private long operationGeneration;
@@ -75,7 +74,7 @@ internal sealed class WpfAboutSettingsPage : WpfSettingsPageBase
         parent.Children.Add(productCard);
 
         // Updates card
-        updateCard = WpfSettingsUi.CreateCard(
+        var updateCard = WpfSettingsUi.CreateCard(
             Localize("Updates"),
             out StackPanel updateBody,
             contentPadding: new Thickness(14, 10, 14, 12));
@@ -92,6 +91,9 @@ internal sealed class WpfAboutSettingsPage : WpfSettingsPageBase
         updateButton.HorizontalAlignment = WpfHorizontalAlignment.Left;
         updateButton.Click += async (_, _) => await CheckAndUpdateAsync();
         updateBody.Children.Add(updateButton);
+        updateStatus = WpfSettingsUi.CreateMutedText(string.Empty, new Thickness(0, 8, 0, 0));
+        updateStatus.Visibility = Visibility.Collapsed;
+        updateBody.Children.Add(updateStatus);
 
         parent.Children.Add(updateCard);
     }
@@ -113,7 +115,7 @@ internal sealed class WpfAboutSettingsPage : WpfSettingsPageBase
             }
 
             ApplicationUpdateRelease release = result.Release;
-            updateCard.Subtitle = string.Format(
+            updateStatus.Text = string.Format(
                 Localize("Version {0} is available."),
                 release.Version.ToString(4));
             bool confirmed = Dialogs.Confirm(
@@ -131,7 +133,7 @@ internal sealed class WpfAboutSettingsPage : WpfSettingsPageBase
             SetBusy(Localize("Downloading update..."), showProgress: true);
             var progress = new Progress<ApplicationUpdateProgress>(p => ReportProgress(generation, p));
             PreparedApplicationUpdate prepared = await updateService.PrepareAsync(release, progress, token);
-            updateCard.Subtitle = Localize("Update verified. Preparing to restart...");
+            updateStatus.Text = Localize("Update verified. Preparing to restart...");
             progressBar.Value = 0;
             if (!Owner.RequestApplicationUpdate(prepared))
             {
@@ -170,7 +172,7 @@ internal sealed class WpfAboutSettingsPage : WpfSettingsPageBase
         if (progress.Verifying)
         {
             progressBar.Value = 0;
-            updateCard.Subtitle = Localize("Verifying update...");
+            updateStatus.Text = Localize("Verifying update...");
             return;
         }
 
@@ -178,7 +180,7 @@ internal sealed class WpfAboutSettingsPage : WpfSettingsPageBase
         {
             int percent = (int)Math.Clamp(progress.BytesReceived * 100 / progress.TotalBytes.Value, 0, 100);
             progressBar.Value = percent;
-            updateCard.Subtitle = string.Format(Localize("Downloading update... {0}%"), percent);
+            updateStatus.Text = string.Format(Localize("Downloading update... {0}%"), percent);
         }
         else
         {
@@ -189,7 +191,8 @@ internal sealed class WpfAboutSettingsPage : WpfSettingsPageBase
     private void SetBusy(string status, bool showProgress)
     {
         updateButton.IsEnabled = false;
-        updateCard.Subtitle = status;
+        updateStatus.Text = status;
+        updateStatus.Visibility = Visibility.Visible;
         progressBar.Visibility = showProgress ? Visibility.Visible : Visibility.Collapsed;
         progressBar.Value = 0;
     }
@@ -197,7 +200,8 @@ internal sealed class WpfAboutSettingsPage : WpfSettingsPageBase
     private void SetIdle(string status)
     {
         updateButton.IsEnabled = true;
-        updateCard.Subtitle = status;
+        updateStatus.Text = status;
+        updateStatus.Visibility = Visibility.Visible;
         progressBar.Visibility = Visibility.Collapsed;
         progressBar.Value = 0;
     }

@@ -35,6 +35,7 @@ internal static class WpfFoundationTests
         yield return TestCase.Async("wpf practice palette opens through the modal coordinator after early handle creation", TestSuite.Windows, PracticePaletteModalJourney);
         yield return TestCase.Async("wpf foreground restoration respects a native-disabled dialog owner", TestSuite.Windows, NativeModalOwnerJourney);
         yield return TestCase.Async("wpf practice palette focuses and selects all ten slots with queued top-row and numpad keys", TestSuite.Windows, PracticePaletteDigitsJourney);
+        yield return TestCase.Async("advanced seed menu skip UI preserves preferences while disabling incompatible seeds and filters", TestSuite.Windows, SeedMenuSkipSettingsJourney);
     }
 
     private static Task ThemeBundlesLoadJourney(CancellationToken cancellationToken) => StaTestHost.RunAsync(() =>
@@ -63,6 +64,39 @@ internal static class WpfFoundationTests
             }
         }
     }, cancellationToken);
+
+    private static Task SeedMenuSkipSettingsJourney(CancellationToken token) => StaTestHost.RunAsync(() =>
+    {
+        using var directory = new TestDirectory("seed-menu-skip-settings");
+        var repository = new AppSettingsRepository(new AppContextRuntimeDataPaths(directory.Path));
+        AppSettings settings = AppSettingsDefaults.Create();
+        using var window = new SettingsWindow(settings);
+        window.PageHost.Select(SettingsPageId.Automation);
+        var page = window.PageHost.GetOrCreatePage<WpfAutomationSettingsPage>(SettingsPageId.Automation);
+        Check.False(page.AutoCreateSkipAdvancedSeedMenuBox.IsChecked == true);
+        Check.False(page.AutoCreateSkipAdvancedSeedMenuBox.IsEnabled);
+        page.AutoCreateCheatsBox.IsChecked = false;
+        Check.True(page.AutoCreateSkipAdvancedSeedMenuBox.IsEnabled);
+        page.AutoCreateSkipAdvancedSeedMenuBox.IsChecked = true;
+        foreach (System.Windows.Controls.TextBox field in new[] { page.AutoCreateFixedSeedBox, page.AutoCreateSecretSeedsBox })
+        {
+            field.Text = "123";
+            Check.False(page.AutoCreateSkipAdvancedSeedMenuBox.IsEnabled);
+            Check.True(page.AutoCreateSkipAdvancedSeedMenuBox.IsChecked == true);
+            field.Text = "";
+            Check.True(page.AutoCreateSkipAdvancedSeedMenuBox.IsEnabled);
+        }
+        page.AutoCreateSpecialSeedBoxes[AutoCreateSpecialWorldSeed.Zenith].IsChecked = true;
+        Check.False(page.AutoCreateSkipAdvancedSeedMenuBox.IsEnabled);
+        page.AutoCreateSpecialSeedBoxes[AutoCreateSpecialWorldSeed.Zenith].IsChecked = false;
+        Check.True(page.AutoCreateSkipAdvancedSeedMenuBox.IsEnabled);
+        page.AutoCreateCheatsBox.IsChecked = true;
+        Check.False(page.AutoCreateSkipAdvancedSeedMenuBox.IsEnabled);
+        Check.True(window.TryApplyForTests(out _));
+        Check.True(repository.Save(window.Result).Succeeded);
+        Check.True(repository.Load().Automation.AutoCreate.SkipAdvancedSeedMenu);
+        Check.False(settings.Automation.AutoCreate.SkipAdvancedSeedMenu);
+    }, token);
 
     private static Task ModernWindowAndControlsJourney(CancellationToken cancellationToken) => StaTestHost.RunAsync(() =>
     {

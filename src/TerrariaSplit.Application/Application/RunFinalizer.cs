@@ -60,7 +60,11 @@ internal sealed class RunFinalizer
             segmentBestValues,
             segmentSnapshot,
             personalBestTimes,
-            timeSnapshot);
+            timeSnapshot,
+            routeSettings.Route.ActiveRouteId,
+            baselineSettings.Comparison.ActivePersonalBestTimeSet,
+            baselineSettings.Comparison.ActivePersonalBestSegmentSet,
+            AppSettingsCloner.CloneRouteEntries(routeSettings.Route.SplitRoute));
     }
 
     public static bool TryApplySuccessfulPlan(

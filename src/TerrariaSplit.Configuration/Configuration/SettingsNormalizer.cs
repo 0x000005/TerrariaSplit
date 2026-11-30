@@ -17,6 +17,7 @@ public static class SettingsNormalizer
         settings.General.Language = LanguageNames.Normalize(settings.General.Language);
         settings.Route.SplitRoute ??= new List<SplitRouteEntry>();
         settings.Route.Presets ??= new List<RoutePreset>();
+        settings.Route.ActiveRouteId = settings.Route.ActiveRouteId?.Trim() ?? string.Empty;
         settings.Route.ActiveRouteName = settings.Route.ActiveRouteName?.Trim() ?? string.Empty;
         settings.Comparison.ReferenceSplitSets ??= new List<ReferenceSplitSet>();
         settings.Comparison.PersonalBestTimeSets ??= new List<ReferenceSplitSet>();

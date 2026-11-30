@@ -151,7 +151,8 @@ internal static class MainShellCompositionRoot
         Action registerHotkeys,
         Func<bool> isMainHandleCreated,
         Func<Rectangle> getOwnerBounds,
-        Action<PreparedApplicationUpdate> restartForUpdate)
+        Action<PreparedApplicationUpdate> restartForUpdate,
+        Func<AppSettings, bool>? confirmSettingsChange = null)
     {
         return new SettingsShell(
             getSettings,
@@ -165,7 +166,8 @@ internal static class MainShellCompositionRoot
             registerHotkeys,
             isMainHandleCreated,
             getOwnerBounds,
-            restartForUpdate);
+            restartForUpdate,
+            confirmSettingsChange);
     }
 
     public static ApplicationShellEffectExecutor CreateEffectExecutor(

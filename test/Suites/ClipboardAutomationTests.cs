@@ -65,7 +65,7 @@ internal static class ClipboardAutomationTests
         public bool IsForeground => true;
         public int Downs, Ups;
         public Action<bool>? OnMouse;
-        public bool Position(Point point, out string detail)
+        public bool Position(Point point, out string detail, bool requireForeground = false)
         { observer.State = observer.State with { MousePosition = point }; detail = ""; return true; }
         public bool Mouse(bool down)
         {

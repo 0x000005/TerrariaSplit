@@ -10,6 +10,7 @@ internal interface ITerrariaMenuObserver : IDisposable
     TerrariaMenuSnapshot Read();
     bool TryReadButton(TerrariaMenuSnapshot menu, TerrariaMenuTarget target, out TerrariaMenuButtonPosition position, out string detail);
     Task InitializeAsync(CancellationToken cancellationToken);
+    Task PrepareWorldListAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 }
 
 internal sealed class TerrariaMenuObserver : ITerrariaMenuObserver
@@ -49,6 +50,17 @@ internal sealed class TerrariaMenuObserver : ITerrariaMenuObserver
         TerrariaRuntimeMemoryLayout shared = await TerrariaRuntimeLayoutCache.Shared.GetAsync(identity, null, cancellationToken,
             TerrariaFeature.ForegroundWorldCreation).ConfigureAwait(false);
         layout = shared.MenuAutomation ?? throw new InvalidOperationException("Shared runtime layout has no state-driven menu fields.");
+    }
+
+    public async Task PrepareWorldListAsync(CancellationToken cancellationToken)
+    {
+        // A cold game may not have loaded UIWorldListItem during the shared startup probe.
+        // Only this optional post-generation step needs those fields; ordinary clicks keep the shared cache.
+        if (layout is { } current && current.Types.GetValueOrDefault("WorldListItem") != 0 &&
+            current.Fields.TryGetValue("WorldListItemData._data", out int offset) && offset >= 0) return;
+        TerrariaRuntimeLayoutCache.Shared.TryGet(identity, out TerrariaRuntimeMemoryLayout? shared, TerrariaFeature.ForegroundWorldCreation);
+        layout = (await TerrariaRuntimeLayoutCache.Shared.GetAsync(identity, shared, cancellationToken,
+            TerrariaFeature.ForegroundWorldCreation).ConfigureAwait(false)).MenuAutomation;
     }
 
     public bool TryReadButton(TerrariaMenuSnapshot menu, TerrariaMenuTarget target, out TerrariaMenuButtonPosition position, out string detail)

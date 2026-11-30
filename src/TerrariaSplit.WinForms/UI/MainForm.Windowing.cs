@@ -153,12 +153,14 @@ internal sealed partial class MainForm : Form
             settings,
             !IsRaceRoomActive,
             settingsShell.CanSwitchSettingsFile,
+            settingsShell.CanSwitchRoute,
             !IsRaceModeActive,
             OpenStatistics,
             raceShell.OpenRaceEntryPoint,
             settingsShell.Open,
             ToggleCheats,
             settingsShell.SwitchSettingsFile,
+            settingsShell.SwitchRoute,
             Close);
     }
 

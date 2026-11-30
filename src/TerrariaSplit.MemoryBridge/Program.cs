@@ -472,6 +472,9 @@ internal static class Program
         Add("Snap", "Terraria.UI.SnapPoint", "Name", "<Id>k__BackingField");
         Add("PlayerSelect", "Terraria.GameContent.UI.States.UICharacterSelect", "_newPanel");
         Add("WorldSelect", "Terraria.GameContent.UI.States.UIWorldSelect", "_newPanel");
+        // Optional post-generation hover fields must not disable ordinary menu automation.
+        Add("WorldListItem", "Terraria.GameContent.UI.Elements.UIWorldListItem");
+        Add("WorldListItemData", "Terraria.GameContent.UI.Elements.AWorldListItem", "_data");
         Add("Character", "Terraria.GameContent.UI.States.UICharacterCreation", "_player", "_selectedPicker",
             "_charInfoCategoryButton", "_clothingStylesCategoryButton", "_pasteTemplateButton");
         Add("World", "Terraria.GameContent.UI.States.UIWorldCreation", "_optionSeed", "_secretSeedTextsEntered",

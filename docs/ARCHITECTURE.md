@@ -257,7 +257,8 @@ stateDiagram-v2
   - 支持在游戏内菜单动作（重置、一键创图、练习世界）排队并附带 `0.5s` 宽限期，避免刚退回主菜单时误触发或漏触发。
 - **`RunFinalizer`**：
   - 在 Run 完成或重置时评估累计 PB（全部已启用主分段完成且无跳过，以最后一个主分段的累计时间比较现有 PB，不限定 Boss）和单段最佳（连续无跳过主分组刷新），生成不可变 `PersonalBestFinalizationPlan`；
-  - 采用两阶段提交：先发 `FinalizePersonalBestEffect` 由外层持久化与确认，再通过 `PersonalBestFinalizationSystemEvent` 携带 `PlanId` 回传结果；若期间 `BaseSettings` 已被其他操作修改则安全拒绝覆写并提示。
+  - 开局固定路线 ID 与 PB 更新目标，收尾计划携带该归属和路线快照；先发 `FinalizePersonalBestEffect` 由外层确认与 `RouteDataRepository` 定向持久化，再通过 `PersonalBestFinalizationSystemEvent` 回传最新路线数据。结果按路线 ID 合并，不能覆盖当前其他路线；竞速完成、重置与退出均不归档历史，不产生普通 PB 计划，存储入口同时拦截竞速历史写入。
+- **设置应用**：`SettingsChangePolicy` 只比较路线身份与有效检测定义。纯显示、参考、快捷键、日志、创图等变更使用 `ApplicationViewState.WithSettings` 保留运行快照，不发送 `Reset` / `SetDefinitions`；展示元数据独立投影到快照。计时定义变化才收尾旧一局并重建检测器，旧局的 PB 目标不能取自新设置。
 - **`UiScalePatchScheduler`**：
   - 按 `2s` 重试间隔在后台线程池执行 `ITerrariaUiScalePatchApplier.TryApply()`，按 PID 记忆已打补丁的进程并监测进程存活，避免重复扫描内存。
 
@@ -322,6 +323,8 @@ sequenceDiagram
   2. **先执行存档准备**：将非收藏存档移至备份目录（或 `PreserveExistingSaves` 模式下仅采集清点快照）——**必须在世界池安装与建人之前执行**，避免误删刚安装的池中世界；
   3. 计算 `WorldPoolSignature` 并尝试 `WorldPoolInstallWorkflow.TryInstall`（若池中有匹配世界，拷贝至 Terraria `Worlds/` 目录，创建人物并停在选图界面，随后只删除私有池条目）；
   4. 若池空或未启用世界池，走 `WorldCreationMenuDriver`（若启用筛选则经 `PyramidSeedPreScreenLoop` 调用原生评估器选出合格种子）创建世界，并在 Zenith 彩蛋配置下衔接 `ZenithStarCatchAutomation` 自动接星。
+  5. 现代菜单等待生成完成并返回世界列表后，按本次世界文件路径读取 `UIWorldListItem` 下的 `Seed` 按钮真实矩形，仅悬停、不点击；世界池使用实际安装路径。等待可取消，失焦停止，定位失败只记 `WARN`，不撤销生成成功结果。`1.4.4` 保留旧流程。
+- **高级种子菜单跳过**：`AutoCreateSeedMenuPolicy` 统一控制 UI 可用性与运行时检查；`SkipAdvancedSeedMenu` 默认关闭，仅无特殊／秘密／固定种子且没有生效筛选时可用。置灰保留偏好，不清理子选项；仅改变前台菜单流程，不改变世界池签名和竞速生成。
 - **文本输入与辅助隔离**：现代菜单下的人物名、世界名与种子通过 Unicode 键盘输入并回读内存确认；人物外观模板粘贴与旧版菜单（`1.4.4.9`）文本输入经 `ClipboardBackupScope` 无损备份恢复剪贴板；所有步骤包装于 `AutomationRunner`，支持随时取消与结构化故障报告。
 
 ### 7.2 原生 ABI7 种子筛选与线程预算
@@ -376,7 +379,7 @@ sequenceDiagram
 | `WindowLayerController` + `ProgramModalWindowCoordinator` | 跨线程统一管理 `MainForm`、`TimerOverlayForm` 与所有模态弹窗的 Z-Order、`AlwaysOnTop`、Owner 链及输入拦截重定向。 |
 | `HotkeyShell` + `GlobalHotkeyManager` | 注册/释放系统级热键、映射为 `AppCommand` 并在冲突时通过 `ModernMessageDialog` 弹窗提示（设置页打开期间自动挂起）。 |
 | `AutomationShell` | 串行调度 `CreateWorldWorkflow`、`EnterWorldWorkflow` 与 WPF `PracticeWorldPaletteWindow`，管理取消令牌。 |
-| `SettingsShell` + `SettingsDialogHost` | 在独立 STA 线程管理 WPF `SettingsWindow` 打开、热键挂起、应用回调与更新重启交接。 |
+| `SettingsShell` + `SettingsDialogHost` | 在独立 STA 线程管理 WPF `SettingsWindow` 打开、热键挂起、应用回调与更新重启交接；右键路线切换复用设置快照、路线成绩选择和计时变更确认，不另建收尾路径。设置打开与竞速房间状态同时保护路线／配置切换。 |
 | `RaceShell` | 管理整个竞速模式生命周期（见第 8.2 节）。 |
 
 ### 9.2 双透明分层窗口与高性能渲染管线
@@ -403,12 +406,13 @@ sequenceDiagram
 
 - **用户数据与产物严格隔离**（通过 `IRuntimeDataPaths` / `AppContextRuntimeDataPaths` 注入，不写入 `src/` 或发布源）：
   - `Settings/`：用户配置文件（默认 `settings.json` 及自定义多配置）、`active-profile.txt` 记忆当前配置；
-  - `Data/`：拆分存储的参考时间集、累计 PB 快照集、单段最佳快照集、历史运行记录（`SplitTimeSetRepository` / `RunStatsRepository`）；`Data/routes/` 独立存放共享路线定义（`RoutePresetRepository`）；
+  - `Data/routes/`：带稳定 ID 的共享路线定义（`RoutePresetRepository`）；`Data/route-data/<Id>/`：路线的选择状态、参考、累计 PB、单段最佳和历史（`RouteDataRepository` / 路线范围的 `SplitTimeSetRepository` / `RunStatsRepository`）；
   - `Worlds/`（及世界池子目录）：练习存档、世界池索引 `world-pool.json` 与预生成 `.wld`、私有 `scratch/` 临时目录；
   - `terrariasplit.log`（客户端）与 `terrariasplit-race-server.log`（服务端）：UTF-8 JSON Lines 滚动日志（程序目录不可写时自动回退至 `%LOCALAPPDATA%\TerrariaSplit`）。
 - **持久化可靠性**：`JsonFileStore` 统一处理序列化与安全读写；`AppSettingsRepository` 启动时会验证候选配置文件合法性并在损坏时回退默认配置；保存失败一律通过 `OperationResult` 回传应用层并弹窗提示，不静默吞错。
-- **路线与配置分离**：配置保存 `Route.ActiveRouteName`，`Route.SplitRoute` 仅用于内置默认值、运行快照与竞速传输，写配置文件时移除；路线库目录在加载时通过 `Route.Presets` 提供给设置草稿，不参与 JSON 配置与竞速序列化。路线保存按加载会话的内容指纹判断实际编辑，兼容应用层克隆快照，避免陈旧的非路线设置保存回写共享路线；真实竞争编辑返回失败，阻止写入配置文件。
+- **路线与配置分离**：配置保存 `Route.ActiveRouteId` 和名称，路线定义与参考／PB 选择和内容在写配置文件时移除；路线库及其 `RouteComparisonData` 通过 `[JsonIgnore]` 提供给草稿和运行快照。路线定义及成绩分别按加载会话的内容指纹检测真实修改与竞争写入；未修改的数据不重写，草稿的实际数据编辑按原始值合并到最新 PB 快照。计时结构只用于判断是否重建本局及清理局部失效成绩，不参与存储分区。
 - **统计聚合**：`StatisticsTableBuilder` 将当前路线配置、选定参考时间集、选定运行记录及累计/单段 PB 投影为不可变 `StatisticsTableRow` 列表供 `StatisticsWindow` 展示。
+- **跨路线历史查看**：`RunHistoryRecord` 以原有名称／累计数据为基础，附带独立 `RunHistoryRoute` 快照；统计窗口汇总普通路线历史，以记录对象而非名称识别选择，切换到该记录所属路线的私有统计上下文。普通路线使用当前路线数据，已移除路线可使用归档快照；全程不提交路线切换命令或写回参考选择，已有竞速历史不列出。
 
 ---
 
@@ -455,7 +459,7 @@ sequenceDiagram
 ## 12. 测试与诊断体系（`test/`）
 
 - **自定义确定性测试宿主（`test/TerrariaSplit.Tests.csproj`）**：
-  - 入口 `test/Suites/Program.cs`（WinForms/WPF 路径通过 `StaTestHost` 在 STA 线程运行），按完整行为链组织 18 个测试套件（`CoreAndRun`、`ApplicationFlow`、`ConfigurationStorageFlow`、`CompatibilityFlow`、`Terraria1461Compatibility`、`ResourceJudgeVersion`、`MenuButtonMemory`、`ModernMenu`、`ClipboardAutomation`、`RaceFlow`、`RaceWorldUploadFlow`、`UpdateFlow`、`InfrastructureFlow`、`LoggingFlow`、`WindowsFlow`、`WpfFoundation`、`TerrariaIntegration`、`QualityGate`）；
+  - 入口 `test/Suites/Program.cs`（WinForms/WPF 路径通过 `StaTestHost` 在 STA 线程运行），按领域与平台边界组织完整行为链；`RouteDataTests` 覆盖路线成绩隔离、升级导入、局部清理、局内热更新、设置草稿与新 PB 合并、收尾归属、竞速不归档和配置切换确认；
   - 依赖真实原生 `TerrariaSplit.WorldFilter.dll` 与本机 Terraria 的高成本用例隔离在 `Native` 套件（需显式设置 `TERRARIA_SPLIT_TEST_SUITE=Native` 运行，缺少依赖时直接报失败）；
   - 支持 `$env:TERRARIA_SPLIT_TEST_FILTER` 按关键字聚焦运行。
 - **独立诊断与基准工具（`test/TerrariaSplit.Diagnostics.csproj`）**：提供启动指标（`StartupMetrics`）、筛选配额/压力测试（`FilterQuotaMetrics`、`WorldFilterStress`）、运行时内存布局探针（`RuntimeLayoutProbe`）与历史金字塔/丛林深度分析命令，输出隔离在 `test/Results/` 与 `test/Temp/`。

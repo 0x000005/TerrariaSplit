@@ -23,7 +23,7 @@ internal sealed record MenuExpectation(TerrariaMenuPage Before, TerrariaMenuPage
 internal interface IModernMenuInput
 {
     bool IsForeground { get; }
-    bool Position(Point point, out string detail);
+    bool Position(Point point, out string detail, bool requireForeground = false);
     bool Mouse(bool down);
     void Key(Keys key, bool down);
     void UnicodeText(string text);
@@ -83,7 +83,7 @@ internal sealed class ModernMenuAutomation : IPyramidVisibleSeedReader, IDisposa
             ? snapshot.Seed : null;
 
     internal async Task<TerrariaMenuSnapshot> WaitAsync(string step, Func<TerrariaMenuSnapshot, bool> predicate,
-        CancellationToken token, TimeSpan? timeout = null)
+        CancellationToken token, TimeSpan? timeout = null, TimeSpan? pollInterval = null)
     {
         var clock = Stopwatch.StartNew();
         var last = TerrariaMenuSnapshot.Unknown("No sample.");
@@ -98,9 +98,37 @@ internal sealed class ModernMenuAutomation : IPyramidVisibleSeedReader, IDisposa
                 AppLog.ForSource().LogDebug($"State-driven menu {step}; elapsedMs={clock.Elapsed.TotalMilliseconds:F0}; {last.Detail}");
                 return last;
             }
-            await delay(PollInterval, token).ConfigureAwait(false);
+            await delay(pollInterval ?? PollInterval, token).ConfigureAwait(false);
         }
         throw new TimeoutException($"{step}: expected state was not reached within {limit.TotalSeconds:F1}s. {last.Detail}");
+    }
+
+    public async Task HoverWorldSeedAsync(string? worldPath, CancellationToken token)
+    {
+        TerrariaMenuSnapshot ready = await WaitAsync("world generation complete and world list ready", s =>
+        {
+            // GenerateWorld clears generatingWorld before SaveNewWorld and the menuMode=6 -> 888 list transition.
+            // These normal saving/loading frames have no recognized menu page yet.
+            if (s.Valid && s.Page is not (TerrariaMenuPage.Unknown or TerrariaMenuPage.Generating or TerrariaMenuPage.WorldSelect))
+                throw new InvalidOperationException("Seed button hover stopped because Terraria left the world generation or selection page. " + s.Detail);
+            return s.Ready && s.Page == TerrariaMenuPage.WorldSelect;
+        }, token, TimeSpan.FromMinutes(10), TimeSpan.FromMilliseconds(100));
+        worldPath ??= ready.ActiveWorldPath;
+        if (string.IsNullOrWhiteSpace(worldPath)) throw new InvalidOperationException("Created world file path is unavailable.");
+        await observer.PrepareWorldListAsync(token);
+        var target = new TerrariaMenuTarget(TerrariaMenuButton.DisplayWorldSeed, WorldPath: worldPath);
+        TerrariaMenuButtonPosition located = default;
+        string detail = "No seed button sample.";
+        await WaitAsync("world seed button layout", s => s.Ready && s.Page == TerrariaMenuPage.WorldSelect &&
+            observer.TryReadButton(s, target, out located, out detail), token, ListTimeout);
+        token.ThrowIfCancellationRequested();
+        if (!input.IsForeground) throw new InvalidOperationException("Seed button hover stopped because Terraria lost foreground focus.");
+        if (!input.Position(located.Point, out detail, requireForeground: true)) throw new InvalidOperationException("Seed button hover failed: " + detail);
+        await WaitAsync("world seed button hover acknowledged", s => s.Ready && s.Page == TerrariaMenuPage.WorldSelect &&
+            s.CursorAt(located.Point) && s.Hover == located.Element && located.Element != IntPtr.Zero &&
+            observer.TryReadButton(s, target, out TerrariaMenuButtonPosition current, out _) &&
+            current.Element == located.Element && current.Point == located.Point, token);
+        AppLog.ForSource().LogInformation("Create world automation hovered the world seed button; worldPath={WorldPath}; {Detail}", worldPath, located.Detail);
     }
 
     public async Task ClickAsync(string step, TerrariaMenuTarget target,

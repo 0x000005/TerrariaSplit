@@ -59,7 +59,7 @@ internal sealed class WorldPoolInstallWorkflow
                 AppLog.ForSource().LogInformation(
                     $"Create world automation installed pooled world {item.WorldFileName} " +
                     $"to '{Path.GetFileName(installedPath)}' ({actualMetadata.FormatWorldOptions()}).");
-                return WorldPoolInstallResult.Installed(item);
+                return WorldPoolInstallResult.Installed(item, installedPath);
             }
 
             AppLog.ForSource().LogInformation($"Create world automation could not install pooled world {item.WorldFileName}: {message}");
@@ -81,16 +81,17 @@ internal readonly record struct WorldPoolInstallResult(
     bool Succeeded,
     WorldPoolItem? InstalledWorld,
     string UserMessage,
-    string DiagnosticMessage)
+    string DiagnosticMessage,
+    string? InstalledPath = null)
 {
     public static WorldPoolInstallResult NotInstalled()
     {
         return new WorldPoolInstallResult(true, null, string.Empty, string.Empty);
     }
 
-    public static WorldPoolInstallResult Installed(WorldPoolItem installedWorld)
+    public static WorldPoolInstallResult Installed(WorldPoolItem installedWorld, string installedPath)
     {
-        return new WorldPoolInstallResult(true, installedWorld, string.Empty, string.Empty);
+        return new WorldPoolInstallResult(true, installedWorld, string.Empty, string.Empty, installedPath);
     }
 
     public static WorldPoolInstallResult Failed(string userMessage, string diagnosticMessage)

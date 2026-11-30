@@ -23,6 +23,7 @@ internal sealed class WpfAutomationSettingsPage : WpfSettingsPageBase
     private WpfComboBox autoCreateWorldEvilBox = null!;
     private WpfTextBox autoCreateSecretSeedsBox = null!;
     private WpfTextBox autoCreateFixedSeedBox = null!;
+    private WpfCheckBox autoCreateSkipAdvancedSeedMenuBox = null!;
     private WpfCheckBox autoCreateZenithStarCatchBox = null!;
     private WpfSlider autoCreateZenithStarCatchSpeedBar = null!;
     private TextBlock autoCreateZenithStarCatchSpeedValueLabel = null!;
@@ -70,6 +71,7 @@ internal sealed class WpfAutomationSettingsPage : WpfSettingsPageBase
     internal IReadOnlyDictionary<string, ToggleButton> AutoCreateSpecialSeedBoxes => autoCreateSpecialSeedBoxes;
     internal WpfCheckBox AutoCreatePreserveExistingSavesBox => autoCreatePreserveExistingSavesBox;
     internal WpfCheckBox AutoCreateZenithStarCatchBox => autoCreateZenithStarCatchBox;
+    internal WpfCheckBox AutoCreateSkipAdvancedSeedMenuBox => autoCreateSkipAdvancedSeedMenuBox;
     internal IReadOnlyDictionary<string, ToggleButton> AutoCreateZenithStarCatchStageBoxes => autoCreateZenithStarCatchStageBoxes;
     internal WpfSlider AutoCreateZenithStarCatchSpeedBar => autoCreateZenithStarCatchSpeedBar;
     internal WpfCheckBox AutoCreateCheatsBox => autoCreateCheatsBox;
@@ -119,6 +121,7 @@ internal sealed class WpfAutomationSettingsPage : WpfSettingsPageBase
         settings.Automation.AutoCreate.SpecialSeeds = string.Join("|", AutoCreateSpecialWorldSeed.ParseList(selectedSpecialSeeds));
         settings.Automation.AutoCreate.SecretSeeds = autoCreateSecretSeedsBox.Text.Trim();
         settings.Automation.AutoCreate.FixedSeed = autoCreateFixedSeedBox.Text.Trim();
+        settings.Automation.AutoCreate.SkipAdvancedSeedMenu = autoCreateSkipAdvancedSeedMenuBox.IsChecked == true;
         settings.Automation.AutoCreate.EnableZenithStarCatch = autoCreateZenithStarCatchBox.IsChecked == true;
         settings.Automation.AutoCreate.ZenithStarCatchStopStage = GetSelectedZenithStarCatchStopStage();
         settings.Automation.AutoCreate.ZenithStarCatchSpeedSliderValue = AutoCreateZenithStarCatchSpeed.NormalizeSliderValue(
@@ -266,6 +269,9 @@ internal sealed class WpfAutomationSettingsPage : WpfSettingsPageBase
         WpfSettingsUi.AddSettingRow(body, Localize("Secret seeds"), autoCreateSecretSeedsBox);
         WpfSettingsUi.AddSettingRow(body, Localize("Fixed seed"), autoCreateFixedSeedBox);
 
+        autoCreateSkipAdvancedSeedMenuBox = WpfSettingsUi.CreateToggleSwitch(ac.SkipAdvancedSeedMenu);
+        WpfSettingsUi.AddSettingRow(body, Localize("Skip advanced seed menu"), autoCreateSkipAdvancedSeedMenuBox);
+
         // Zenith star catch
         autoCreateZenithStarCatchBox = WpfSettingsUi.CreateToggleSwitch(ac.EnableZenithStarCatch);
         autoCreateZenithStarCatchBox.Checked += (_, _) => UpdateZenithStarCatchAvailability();
@@ -312,8 +318,8 @@ internal sealed class WpfAutomationSettingsPage : WpfSettingsPageBase
         autoCreateCheatsBox.Unchecked += (_, _) => UpdatePostGenerationFilterAvailability();
 
         autoCreatePyramidFilterBox = WpfSettingsUi.CreateChipToggle(Localize("Pyramid"), ac.EnablePyramidFilter);
-        autoCreatePyramidFilterBox.Checked += (_, _) => UpdatePyramidItemAvailability();
-        autoCreatePyramidFilterBox.Unchecked += (_, _) => UpdatePyramidItemAvailability();
+        autoCreatePyramidFilterBox.Checked += (_, _) => UpdatePostGenerationFilterAvailability();
+        autoCreatePyramidFilterBox.Unchecked += (_, _) => UpdatePostGenerationFilterAvailability();
 
         autoCreateCrimsonBetweenDungeonAndSpawnBox = WpfSettingsUi.CreateChipToggle(
             Localize("Dungeon-side Crimson"),
@@ -569,6 +575,8 @@ internal sealed class WpfAutomationSettingsPage : WpfSettingsPageBase
                 Localize(item),
                 (selectedMask & AutoCreateResourceFilterItem.Mask(item)) != 0);
             autoCreateResourceItemBoxes[item] = chip;
+            chip.Checked += (_, _) => UpdatePostGenerationFilterAvailability();
+            chip.Unchecked += (_, _) => UpdatePostGenerationFilterAvailability();
             panel.Children.Add(CreateFilterRow(chip, []));
         }
 
@@ -924,6 +932,7 @@ internal sealed class WpfAutomationSettingsPage : WpfSettingsPageBase
             UpdateMinimumAvailability(autoCreateSpelunkerMinimumBoxes, supportsAdvanced);
             UpdateMinimumAvailability(autoCreateFeatherfallMinimumBoxes, supportsAdvanced);
             UpdatePyramidItemAvailability();
+            UpdateSkipAdvancedSeedMenuAvailability();
         }
         finally
         {
@@ -938,6 +947,29 @@ internal sealed class WpfAutomationSettingsPage : WpfSettingsPageBase
         {
             button.IsEnabled = supported && (value == 0 || enabled);
         }
+    }
+
+    private void UpdateSkipAdvancedSeedMenuAvailability()
+    {
+        var options = new AutoCreateWorldSettings
+        {
+            SpecialSeeds = string.Join("|", autoCreateSpecialSeedBoxes.Where(pair => pair.Value.IsChecked == true).Select(pair => pair.Key)),
+            SecretSeeds = autoCreateSecretSeedsBox.Text,
+            FixedSeed = autoCreateFixedSeedBox.Text,
+            WorldSize = GetSelectedOption(autoCreateWorldSizeBox, AutoCreateWorldSize.Small),
+            WorldEvil = GetSelectedOption(autoCreateWorldEvilBox, AutoCreateWorldEvil.Crimson),
+            EnableCheats = autoCreateCheatsBox.IsChecked == true,
+            EnablePyramidFilter = autoCreatePyramidFilterBox.IsChecked == true,
+            RequireCrimsonBetweenDungeonAndSpawn = autoCreateCrimsonBetweenDungeonAndSpawnBox.IsChecked == true,
+            JungleRouteDepth = GetSelectedJungleRouteDepth(),
+            ResourceFilterItemMask = AutoCreateResourceFilterItem.ToMask(autoCreateResourceItemBoxes.Where(pair => pair.Value.IsChecked == true).Select(pair => pair.Key)),
+            StarfuryMaximumDistance = GetSelectedMaximum(autoCreateStarfuryDistanceBoxes),
+            FinchStaffMaximumDistance = GetSelectedMaximum(autoCreateFinchStaffDistanceBoxes),
+            ResourceFilterLifeCrystalMinimum = GetSelectedMinimum(autoCreateLifeCrystalMinimumBoxes, AutoCreateResourceMinimum.LifeCrystals),
+            ResourceFilterSpelunkerPotionMinimum = GetSelectedMinimum(autoCreateSpelunkerMinimumBoxes, AutoCreateResourceMinimum.Potions),
+            ResourceFilterFeatherfallPotionMinimum = GetSelectedMinimum(autoCreateFeatherfallMinimumBoxes, AutoCreateResourceMinimum.Potions)
+        };
+        autoCreateSkipAdvancedSeedMenuBox.IsEnabled = AutoCreateSeedMenuPolicy.CanSkip(options);
     }
 
     private void SelectMinimum(int selectedMinimum, bool selected, IReadOnlyList<int> values, Dictionary<int, ToggleButton> boxes)

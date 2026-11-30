@@ -27,6 +27,8 @@ public static class SettingsRouteOverrideService
         ISettingsSnapshotFactory settingsSnapshots)
     {
         AppSettings nextSettings = settingsSnapshots.CreateSnapshot(baseSettings);
+        nextSettings.Route.ActiveRouteId = "race";
+        nextSettings.Route.ActiveRouteName = "Race";
         nextSettings.Route.SplitRoute = CloneRoute(package.SplitRoute);
         if (package.ReferenceSet is ReferenceSplitSet referenceSet)
         {

@@ -21,11 +21,15 @@ public static class AppSettingsCloner
 
     public static RoutePreset CloneRoutePreset(RoutePreset source) => new()
     {
+        Id = source.Id,
         Name = source.Name,
         SplitRoute = CloneRouteEntries(source.SplitRoute),
+        Data = source.Data?.Clone(),
         LoadedFingerprint = source.LoadedFingerprint,
         StorageSessionId = source.StorageSessionId
     };
+
+    public static ComparisonSettings CloneComparisonSettings(ComparisonSettings source) => Clone(source);
 
     public static RaceSettings CloneRaceSettings(RaceSettings source)
     {
@@ -100,6 +104,7 @@ public static class AppSettingsCloner
         source ??= new RouteSettings();
         return new RouteSettings
         {
+            ActiveRouteId = source.ActiveRouteId,
             ActiveRouteName = source.ActiveRouteName,
             Presets = (source.Presets ?? []).Select(CloneRoutePreset).ToList(),
             SplitRoute = (source.SplitRoute ?? []).Select(Clone).ToList(),
@@ -411,6 +416,7 @@ public static class AppSettingsCloner
             SpecialSeeds = source.SpecialSeeds,
             SecretSeeds = source.SecretSeeds,
             FixedSeed = source.FixedSeed,
+            SkipAdvancedSeedMenu = source.SkipAdvancedSeedMenu,
             EnableZenithStarCatch = source.EnableZenithStarCatch,
             ZenithStarCatchStopStage = source.ZenithStarCatchStopStage,
             ZenithStarCatchSpeedSliderValue = source.ZenithStarCatchSpeedSliderValue,

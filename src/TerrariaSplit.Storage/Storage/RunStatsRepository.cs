@@ -9,17 +9,17 @@ public sealed class RunStatsRepository
         this.splitTimeSets = splitTimeSets ?? new SplitTimeSetRepository();
     }
 
-    public RunStats Load()
+    public RunStats Load(string routeId = "")
     {
         return new RunStats
         {
-            LastRunSplits = splitTimeSets.LoadLatestLastRun()
+            LastRunSplits = (string.IsNullOrEmpty(routeId) ? splitTimeSets : splitTimeSets.ForRoute(routeId)).LoadLatestLastRun()
         };
     }
 
-    public void RecordRun(IReadOnlyList<SplitStatusSnapshot> statuses)
+    public void RecordRun(IReadOnlyList<SplitStatusSnapshot> statuses, string routeId = "", RunHistoryRoute? route = null)
     {
-        if (!statuses.Any(status => status.Time is not null))
+        if (routeId == "race" || route?.Id == "race" || !statuses.Any(status => status.Time is not null))
         {
             return;
         }
@@ -38,6 +38,7 @@ public sealed class RunStatsRepository
             lastRunSplits[status.Definition.Id] = TimeText.FormatRecord(splitTime);
         }
 
-        splitTimeSets.SaveLastRun(lastRunSplits, lastCompleted?.Definition.DisplayName, lastCompleted?.Time);
+        (string.IsNullOrEmpty(routeId) ? splitTimeSets : splitTimeSets.ForRoute(routeId))
+            .SaveLastRun(lastRunSplits, lastCompleted?.Definition.DisplayName, lastCompleted?.Time, route);
     }
 }

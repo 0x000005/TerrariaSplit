@@ -9,6 +9,8 @@ internal sealed class ChineseStrings : ILocalizedStringProvider
         { "Startup failed", "启动失败" },
         { "TerrariaSplit could not finish initialization and must close.", "TerrariaSplit 无法完成初始化，程序必须关闭。" },
         { "TerrariaSplit Settings", "TerrariaSplit 设置" },
+        { "The timing route has changed. End the current run and apply these settings?", "计时路线已改变。结束本局并应用设置？" },
+        { "Changing the PB file during a run applies to the next run.", "计时期间切换个人最佳文件，将从下一局生效。" },
         { "Settings cannot be saved while in a Race room.", "竞速房间内不能保存设置，请先离开房间。" },
         { "OK", "确定" },
         { "Apply", "应用" },
@@ -23,6 +25,9 @@ internal sealed class ChineseStrings : ILocalizedStringProvider
         { "New route name", "新路线名" },
         { "Too many results", "结果过多" },
         { "Data", "数据" },
+        { "Unavailable route", "已移除路线" },
+        { "Unassigned route", "未归属路线" },
+        { "No reference", "无参考" },
         { "UI", "界面" },
         { "Colors", "颜色" },
         { "Sounds", "声音" },
@@ -332,6 +337,7 @@ internal sealed class ChineseStrings : ILocalizedStringProvider
         { "Group", "组" },
         { "Settings...", "设置..." },
         { "Switch config", "切换配置" },
+        { "Switch route", "切换路线" },
         { "No config files", "没有配置文件" },
         { "Statistics...", "统计信息..." },
         { "Statistics", "统计信息" },
@@ -689,6 +695,7 @@ internal sealed class ChineseStrings : ILocalizedStringProvider
       , { "Special seeds", "\u5F69\u86CB\u79CD\u5B50" }
       , { "Secret seed / fixed seed", "\u79D8\u5BC6\u79CD\u5B50/\u56FA\u5B9A\u79CD\u5B50" }
       , { "Zenith star catch", "\u5929\u9876\u63A5\u661F" }
+      , { "Skip advanced seed menu", "跳过高级种子菜单" }
       , { "Stop after stage", "\u5728\u4EE5\u4E0B\u9636\u6BB5\u540E\u505C\u6B62" }
       , { "Catch speed", "\u63A5\u661F\u901F\u5EA6" }
       , { "Filter pyramid", "\u7B5B\u5854" }

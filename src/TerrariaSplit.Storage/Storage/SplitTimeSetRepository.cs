@@ -4,19 +4,32 @@ public sealed class SplitTimeSetRepository
 {
     private const int MaxLastRunSetsToLoad = 100;
     private readonly IRuntimeDataPaths paths;
+    private readonly string? routeDirectory;
+    private readonly bool raceScope;
 
-    public SplitTimeSetRepository(IRuntimeDataPaths? paths = null)
+    public SplitTimeSetRepository(IRuntimeDataPaths? paths = null, string? routeId = null)
     {
         this.paths = paths ?? AppContextRuntimeDataPaths.Default;
+        raceScope = routeId == "race";
+        if (!string.IsNullOrEmpty(routeId))
+        {
+            if (routeId != "race" && !Guid.TryParseExact(routeId, "N", out _)) throw new ArgumentException("Invalid route identity.", nameof(routeId));
+            routeDirectory = routeId == "race" ? Path.Combine(this.paths.DataDirectory, "race-data") : Path.Combine(this.paths.DataDirectory, "route-data", routeId);
+        }
     }
 
-    public string ReferenceDirectory => paths.ReferenceTimesDirectory;
+    public SplitTimeSetRepository ForRoute(string routeId) => new(paths, routeId);
 
-    public string LastRunDirectory => paths.LastRunTimesDirectory;
+    public string? RouteDirectory => routeDirectory;
+    internal string RoutesDirectory => paths.RoutesDirectory;
 
-    public string PersonalBestTimeDirectory => paths.PersonalBestTimesDirectory;
+    public string ReferenceDirectory => routeDirectory is null ? paths.ReferenceTimesDirectory : Path.Combine(routeDirectory, "reference-times");
 
-    public string PersonalBestSegmentDirectory => paths.PersonalBestSegmentsDirectory;
+    public string LastRunDirectory => routeDirectory is null ? paths.LastRunTimesDirectory : Path.Combine(routeDirectory, "last-times");
+
+    public string PersonalBestTimeDirectory => routeDirectory is null ? paths.PersonalBestTimesDirectory : Path.Combine(routeDirectory, "personal-best-times");
+
+    public string PersonalBestSegmentDirectory => routeDirectory is null ? paths.PersonalBestSegmentsDirectory : Path.Combine(routeDirectory, "personal-best-segments");
 
     public void EnsureDirectories()
     {
@@ -26,10 +39,10 @@ public sealed class SplitTimeSetRepository
         Directory.CreateDirectory(PersonalBestSegmentDirectory);
     }
 
-    public List<ReferenceSplitSet> LoadReferenceSets()
+    public List<ReferenceSplitSet> LoadReferenceSets(bool createDefaults = true)
     {
         List<ReferenceSplitSet> sets = LoadSets(ReferenceDirectory);
-        return sets.Count == 0 || AreReferenceSetsEmpty(sets)
+        return createDefaults && (sets.Count == 0 || AreReferenceSetsEmpty(sets))
             ? LoadAndSaveDefaultReferenceSets()
             : sets;
     }
@@ -113,14 +126,48 @@ public sealed class SplitTimeSetRepository
         return LoadSets(LastRunDirectory, newestFirst: true, MaxLastRunSetsToLoad);
     }
 
-    public void SaveLastRun(Dictionary<string, string> splits, string? lastBossName = null, TimeSpan? runDuration = null)
+    public IReadOnlyList<string> GetHistoryRouteIds()
     {
+        string directory = Path.Combine(paths.DataDirectory, "route-data");
+        var ids = Directory.Exists(directory)
+            ? Directory.EnumerateDirectories(directory).Select(Path.GetFileName).OfType<string>()
+                .Where(id => Guid.TryParseExact(id, "N", out _)).ToList()
+            : new List<string>();
+        return ids;
+    }
+
+    public List<RunHistoryRecord> LoadRunHistories()
+    {
+        if (!Directory.Exists(LastRunDirectory)) return [];
+        var records = new List<RunHistoryRecord>();
+        foreach (string path in Directory.EnumerateFiles(LastRunDirectory, "*.json").OrderByDescending(Path.GetFileName, StringComparer.OrdinalIgnoreCase))
+        {
+            RunHistoryRecord? record = JsonFileStore.Read<RunHistoryRecord>(path, "run history");
+            if (record?.Splits is null) continue;
+            if (string.IsNullOrWhiteSpace(record.Name)) record.Name = Path.GetFileNameWithoutExtension(path);
+            records.Add(record);
+        }
+        return records;
+    }
+
+    public void SaveLastRun(Dictionary<string, string> splits, string? lastBossName = null, TimeSpan? runDuration = null, RunHistoryRoute? route = null)
+    {
+        if (raceScope || route?.Id == "race") return;
         string name = BuildLastRunName(lastBossName, runDuration);
-        SaveSet(LastRunDirectory, $"{name}.json", new ReferenceSplitSet
+        Directory.CreateDirectory(LastRunDirectory);
+        string path = Path.Combine(LastRunDirectory, name + ".json");
+        if (File.Exists(path))
+        {
+            name += "-" + Guid.NewGuid().ToString("N")[..8];
+            path = Path.Combine(LastRunDirectory, name + ".json");
+        }
+        OperationResult saved = JsonFileStore.TryWrite(path, new RunHistoryRecord
         {
             Name = name,
-            Splits = new Dictionary<string, string>(splits, StringComparer.OrdinalIgnoreCase)
-        });
+            Splits = new Dictionary<string, string>(splits, StringComparer.OrdinalIgnoreCase),
+            Route = route
+        }, "run history");
+        if (saved.Failed) throw new IOException(saved.Message, saved.Exception);
     }
 
     private static List<ReferenceSplitSet> LoadSets(string directory)
@@ -403,9 +450,9 @@ public sealed class SplitTimeSetRepository
         return SanitizeFileName($"{dateTime}-{bossName}-{duration}");
     }
 
-    private static string BuildPersonalBestSnapshotName(string bossName, string? previousTime, string newTime)
+    internal static string BuildPersonalBestSnapshotName(string bossName, string? previousTime, string newTime)
     {
-        string dateTime = DateTime.Now.ToString("yyyy-MM-dd-HH-mm-ss");
+        string dateTime = DateTime.Now.ToString("yyyy-MM-dd-HH-mm-ss-fffffff");
         string normalizedBossName = string.IsNullOrWhiteSpace(bossName) ? "Unknown" : bossName.Trim();
         string oldTime = string.IsNullOrWhiteSpace(previousTime) ? "None" : previousTime.Trim();
         string normalizedNewTime = string.IsNullOrWhiteSpace(newTime) ? "Unknown" : newTime.Trim();

@@ -77,6 +77,7 @@ internal static class TestCatalog
             .Concat(ApplicationFlowTests.All())
             .Concat(ConfigurationStorageFlowTests.All())
             .Concat(RoutePresetTests.All())
+            .Concat(RouteDataTests.All())
             .Concat(SettingsInteractionTests.All())
             .Concat(TerrariaIntegrationTests.All())
             .Concat(CompatibilityFlowTests.All())

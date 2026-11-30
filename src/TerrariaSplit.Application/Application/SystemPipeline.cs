@@ -54,6 +54,8 @@ public sealed record RaceTimePenaltySystemEvent(TimeSpan Penalty) : SystemEvent;
 
 public sealed record PersonalBestFinalizationSystemEvent(PersonalBestFinalizationResult Result) : SystemEvent;
 
+public sealed record SettingsSavedSystemEvent(AppSettings Settings) : SystemEvent;
+
 public sealed record SystemState(RaceSystemState Race);
 
 public sealed record RaceSystemState(

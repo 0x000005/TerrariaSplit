@@ -10,7 +10,6 @@ namespace TerrariaSplit.UI.Wpf.Settings;
 
 internal sealed class WpfDataSettingsPage : WpfSettingsPageBase
 {
-    private readonly SplitTimeSetRepository splitTimeSets;
     private readonly Dictionary<string, WpfTextBox> splitTextBoxes = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, WpfTextBox> personalBestTimeTextBoxes = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, WpfTextBox> personalBestSegmentTextBoxes = new(StringComparer.OrdinalIgnoreCase);
@@ -28,20 +27,10 @@ internal sealed class WpfDataSettingsPage : WpfSettingsPageBase
     private StackPanel? personalBestTimeList;
     private StackPanel? personalBestSegmentList;
     private bool updatingReferenceSetSelection;
-    private bool referenceSetsLoadedForEditing;
+    private bool updatingRouteData;
     private string? referenceDataSignature;
     private string? personalBestTimeGridSignature;
     private string? personalBestSegmentGridSignature;
-
-    public WpfDataSettingsPage()
-        : this(new SplitTimeSetRepository())
-    {
-    }
-
-    internal WpfDataSettingsPage(SplitTimeSetRepository splitTimeSets)
-    {
-        this.splitTimeSets = splitTimeSets;
-    }
 
     public override SettingsPageId Id => SettingsPageId.Data;
 
@@ -59,7 +48,6 @@ internal sealed class WpfDataSettingsPage : WpfSettingsPageBase
 
     protected override FrameworkElement BuildPage(WpfSettingsPageContext context)
     {
-        referenceSetsLoadedForEditing = !Draft.Comparison.UsePersonalBestAsReferenceTime;
         return WpfSettingsUi.CreateScrollPage(content =>
         {
             AddReferenceDataSection(content);
@@ -74,7 +62,7 @@ internal sealed class WpfDataSettingsPage : WpfSettingsPageBase
         settings.Comparison.AskBeforeUpdatingPersonalBestData = askBeforeUpdatingPersonalBestDataBox.IsChecked == true;
         if (!settings.Comparison.UsePersonalBestAsReferenceTime)
         {
-            EnsureReferenceSetsLoadedForEditing();
+            RefreshReferenceSetChoices();
             SaveReferenceTextBoxes();
         }
 
@@ -103,16 +91,35 @@ internal sealed class WpfDataSettingsPage : WpfSettingsPageBase
 
     public override void OnModelChanged(SettingsModelChange change)
     {
+        if (change == SettingsModelChange.RouteChanging)
+        {
+            SaveReferenceTextBoxes();
+            SavePersonalBestTextBoxes();
+            return;
+        }
         if (change != SettingsModelChange.RouteChanged)
         {
             return;
         }
 
-        SaveReferenceTextBoxes();
-        SavePersonalBestTextBoxes();
+        updatingRouteData = true;
+        try
+        {
+            usePersonalBestAsReferenceTimeBox.IsChecked = Draft.Comparison.UsePersonalBestAsReferenceTime;
+            PopulateReferenceSetBox();
+            personalBestTimeSetBox.Items.Clear();
+            foreach (ReferenceSplitSet set in Draft.Comparison.PersonalBestTimeSets) personalBestTimeSetBox.Items.Add(set.Name);
+            personalBestTimeSetBox.SelectedItem = Draft.Comparison.ActivePersonalBestTimeSet;
+            personalBestSegmentSetBox.Items.Clear();
+            foreach (ReferenceSplitSet set in Draft.Comparison.PersonalBestSegmentSets) personalBestSegmentSetBox.Items.Add(set.Name);
+            personalBestSegmentSetBox.SelectedItem = Draft.Comparison.ActivePersonalBestSegmentSet;
+        }
+        finally { updatingRouteData = false; }
+        referenceDataSignature = personalBestTimeGridSignature = personalBestSegmentGridSignature = null;
         PopulateReferenceDataGrid();
         PopulatePersonalBestTimeGrid();
         PopulatePersonalBestSegmentGrid();
+        RefreshReferenceDataEditState();
     }
 
     private void AddReferenceDataSection(StackPanel parent)
@@ -170,6 +177,7 @@ internal sealed class WpfDataSettingsPage : WpfSettingsPageBase
             Draft.Comparison.PersonalBestTimeSets,
             PersonalBestSetService.GetActivePersonalBestTimeSet(Draft).Name,
             SwitchPersonalBestTimeSet);
+        personalBestTimeSetBox.ToolTip = Localize("Changing the PB file during a run applies to the next run.");
         WpfSettingsUi.AddSettingRow(pbBody, Localize("Active file"), personalBestTimeSetBox);
 
         personalBestTimeList = new StackPanel { Orientation = WpfOrientation.Vertical };
@@ -183,6 +191,7 @@ internal sealed class WpfDataSettingsPage : WpfSettingsPageBase
             Draft.Comparison.PersonalBestSegmentSets,
             PersonalBestSetService.GetActivePersonalBestSegmentSet(Draft).Name,
             SwitchPersonalBestSegmentSet);
+        personalBestSegmentSetBox.ToolTip = Localize("Changing the PB file during a run applies to the next run.");
         WpfSettingsUi.AddSettingRow(segBody, Localize("Active file"), personalBestSegmentSetBox);
 
         personalBestSegmentList = new StackPanel { Orientation = WpfOrientation.Vertical };
@@ -363,6 +372,7 @@ internal sealed class WpfDataSettingsPage : WpfSettingsPageBase
 
     private void SwitchPersonalBestTimeSet(object sender, SelectionChangedEventArgs e)
     {
+        if (updatingRouteData) return;
         SavePersonalBestTimeTextBoxes();
         if (personalBestTimeSetBox.SelectedItem is string selectedName)
         {
@@ -376,6 +386,7 @@ internal sealed class WpfDataSettingsPage : WpfSettingsPageBase
 
     private void SwitchPersonalBestSegmentSet(object sender, SelectionChangedEventArgs e)
     {
+        if (updatingRouteData) return;
         SavePersonalBestSegmentTextBoxes();
         if (personalBestSegmentSetBox.SelectedItem is string selectedName)
         {
@@ -487,6 +498,7 @@ internal sealed class WpfDataSettingsPage : WpfSettingsPageBase
 
     private void ToggleUsePersonalBestAsReferenceTime()
     {
+        if (updatingRouteData) return;
         bool usePersonalBest = usePersonalBestAsReferenceTimeBox.IsChecked == true;
         if (!Draft.Comparison.UsePersonalBestAsReferenceTime && usePersonalBest)
         {
@@ -496,22 +508,15 @@ internal sealed class WpfDataSettingsPage : WpfSettingsPageBase
         Draft.Comparison.UsePersonalBestAsReferenceTime = usePersonalBest;
         if (!usePersonalBest)
         {
-            EnsureReferenceSetsLoadedForEditing();
+            RefreshReferenceSetChoices();
         }
 
         RefreshReferenceDataEditState();
         Context.NotifyModelChanged(SettingsModelChange.ReferenceModeChanged);
     }
 
-    private void EnsureReferenceSetsLoadedForEditing()
+    private void RefreshReferenceSetChoices()
     {
-        if (referenceSetsLoadedForEditing)
-        {
-            return;
-        }
-
-        Draft.Comparison.ReferenceSplitSets = splitTimeSets.LoadReferenceSets();
-        referenceSetsLoadedForEditing = true;
         SettingsNormalizer.Normalize(Draft);
         PopulateReferenceSetBox();
     }

@@ -9,6 +9,7 @@ internal sealed class RoutePresetRepository(IRuntimeDataPaths paths)
     // Settings effects carry cloned snapshots. Remember each loaded catalog's last
     // successful revision without changing application-owned settings snapshots.
     private readonly Dictionary<Guid, string> savedRevisions = new();
+    private bool upgradedIdentities;
 
     public bool LoadInto(AppSettings settings, string profilePath, bool newProfile)
     {
@@ -44,7 +45,8 @@ internal sealed class RoutePresetRepository(IRuntimeDataPaths paths)
         }
 
         RoutePreset? active = route.Presets.FirstOrDefault(preset =>
-            preset.Name.Equals(route.ActiveRouteName, StringComparison.OrdinalIgnoreCase));
+            !string.IsNullOrEmpty(route.ActiveRouteId) && preset.Id == route.ActiveRouteId) ??
+            route.Presets.FirstOrDefault(preset => preset.Name.Equals(route.ActiveRouteName, StringComparison.OrdinalIgnoreCase));
         if (active is null)
         {
             shouldSave = true;
@@ -62,8 +64,11 @@ internal sealed class RoutePresetRepository(IRuntimeDataPaths paths)
             route.ActiveRouteName = active.Name;
         }
 
+        if (string.IsNullOrEmpty(active.Id)) active.Id = Guid.NewGuid().ToString("N");
+        route.ActiveRouteId = active.Id;
+        route.ActiveRouteName = active.Name;
         route.SplitRoute = AppSettingsCloner.CloneRouteEntries(active.SplitRoute);
-        return shouldSave;
+        return shouldSave || upgradedIdentities;
     }
 
     public void PrepareSave(RouteSettings route)
@@ -89,7 +94,7 @@ internal sealed class RoutePresetRepository(IRuntimeDataPaths paths)
                     return OperationResult.Failure("Invalid route name or missing route entries.");
                 }
 
-                string desired = Fingerprint(preset.SplitRoute);
+                string desired = PresetFingerprint(preset);
                 string baseline = savedRevisions.GetValueOrDefault(preset.StorageSessionId, preset.LoadedFingerprint);
                 if (desired == baseline)
                 {
@@ -100,7 +105,7 @@ internal sealed class RoutePresetRepository(IRuntimeDataPaths paths)
                 if (File.Exists(path))
                 {
                     RoutePreset? current = JsonFileStore.Read<RoutePreset>(path, "route");
-                    string actual = current?.SplitRoute is { } entries ? Fingerprint(entries) : string.Empty;
+                    string actual = current?.SplitRoute is not null ? PresetFingerprint(current) : string.Empty;
                     if (actual != desired && (string.IsNullOrEmpty(baseline) || actual != baseline))
                     {
                         return OperationResult.Failure($"Route '{preset.Name}' changed on disk. Reopen settings before editing it.");
@@ -142,6 +147,7 @@ internal sealed class RoutePresetRepository(IRuntimeDataPaths paths)
     private List<RoutePreset> Load()
     {
         Directory.CreateDirectory(paths.RoutesDirectory);
+        upgradedIdentities = false;
         var presets = new List<RoutePreset>();
         foreach (string path in Directory.EnumerateFiles(paths.RoutesDirectory, "*.json")
             .OrderBy(path => Path.GetFileNameWithoutExtension(path).Equals(RoutePresetService.DefaultName, StringComparison.OrdinalIgnoreCase) ? 0 : 1)
@@ -158,7 +164,12 @@ internal sealed class RoutePresetRepository(IRuntimeDataPaths paths)
             }
 
             preset.Name = name;
-            preset.LoadedFingerprint = Fingerprint(preset.SplitRoute);
+            preset.LoadedFingerprint = PresetFingerprint(preset);
+            if (!Guid.TryParseExact(preset.Id, "N", out _) || presets.Any(existing => existing.Id == preset.Id))
+            {
+                preset.Id = Guid.NewGuid().ToString("N");
+                upgradedIdentities = true;
+            }
             presets.Add(preset);
         }
 
@@ -179,6 +190,8 @@ internal sealed class RoutePresetRepository(IRuntimeDataPaths paths)
     }
 
     private static bool EntriesMatch(List<SplitRouteEntry> left, List<SplitRouteEntry> right) => Fingerprint(left) == Fingerprint(right);
+
+    private static string PresetFingerprint(RoutePreset preset) => preset.Id + ":" + Fingerprint(preset.SplitRoute);
 
     private static string Fingerprint(List<SplitRouteEntry> entries) =>
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(entries, JsonFileStore.JsonOptions))));

@@ -17,6 +17,7 @@ internal sealed class SettingsShell : IDisposable
     private readonly Func<bool> isMainHandleCreated;
     private readonly Func<Rectangle> getOwnerBounds;
     private readonly Action<PreparedApplicationUpdate> restartForUpdate;
+    private readonly Func<AppSettings, bool> confirmSettingsChange;
     private SettingsDialogHost? dialogHost;
     private bool isOpen;
 
@@ -32,7 +33,8 @@ internal sealed class SettingsShell : IDisposable
         Action registerHotkeys,
         Func<bool> isMainHandleCreated,
         Func<Rectangle> getOwnerBounds,
-        Action<PreparedApplicationUpdate> restartForUpdate)
+        Action<PreparedApplicationUpdate> restartForUpdate,
+        Func<AppSettings, bool>? confirmSettingsChange = null)
     {
         this.getSettings = getSettings;
         this.isRaceRoomActive = isRaceRoomActive;
@@ -46,11 +48,14 @@ internal sealed class SettingsShell : IDisposable
         this.isMainHandleCreated = isMainHandleCreated;
         this.getOwnerBounds = getOwnerBounds;
         this.restartForUpdate = restartForUpdate;
+        this.confirmSettingsChange = confirmSettingsChange ?? (_ => true);
     }
 
     public bool IsOpen => isOpen;
+    public IntPtr DialogWindowHandle => dialogHost?.WindowHandle ?? IntPtr.Zero;
 
     public bool CanSwitchSettingsFile => !isOpen && !isRaceRoomActive();
+    public bool CanSwitchRoute => !isOpen && !isRaceRoomActive();
 
     public void Open()
     {
@@ -82,6 +87,7 @@ internal sealed class SettingsShell : IDisposable
                     return;
                 }
 
+                if (!this.confirmSettingsChange(applied)) return;
                 applySettings(applied);
                 restartForUpdate(update);
             },
@@ -104,8 +110,26 @@ internal sealed class SettingsShell : IDisposable
             return;
         }
 
+        string previousPath = settingsRepository.SettingsPath;
         AppSettings nextSettings = settingsRepository.Load(path);
-        applySettings(nextSettings);
+        if (confirmSettingsChange(nextSettings)) applySettings(nextSettings);
+        else settingsRepository.Load(previousPath);
+    }
+
+    public void SwitchRoute(string routeId)
+    {
+        if (!CanSwitchRoute) return;
+        AppSettings current = getSettings();
+        RoutePreset? selected = current.Route.Presets.FirstOrDefault(route =>
+            string.Equals(route.Id, routeId, StringComparison.OrdinalIgnoreCase));
+        if (selected is null || string.IsNullOrEmpty(selected.Id) ||
+            string.Equals(selected.Id, current.Route.ActiveRouteId, StringComparison.OrdinalIgnoreCase)) return;
+
+        AppSettings next = settingsSnapshots.CreateSnapshot(current);
+        RouteComparisonService.Capture(next);
+        if (!RoutePresetService.Select(next.Route, selected.Name)) return;
+        RouteComparisonService.Select(next);
+        if (confirmSettingsChange(next) && CanSwitchRoute) applySettings(next);
     }
 
     public void Dispose()
@@ -117,7 +141,7 @@ internal sealed class SettingsShell : IDisposable
 
     private void Complete(SettingsDialogResult result)
     {
-        if (result.DialogResult == DialogResult.OK && !isRaceRoomActive())
+        if (result.DialogResult == DialogResult.OK && !isRaceRoomActive() && confirmSettingsChange(result.Result))
         {
             applySettings(result.Result);
         }
@@ -131,7 +155,7 @@ internal sealed class SettingsShell : IDisposable
 
     private void ApplySettingsUnlessRaceRoomActive(AppSettings settings)
     {
-        if (!isRaceRoomActive())
+        if (!isRaceRoomActive() && confirmSettingsChange(settings))
         {
             applySettings(settings);
         }

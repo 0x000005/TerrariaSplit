@@ -4,8 +4,12 @@ namespace TerrariaSplit.Configuration;
 
 public sealed class RoutePreset
 {
+    public string Id { get; set; } = string.Empty;
     public string Name { get; set; } = string.Empty;
     public List<SplitRouteEntry> SplitRoute { get; set; } = new();
+
+    [JsonIgnore]
+    public RouteComparisonData? Data { get; set; }
 
     [JsonIgnore]
     public string LoadedFingerprint { get; set; } = string.Empty;
@@ -40,13 +44,17 @@ public static class RoutePresetService
         route.ActiveRouteName = string.IsNullOrWhiteSpace(route.ActiveRouteName)
             ? DefaultName : route.ActiveRouteName.Trim();
         RoutePreset? active = route.Presets.FirstOrDefault(preset =>
-            string.Equals(preset.Name, route.ActiveRouteName, StringComparison.OrdinalIgnoreCase));
+            !string.IsNullOrEmpty(route.ActiveRouteId) && preset.Id == route.ActiveRouteId) ??
+            route.Presets.FirstOrDefault(preset =>
+                string.Equals(preset.Name, route.ActiveRouteName, StringComparison.OrdinalIgnoreCase));
         if (active is null)
         {
             active = new RoutePreset { Name = route.ActiveRouteName };
             route.Presets.Add(active);
         }
 
+        if (string.IsNullOrEmpty(active.Id)) active.Id = Guid.NewGuid().ToString("N");
+        route.ActiveRouteId = active.Id;
         active.SplitRoute = AppSettingsCloner.CloneRouteEntries(route.SplitRoute);
         return active;
     }
@@ -61,6 +69,8 @@ public static class RoutePresetService
         }
 
         CaptureActive(route);
+        if (string.IsNullOrEmpty(selected.Id)) selected.Id = Guid.NewGuid().ToString("N");
+        route.ActiveRouteId = selected.Id;
         route.ActiveRouteName = selected.Name;
         route.SplitRoute = AppSettingsCloner.CloneRouteEntries(selected.SplitRoute);
         return true;
@@ -75,7 +85,9 @@ public static class RoutePresetService
         }
 
         CaptureActive(route);
-        route.Presets.Add(new RoutePreset { Name = name });
+        var added = new RoutePreset { Id = Guid.NewGuid().ToString("N"), Name = name };
+        route.Presets.Add(added);
+        route.ActiveRouteId = added.Id;
         route.ActiveRouteName = name;
         route.SplitRoute = [];
         return true;

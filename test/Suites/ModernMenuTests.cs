@@ -30,11 +30,72 @@ internal static class ModernMenuTests
         yield return TestCase.Async("1458 cold startup waits without caching partial layouts and refreshes invalid metadata", TestSuite.Core, ColdStartupJourney);
         yield return TestCase.Sync("1458 monitoring resolvers reuse the same runtime and menu layout", TestSuite.Core, SharedResolverJourney);
         yield return TestCase.Async("1458 seed filtering reads live seeds through the existing menu observer", TestSuite.Core, SharedSeedJourney);
+        yield return TestCase.Sync("advanced seed menu skip respects active filters and all seed inputs without changing world pool identity", TestSuite.Flow, SeedMenuPolicyJourney);
     }
 
     private static TerrariaMenuSnapshot Snapshot(TerrariaMenuPage page) => new(true, page, new IntPtr(200), false, 0,
         false, false, new IntPtr(300), IntPtr.Zero, 4200, 0, 1, 0, 0, "", "1", true, null,
         new Dictionary<string, int>(), new int[8], "test " + page, new PointF(100, 100));
+
+    private static void SeedMenuPolicyJourney()
+    {
+        AppSettings settings = AppSettingsDefaults.Create();
+        AutoCreateWorldSettings options = settings.Automation.AutoCreate;
+        Check.False(options.SkipAdvancedSeedMenu);
+        Check.False(AutoCreateSeedMenuPolicy.CanSkip(options));
+        options.EnableCheats = false;
+        Check.True(AutoCreateSeedMenuPolicy.CanSkip(options));
+        string signature = WorldPoolSignature.From(settings);
+        options.SkipAdvancedSeedMenu = true;
+        Check.Equal(signature, WorldPoolSignature.From(settings));
+        Check.True(AppSettingsCloner.Clone(settings).Automation.AutoCreate.SkipAdvancedSeedMenu);
+        foreach (Action<AutoCreateWorldSettings> set in new Action<AutoCreateWorldSettings>[]
+        {
+            value => value.FixedSeed = "123",
+            value => value.SecretSeeds = "Arachnophobia",
+            value => value.SpecialSeeds = AutoCreateSpecialWorldSeed.Zenith
+        })
+        {
+            AutoCreateWorldSettings changed = AppSettingsCloner.CloneAutoCreateWorldSettings(options);
+            set(changed);
+            SettingsSectionNormalizer.NormalizeAutoCreate(changed);
+            Check.True(changed.SkipAdvancedSeedMenu);
+            Check.False(AutoCreateSeedMenuPolicy.CanSkip(changed));
+        }
+        options.EnableCheats = true;
+        options.EnablePyramidFilter = false;
+        options.RequireCrimsonBetweenDungeonAndSpawn = false;
+        options.JungleRouteDepth = AutoCreateJungleRouteDepth.None;
+        options.ResourceFilterItemMask = 0;
+        options.ResourceFilterLifeCrystalMinimum = 0;
+        options.ResourceFilterSpelunkerPotionMinimum = 0;
+        options.ResourceFilterFeatherfallPotionMinimum = 0;
+        options.StarfuryMaximumDistance = 0;
+        options.FinchStaffMaximumDistance = 0;
+        Check.True(AutoCreateSeedMenuPolicy.CanSkip(options));
+        foreach (Action<AutoCreateWorldSettings> set in new Action<AutoCreateWorldSettings>[]
+        {
+            value => value.EnablePyramidFilter = true,
+            value => value.RequireCrimsonBetweenDungeonAndSpawn = true,
+            value => value.JungleRouteDepth = AutoCreateJungleRouteDepth.Medium,
+            value => value.ResourceFilterItemMask = 1,
+            value => value.ResourceFilterLifeCrystalMinimum = 1,
+            value => value.ResourceFilterSpelunkerPotionMinimum = 1,
+            value => value.ResourceFilterFeatherfallPotionMinimum = 1,
+            value => value.StarfuryMaximumDistance = 100,
+            value => value.FinchStaffMaximumDistance = 300
+        })
+        {
+            AutoCreateWorldSettings changed = AppSettingsCloner.CloneAutoCreateWorldSettings(options);
+            set(changed);
+            Check.False(AutoCreateSeedMenuPolicy.CanSkip(changed));
+            changed.EnableCheats = false;
+            Check.True(AutoCreateSeedMenuPolicy.CanSkip(changed));
+        }
+        options.RequireCrimsonBetweenDungeonAndSpawn = true;
+        options.WorldEvil = AutoCreateWorldEvil.Corruption;
+        Check.True(AutoCreateSeedMenuPolicy.CanSkip(options));
+    }
 
     private sealed class Observer : ITerrariaMenuObserver
     {
@@ -65,7 +126,7 @@ internal static class ModernMenuTests
         public Action<string>? OnText;
         public readonly List<string> TextBatches = [];
         public readonly HashSet<Keys> HeldKeys = [];
-        public bool Position(Point point, out string detail)
+        public bool Position(Point point, out string detail, bool requireForeground = false)
         {
             observer.State = observer.State with { MousePosition = new PointF((int)(point.X / observer.State.UiScale), (int)(point.Y / observer.State.UiScale)) };
             detail = ""; return true;

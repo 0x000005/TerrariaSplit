@@ -13,14 +13,19 @@ public sealed record PersonalBestFinalizationPlan(
     IReadOnlyDictionary<string, string>? SegmentBestValues,
     PersonalBestSnapshotRequest? SegmentSnapshot,
     IReadOnlyDictionary<string, string>? PersonalBestTimes,
-    PersonalBestSnapshotRequest? TimeSnapshot);
+    PersonalBestSnapshotRequest? TimeSnapshot,
+    string RouteId = "",
+    string TargetTimeSet = "",
+    string TargetSegmentSet = "",
+    IReadOnlyList<SplitRouteEntry>? RouteEntries = null);
 
 public sealed record PersonalBestFinalizationResult(
     long PlanId,
     bool Approved,
     ReferenceSplitSet? SegmentSnapshot,
     ReferenceSplitSet? TimeSnapshot,
-    IReadOnlyList<OperationResult> Failures)
+    IReadOnlyList<OperationResult> Failures,
+    RouteComparisonData? LatestData = null)
 {
     public static PersonalBestFinalizationResult Declined(long planId)
     {

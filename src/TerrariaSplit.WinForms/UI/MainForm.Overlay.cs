@@ -6,6 +6,23 @@ namespace TerrariaSplit.UI;
 
 internal sealed partial class MainForm : Form
 {
+    private bool ConfirmSettingsTimingChange(AppSettings appliedSettings)
+    {
+        if (!SettingsChangePolicy.RequiresRunReset(editableSettings, appliedSettings) ||
+            timerPhase == SplitTimerPhase.NotStarted ||
+            splitStatuses.Where(status => !status.Definition.IsAttached).All(status => status.IsCompleted || status.IsSkipped))
+            return true;
+        IntPtr handle = settingsShell.DialogWindowHandle;
+        IWin32Window owner = handle != IntPtr.Zero
+            ? new SettingsConfirmationOwner(handle) : this;
+        return TerrariaSplit.UI.Wpf.Dialogs.ModernMessageDialog.Show(
+            owner, Localizer.Get("TerrariaSplit Settings", settings),
+            Localizer.Get("The timing route has changed. End the current run and apply these settings?", settings),
+            MessageBoxButtons.YesNo, MessageBoxIcon.Question, key => Localizer.Get(key, settings)) == DialogResult.Yes;
+    }
+
+    private sealed record SettingsConfirmationOwner(IntPtr Handle) : IWin32Window;
+
     private void ApplySettings(AppSettings appliedSettings)
     {
         ExecuteAppCommand(AppCommand.ApplySettings(appliedSettings));

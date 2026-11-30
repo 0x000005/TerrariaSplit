@@ -83,6 +83,7 @@ internal sealed class CreateWorldWorkflow : IDisposable
                 AppLog.ForSource().LogInformation(
                     $"Create world automation installed pooled world {installedWorld.WorldFileName}; " +
                     "stopped at world select.");
+                await HoverWorldSeedAsync(poolInstall.InstalledPath, cancellationToken);
                 return AutomationResult.Success(
                     $"Create world automation installed pooled world {installedWorld.WorldFileName}.");
             }
@@ -166,7 +167,22 @@ internal sealed class CreateWorldWorkflow : IDisposable
             $"Create world automation entered post-click stage; " +
             $"zenith={settings.EnableZenithStarCatch}, cheats={settings.EnableCheats}.");
         await zenithStarCatchAutomation.RunAsync(settings, cancellationToken);
+        await HoverWorldSeedAsync(null, cancellationToken);
         return AutomationResult.Success("Create world automation completed.");
+    }
+
+    private async Task HoverWorldSeedAsync(string? worldPath, CancellationToken cancellationToken)
+    {
+        if (automation.ModernMenu is not { } modern) return;
+        try
+        {
+            await modern.HoverWorldSeedAsync(worldPath, cancellationToken);
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception ex)
+        {
+            AppLog.ForSource().LogWarning(ex, "Create world automation could not hover the world seed button; the world was already created or installed.");
+        }
     }
 
     private void ApplyTiming(AutoCreateWorldSettings settings)

@@ -14,6 +14,7 @@
         "ManualSplitKey": "None"
     },
     "Route": {
+        "ActiveRouteId": "",
         "SplitRoute": [
             {
                 "Id": "split:item-167",
@@ -1044,6 +1045,7 @@
             "SpecialSeeds": "",
             "SecretSeeds": "",
             "FixedSeed": "",
+            "SkipAdvancedSeedMenu": false,
             "EnableZenithStarCatch": false,
             "ZenithStarCatchStopStage": "Pots",
             "ZenithStarCatchSpeedSliderValue": 411,

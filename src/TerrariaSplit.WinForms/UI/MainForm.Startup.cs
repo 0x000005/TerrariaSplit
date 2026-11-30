@@ -57,7 +57,8 @@ internal sealed partial class MainForm : Form
                 hotkeyShell.Register,
                 () => IsHandleCreated,
                 () => Bounds,
-                RestartForApplicationUpdate);
+                RestartForApplicationUpdate,
+                ConfirmSettingsTimingChange);
 
             await Task.Yield();
             cancellationToken.ThrowIfCancellationRequested();

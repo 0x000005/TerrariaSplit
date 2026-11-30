@@ -96,10 +96,24 @@ internal static class WindowsFlowTests
     private static Task AboutPageJourney(CancellationToken cancellationToken) => StaTestHost.RunAsync(() =>
     {
         using var service = new FakeUpdateService(new Version(9, 8, 7, 6));
-        using var window = new SettingsWindow(new AppSettings(), applicationUpdateService: service);
+        AppSettings settings = AppSettingsDefaults.Create();
+        settings.General.Language = "English";
+        using var window = new SettingsWindow(settings, applicationUpdateService: service);
         Check.Equal(SettingsPageId.About, window.PageHost.Pages.Last().Id);
         WpfAboutSettingsPage page = window.PageHost.GetOrCreatePage<WpfAboutSettingsPage>(SettingsPageId.About);
         Check.Equal("v9.8.7.6", page.DisplayedVersion);
+        var root = (System.Windows.Controls.ScrollViewer)window.PageHost.Pages.Single(entry => entry.Id == SettingsPageId.About).PageElement!;
+        var cards = (System.Windows.Controls.StackPanel)root.Content;
+        var updates = cards.Children.OfType<TerrariaSplit.UI.Wpf.Controls.SettingCard>().Last();
+        var body = (System.Windows.Controls.StackPanel)updates.Content;
+        var button = body.Children.OfType<System.Windows.Controls.Button>().Single();
+        var status = body.Children.OfType<System.Windows.Controls.TextBlock>().Single();
+        Check.True(body.Children.IndexOf(status) > body.Children.IndexOf(button));
+        Check.Equal(System.Windows.Visibility.Collapsed, status.Visibility);
+        button.RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+        Check.Equal("TerrariaSplit is up to date.", status.Text);
+        Check.Equal(System.Windows.Visibility.Visible, status.Visibility);
+        Check.True(string.IsNullOrEmpty(updates.Subtitle));
         window.Dispose();
         Check.True(service.Disposed);
     }, cancellationToken);
@@ -438,11 +452,13 @@ internal static class WindowsFlowTests
             resourceDraft,
             canOpenSettings: true,
             canSwitchSettingsFile: true,
+            canSwitchRoute: true,
             canUseStandardAutomation: true,
             static () => { },
             static () => { },
             static () => { },
             () => cheatsToggleRequested = true,
+            static _ => { },
             static _ => { },
             static () => { });
         var cheatsItem = Check.Is<System.Windows.Forms.ToolStripMenuItem>(
@@ -460,11 +476,13 @@ internal static class WindowsFlowTests
             resourceDraft,
             canOpenSettings: false,
             canSwitchSettingsFile: false,
+            canSwitchRoute: false,
             canUseStandardAutomation: false,
             static () => { },
             static () => { },
             static () => { },
             static () => { },
+            static _ => { },
             static _ => { },
             static () => { });
         settingsFileMenu = Check.Is<System.Windows.Forms.ToolStripMenuItem>(
@@ -1191,7 +1209,8 @@ internal static class WindowsFlowTests
     {
         public Version CurrentVersion { get; } = version;
         public bool Disposed { get; private set; }
-        public Task<ApplicationUpdateCheckResult> CheckAsync(CancellationToken cancellationToken) => throw new NotSupportedException();
+        public Task<ApplicationUpdateCheckResult> CheckAsync(CancellationToken cancellationToken) =>
+            Task.FromResult(new ApplicationUpdateCheckResult(ApplicationUpdateCheckKind.UpToDate, CurrentVersion, null));
         public Task<PreparedApplicationUpdate> PrepareAsync(ApplicationUpdateRelease release, IProgress<ApplicationUpdateProgress>? progress, CancellationToken cancellationToken) => throw new NotSupportedException();
         public void Dispose() => Disposed = true;
     }

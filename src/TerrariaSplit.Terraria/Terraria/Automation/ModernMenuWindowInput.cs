@@ -6,11 +6,11 @@ namespace TerrariaSplit.Terraria.Automation;
 internal sealed class ModernMenuWindowInput(TerrariaWindowController window) : IModernMenuInput
 {
     public bool IsForeground => window.IsInputForeground;
-    public bool Position(Point point, out string detail)
+    public bool Position(Point point, out string detail, bool requireForeground = false)
     {
         // Game button coordinates are already checked against the game screen, not the Windows DPI-logical client.
         bool success = window.TryPositionClient(_ => point, out Point resolved, out Size clientSize, out detail,
-            validateLogicalClientBounds: false);
+            validateLogicalClientBounds: false, requireForeground: requireForeground);
         AppLog.Debug("automation.position", new { point, resolved, clientSize, success,
             detail = success ? window.LastCoordinateDiagnostic : detail });
         return success;

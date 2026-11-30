@@ -6,16 +6,14 @@ public sealed class AppSettingsRepository : ISettingsRepository
     private const string ActiveSettingsFileName = "active-profile.txt";
 
     private readonly IRuntimeDataPaths paths;
-    private readonly SplitTimeSetRepository splitTimeSets;
-    private readonly SplitSetLoader splitSetLoader;
+    private readonly RouteDataRepository routeData;
     private readonly RoutePresetRepository routes;
     private string activeSettingsPath;
 
     public AppSettingsRepository(IRuntimeDataPaths? paths = null, SplitTimeSetRepository? splitTimeSets = null)
     {
         this.paths = paths ?? AppContextRuntimeDataPaths.Default;
-        this.splitTimeSets = splitTimeSets ?? new SplitTimeSetRepository(this.paths);
-        splitSetLoader = new SplitSetLoader(this.splitTimeSets);
+        routeData = new RouteDataRepository(splitTimeSets ?? new SplitTimeSetRepository(this.paths));
         routes = new RoutePresetRepository(this.paths);
         activeSettingsPath = Path.Combine(SettingsDirectory, DefaultSettingsFileName);
     }
@@ -66,21 +64,16 @@ public sealed class AppSettingsRepository : ISettingsRepository
             : ReadSettingsDocument(SettingsPath, validatedJson);
         AppSettings settings = document.Settings;
         bool importedRoute = routes.LoadInto(settings, SettingsPath, document.ShouldSaveDefaults);
-        string activeReferenceSplitSet = settings.Comparison.ActiveReferenceSplitSet;
-        string activePersonalBestTimeSet = settings.Comparison.ActivePersonalBestTimeSet;
-        string activePersonalBestSegmentSet = settings.Comparison.ActivePersonalBestSegmentSet;
-
+        ComparisonSettings legacySelection = AppSettingsCloner.CloneComparisonSettings(settings.Comparison);
         SettingsNormalizer.Normalize(settings);
-        RestoreActiveSplitSetNames(
-            settings,
-            activeReferenceSplitSet,
-            activePersonalBestTimeSet,
-            activePersonalBestSegmentSet);
-        splitSetLoader.LoadInto(settings);
+        bool importedData = routeData.LoadInto(settings, legacySelection);
 
-        if (document.ShouldSaveDefaults || importedRoute)
+        if (document.ShouldSaveDefaults || importedRoute || importedData)
         {
-            Save(settings);
+            OperationResult migrated = Save(settings);
+            if (migrated.Failed) throw new IOException(migrated.Message, migrated.Exception);
+            routes.LoadInto(settings, SettingsPath, newProfile: false);
+            routeData.LoadInto(settings);
         }
 
         RememberActiveSettingsFile();
@@ -102,35 +95,15 @@ public sealed class AppSettingsRepository : ISettingsRepository
         {
             routes.PrepareSave(snapshot.Route);
             SettingsNormalizer.Normalize(snapshot);
-            RoutePresetService.CaptureActive(snapshot.Route);
+            RouteComparisonService.Capture(snapshot);
             OperationResult routeResult = routes.Save(snapshot.Route);
             if (routeResult.Failed)
             {
                 return routeResult;
             }
 
-            OperationResult referenceResult = splitTimeSets.SaveReferenceSets(
-                snapshot.Comparison.ReferenceSplitSets);
-            if (referenceResult.Failed)
-            {
-                return referenceResult;
-            }
-
-            PersonalBestSetService.SyncActivePersonalBestTimeSetFromDictionary(snapshot);
-            PersonalBestSetService.SyncActivePersonalBestSegmentSetFromDictionary(snapshot);
-            OperationResult personalBestTimeResult = splitTimeSets.SavePersonalBestTimeSets(
-                snapshot.Comparison.PersonalBestTimeSets);
-            if (personalBestTimeResult.Failed)
-            {
-                return personalBestTimeResult;
-            }
-
-            OperationResult personalBestSegmentResult = splitTimeSets.SavePersonalBestSegmentSets(
-                snapshot.Comparison.PersonalBestSegmentSets);
-            if (personalBestSegmentResult.Failed)
-            {
-                return personalBestSegmentResult;
-            }
+            OperationResult dataResult = routeData.Save(snapshot.Route);
+            if (dataResult.Failed) return dataResult;
 
             string directory = Path.GetDirectoryName(SettingsPath)!;
             Directory.CreateDirectory(directory);
@@ -189,25 +162,4 @@ public sealed class AppSettingsRepository : ISettingsRepository
         return SettingsProfileStore.NormalizeSettingsPath(SettingsDirectory, DefaultSettingsFileName, path);
     }
 
-    private static void RestoreActiveSplitSetNames(
-        AppSettings settings,
-        string? activeReferenceSplitSet,
-        string? activePersonalBestTimeSet,
-        string? activePersonalBestSegmentSet)
-    {
-        if (!string.IsNullOrWhiteSpace(activeReferenceSplitSet))
-        {
-            settings.Comparison.ActiveReferenceSplitSet = activeReferenceSplitSet.Trim();
-        }
-
-        if (!string.IsNullOrWhiteSpace(activePersonalBestTimeSet))
-        {
-            settings.Comparison.ActivePersonalBestTimeSet = activePersonalBestTimeSet.Trim();
-        }
-
-        if (!string.IsNullOrWhiteSpace(activePersonalBestSegmentSet))
-        {
-            settings.Comparison.ActivePersonalBestSegmentSet = activePersonalBestSegmentSet.Trim();
-        }
-    }
 }

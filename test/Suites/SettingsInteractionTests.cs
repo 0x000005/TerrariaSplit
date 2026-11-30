@@ -22,7 +22,8 @@ internal static class SettingsInteractionTests
 {
     public static IEnumerable<TestCase> All()
     {
-        yield return TestCase.Async("settings interaction blocks profile switching while the settings window is open", TestSuite.Windows, ProfileSwitchGuard);
+        yield return TestCase.Async("settings interaction blocks profile and route switching while the settings window is open", TestSuite.Windows, ProfileSwitchGuard);
+        yield return TestCase.Async("config submenu has children before hovering and refreshes on every menu rebuild", TestSuite.Windows, ConfigMenuArrowJourney);
         yield return TestCase.Async("settings interaction wheels scroll pages and open lists without changing combo selections", TestSuite.Windows, ComboWheelJourney);
         yield return TestCase.Async("settings interaction commits custom icon choices from keyboard and mouse but not cancellation", TestSuite.Windows, SelectionCommitJourney);
         yield return TestCase.Async("settings interaction uses a complete condition dropdown and retains redundant icon choices", TestSuite.Windows, ConditionDropdownJourney);
@@ -60,16 +61,19 @@ internal static class SettingsInteractionTests
         shell.Open();
         Check.True(shell.IsOpen);
         Check.False(shell.CanSwitchSettingsFile);
+        Check.False(shell.CanSwitchRoute);
         previousMenuCallback(first);
+        shell.SwitchRoute(settings.Route.ActiveRouteId);
         Check.Equal(second, repository.SettingsPath);
         Check.Equal(1, repository.LoadCalls);
         Check.Equal(1, applied);
 
         using var menu = new ContextMenuStrip();
         new MainFormContextMenuBuilder(repository).Rebuild(
-            menu, settings, canOpenSettings: true, shell.CanSwitchSettingsFile, canUseStandardAutomation: true,
-            static () => { }, static () => { }, shell.Open, static () => { }, previousMenuCallback, static () => { });
+            menu, settings, canOpenSettings: true, shell.CanSwitchSettingsFile, shell.CanSwitchRoute, canUseStandardAutomation: true,
+            static () => { }, static () => { }, shell.Open, static () => { }, previousMenuCallback, shell.SwitchRoute, static () => { });
         Check.False(menu.Items[MainFormContextMenuBuilder.SettingsFileMenuItemName]!.Enabled);
+        Check.False(menu.Items[MainFormContextMenuBuilder.RouteMenuItemName]!.Enabled);
         var settingsItem = Check.Is<ToolStripMenuItem>(menu.Items[MainFormContextMenuBuilder.SettingsItemName]);
         Check.True(settingsItem.Enabled);
         settingsItem.PerformClick();
@@ -78,6 +82,7 @@ internal static class SettingsInteractionTests
         shell.Dispose();
         Check.False(shell.IsOpen);
         Check.True(shell.CanSwitchSettingsFile);
+        Check.True(shell.CanSwitchRoute);
         shell.SwitchSettingsFile(first);
         Check.Equal(first, repository.SettingsPath);
         Check.Equal(2, repository.LoadCalls);
@@ -85,11 +90,48 @@ internal static class SettingsInteractionTests
 
         inRaceRoom = true;
         Check.False(shell.CanSwitchSettingsFile);
+        Check.False(shell.CanSwitchRoute);
         shell.SwitchSettingsFile(second);
+        shell.SwitchRoute(settings.Route.ActiveRouteId);
         Check.Equal(2, repository.LoadCalls);
         shell.Open();
         Check.False(shell.IsOpen);
     }, cancellationToken);
+
+    private static Task ConfigMenuArrowJourney(CancellationToken token) => StaTestHost.RunAsync(() =>
+    {
+        using var directory = new TestDirectory();
+        var repository = new TestSettingsRepository(directory.Path);
+        AppSettings settings = AppSettingsDefaults.Create();
+        string other = Path.Combine(directory.Path, "other.json");
+        repository.Files = [repository.SettingsPath, other];
+        using var menu = new ContextMenuStrip();
+        var builder = new MainFormContextMenuBuilder(repository);
+        string? selected = null;
+        void Rebuild() => builder.Rebuild(menu, settings, true, true, true, true,
+            () => { }, () => { }, () => { }, () => { }, path => selected = path, _ => { }, () => { });
+        Rebuild();
+        var configs = Check.Is<ToolStripMenuItem>(menu.Items[MainFormContextMenuBuilder.SettingsFileMenuItemName]);
+        Check.True(configs.HasDropDownItems);
+        Check.Equal(2, configs.DropDownItems.Count);
+        Check.True(Check.Is<ToolStripMenuItem>(configs.DropDownItems[0]).Checked);
+        Check.False(configs.DropDownItems[0].Enabled);
+        Check.True(configs.DropDownItems[1].Enabled);
+        Check.Is<ToolStripMenuItem>(configs.DropDownItems[1]).PerformClick();
+        Check.Equal(other, selected);
+        repository.Files = [other];
+        Rebuild();
+        configs = Check.Is<ToolStripMenuItem>(menu.Items[MainFormContextMenuBuilder.SettingsFileMenuItemName]);
+        Check.True(configs.HasDropDownItems);
+        Check.Equal(1, configs.DropDownItems.Count);
+        Check.False(Check.Is<ToolStripMenuItem>(configs.DropDownItems[0]).Checked);
+        Check.True(configs.DropDownItems[0].Enabled);
+        repository.Files = [];
+        Rebuild();
+        configs = Check.Is<ToolStripMenuItem>(menu.Items[MainFormContextMenuBuilder.SettingsFileMenuItemName]);
+        Check.True(configs.HasDropDownItems);
+        Check.False(configs.DropDownItems[0].Enabled);
+    }, token);
 
     private static Task ComboWheelJourney(CancellationToken cancellationToken) => StaTestHost.RunAsync(() =>
     {
@@ -474,8 +516,9 @@ internal static class SettingsInteractionTests
         public string SettingsPath { get; private set; } = Path.Combine(directory, "settings.json");
         public string SettingsFileName => Path.GetFileName(SettingsPath);
         public int LoadCalls { get; private set; }
+        public IReadOnlyList<string>? Files { get; set; }
         public AppSettings Load() => Load(SettingsPath);
         public AppSettings Load(string path) { LoadCalls++; SettingsPath = path; return AppSettingsDefaults.Create(); }
-        public IReadOnlyList<string> GetSettingsFiles() => [SettingsPath];
+        public IReadOnlyList<string> GetSettingsFiles() => Files ?? [SettingsPath];
     }
 }

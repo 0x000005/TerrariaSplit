@@ -177,7 +177,8 @@ public sealed class TerrariaWindowController
         out Point resolvedPoint,
         out Size clientSize,
         out string failureDetail,
-        bool validateLogicalClientBounds = true)
+        bool validateLogicalClientBounds = true,
+        bool requireForeground = false)
     {
         ArgumentNullException.ThrowIfNull(resolvePoint);
         resolvedPoint = Point.Empty;
@@ -188,21 +189,35 @@ public sealed class TerrariaWindowController
             return false;
         }
 
-        bool restoredFromMinimized = IsIconic(handle);
-        if (restoredFromMinimized)
+        string foregroundDiagnostic;
+        if (requireForeground)
         {
-            ShowWindow(handle, SwRestore);
+            if (GetForegroundWindow() != handle || IsIconic(handle))
+            {
+                clientSize = Size.Empty;
+                failureDetail = "Terraria lost foreground focus before positioning the cursor.";
+                return false;
+            }
+            foregroundDiagnostic = "Terraria is already in the foreground; activation was not requested.";
         }
-
-        if (!TryRequestForegroundAndWait(
-                handle,
-                0,
-                restoredFromMinimized,
-                out string foregroundDiagnostic))
+        else
         {
-            clientSize = Size.Empty;
-            failureDetail = foregroundDiagnostic;
-            return false;
+            bool restoredFromMinimized = IsIconic(handle);
+            if (restoredFromMinimized)
+            {
+                ShowWindow(handle, SwRestore);
+            }
+
+            if (!TryRequestForegroundAndWait(
+                    handle,
+                    0,
+                    restoredFromMinimized,
+                    out foregroundDiagnostic))
+            {
+                clientSize = Size.Empty;
+                failureDetail = foregroundDiagnostic;
+                return false;
+            }
         }
 
         if (!TryGetClientCoordinateSpace(handle, out ClientCoordinateSpace coordinateSpace, out failureDetail))
@@ -225,6 +240,11 @@ public sealed class TerrariaWindowController
             return false;
         }
 
+        if (requireForeground && GetForegroundWindow() != handle)
+        {
+            failureDetail = "Terraria lost foreground focus before positioning the cursor.";
+            return false;
+        }
         if (!TrySetXnaMousePosition(
                 handle,
                 resolvedPoint,

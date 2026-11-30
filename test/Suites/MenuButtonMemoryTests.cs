@@ -17,6 +17,7 @@ internal static class MenuButtonMemoryTests
         yield return TestCase.Async("1458 main menu moves to the actual game button only after layout and release and confirms the game cursor", TestSuite.Core, MainClickJourney);
         yield return TestCase.Sync("1458 keyboard submit selects the attached layout and rejects inactive stale and changing layers", TestSuite.Core, KeyboardLayoutJourney);
         yield return TestCase.Async("1458 keyboard and gamepad submit both player names and seeds using the visible button", TestSuite.Core, KeyboardSubmitJourney);
+        yield return TestCase.Async("world seed hover waits for generation and selects the exact world path without clicking or stealing focus", TestSuite.Core, WorldSeedHoverJourney);
     }
 
     private static IEnumerable<(TerrariaMenuPage Page, TerrariaMenuTarget Target, string? Field, int? ArrayIndex, string? Snap, int SnapId)> Cases()
@@ -49,6 +50,64 @@ internal static class MenuButtonMemoryTests
         yield return (TerrariaMenuPage.Advanced, new(TerrariaMenuButton.ApplySeed), "Advanced._backButton", null, null, 0);
         for (int index = 0; index < 10; index++)
             yield return (TerrariaMenuPage.Advanced, new(TerrariaMenuButton.SpecialSeed, index), "Advanced._seedButtons", index, null, 0);
+    }
+
+    private static async Task WorldSeedHoverJourney(CancellationToken token)
+    {
+        const string path = @"D:\Worlds\created.wld";
+        var fixture = new Fixture(TerrariaMenuPage.WorldSelect, 1.2f);
+        fixture.Layout.Types["WorldListItem"] = 6789;
+        fixture.Layout.Fields["WorldListItemData._data"] = 1500;
+        IntPtr button = fixture.Element(new(500, 400, 24, 24));
+        fixture.Snap(button, "Seed", 7);
+        IntPtr expected = fixture.WorldItem(path, button);
+        IntPtr other = fixture.WorldItem(@"D:\Worlds\older.wld", fixture.Element(new(100, 200, 24, 24)));
+        fixture.Children(fixture.Root, other, expected);
+        var reader = new TerrariaMenuButtonReader();
+        var target = new TerrariaMenuTarget(TerrariaMenuButton.DisplayWorldSeed, WorldPath: path);
+        Check.True(reader.TryRead(fixture.Memory, fixture.Layout, fixture.Menu, target, out var found, out _));
+        Check.Equal(button, found.Element);
+        Check.Equal(Scaled(new(512, 412), 1.2f), found.Point);
+        fixture.Children(fixture.Root, expected, other);
+        Check.True(reader.TryRead(fixture.Memory, fixture.Layout, fixture.Menu, target, out var reordered, out _));
+        Check.Equal(found, reordered);
+        Check.False(reader.TryRead(fixture.Memory, fixture.Layout, fixture.Menu, target with { WorldPath = "missing.wld" }, out _, out _));
+        var observer = new Observer(fixture) { State = fixture.Menu with { Page = TerrariaMenuPage.Generating } };
+        var input = new Input(observer) { ExpectedPoint = found.Point, ImmediatePosition = true };
+        int polls = 0;
+        using var menu = new ModernMenuAutomation(observer, input, (_, _) =>
+        {
+            Check.Equal(0, input.Positions);
+            polls++;
+            observer.State = polls switch
+            {
+                1 => fixture.Menu with { Page = TerrariaMenuPage.Unknown, Detail = "generatingWorld=False; mode=888; state=UIWorldLoad; saving world" },
+                2 => fixture.Menu with { Page = TerrariaMenuPage.Unknown, Detail = "mode=6; preparing world selection" },
+                3 => fixture.Menu with { LayoutDirty = true },
+                _ => fixture.Menu with { ActiveWorldPath = path, Hover = button }
+            };
+            return Task.CompletedTask;
+        });
+        await menu.HoverWorldSeedAsync(null, token);
+        Check.Equal(4, polls);
+        Check.Equal(1, observer.WorldListPreparations);
+        Check.Equal(1, input.Positions);
+        Check.Equal(0, input.Downs);
+        Check.Equal(0, input.Ups);
+        Check.True(input.LastPositionRequiredForeground);
+        input.IsForeground = false;
+        await Check.ThrowsAsync<InvalidOperationException>(() => menu.HoverWorldSeedAsync(path, token));
+        Check.Equal(1, input.Positions);
+        input.IsForeground = true;
+        observer.State = fixture.Menu with { Page = TerrariaMenuPage.Main };
+        await Check.ThrowsAsync<InvalidOperationException>(() => menu.HoverWorldSeedAsync(path, token));
+        Check.Equal(1, input.Positions);
+        using var cancelled = new CancellationTokenSource();
+        cancelled.Cancel();
+        await Check.ThrowsAsync<OperationCanceledException>(() => menu.HoverWorldSeedAsync(path, cancelled.Token));
+        Check.Equal(1, input.Positions);
+        fixture.Layout.Fields.Remove("WorldListItemData._data");
+        Check.False(reader.TryRead(fixture.Memory, fixture.Layout, fixture.Menu, target, out _, out _));
     }
 
     private static void LayoutJourney()
@@ -271,11 +330,19 @@ internal static class MenuButtonMemoryTests
     private sealed class Observer(Fixture fixture) : ITerrariaMenuObserver
     {
         public TerrariaMenuSnapshot State = fixture.Menu;
+        public int WorldListPreparations;
         private readonly TerrariaMenuButtonReader reader = new();
         public TerrariaMenuSnapshot Read() => State;
         public bool TryReadButton(TerrariaMenuSnapshot menu, TerrariaMenuTarget target, out TerrariaMenuButtonPosition position, out string detail) =>
             reader.TryRead(fixture.Memory, fixture.Layout, menu, target, out position, out detail);
         public Task InitializeAsync(CancellationToken token) => Task.CompletedTask;
+        public Task PrepareWorldListAsync(CancellationToken token)
+        {
+            Check.Equal(TerrariaMenuPage.WorldSelect, State.Page);
+            Check.True(State.Ready);
+            WorldListPreparations++;
+            return Task.CompletedTask;
+        }
         public void Dispose() { }
     }
 
@@ -284,10 +351,12 @@ internal static class MenuButtonMemoryTests
         public int Positions, Downs, Ups;
         public Point ExpectedPoint = new(960, 294);
         public bool ImmediatePosition;
+        public bool LastPositionRequiredForeground;
         public Action<bool>? OnMouse;
-        public bool IsForeground => true;
-        public bool Position(Point point, out string detail)
+        public bool IsForeground { get; set; } = true;
+        public bool Position(Point point, out string detail, bool requireForeground = false)
         {
+            LastPositionRequiredForeground = requireForeground;
             Check.Equal(ExpectedPoint, point); Positions++;
             if (ImmediatePosition) observer.State = observer.State with { MousePosition = new(point.X / observer.State.UiScale, point.Y / observer.State.UiScale) };
             detail = "game point received without a geometry formula";
@@ -335,8 +404,20 @@ internal static class MenuButtonMemoryTests
         public IntPtr Element(RectangleF bounds)
         {
             IntPtr element = Allocate(); Bounds(element, bounds);
+            Memory.Int(element, 1);
             SetPointer(element, "Element._snapPoint", IntPtr.Zero); Children(element);
             return element;
+        }
+        public IntPtr WorldItem(string path, IntPtr button)
+        {
+            IntPtr item = Element(new(20, 300, 600, 200)), data = Allocate(), text = Allocate();
+            Memory.Int(item, (int)Layout.Types["WorldListItem"]);
+            Memory.Int(IntPtr.Add(text, 4), path.Length);
+            Memory.Set(IntPtr.Add(text, 8), Encoding.Unicode.GetBytes(path));
+            SetPointer(data, "FileData._path", text);
+            SetPointer(item, "WorldListItemData._data", data);
+            Children(item, button);
+            return item;
         }
         public void Bounds(IntPtr element, RectangleF bounds) => Memory.Set(IntPtr.Add(element, Layout.Fields["Element._dimensions"]),
             new[] { bounds.X, bounds.Y, bounds.Width, bounds.Height }.SelectMany(BitConverter.GetBytes).ToArray());

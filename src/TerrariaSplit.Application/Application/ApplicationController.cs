@@ -62,7 +62,7 @@ public sealed record ResetRaceProgressReportsEffect()
 public sealed record QueueRaceProgressReportsEffect(bool RunStarted, bool RunCompleted)
     : ApplicationEffect;
 
-public sealed record RecordRunStatisticsEffect(IReadOnlyList<SplitStatusSnapshot> Statuses)
+public sealed record RecordRunStatisticsEffect(IReadOnlyList<SplitStatusSnapshot> Statuses, string RouteId = "", RunHistoryRoute? Route = null)
     : ApplicationEffect;
 
 public sealed record FinalizePersonalBestEffect(PersonalBestFinalizationPlan Plan)
@@ -119,6 +119,7 @@ public sealed class ApplicationController
             RaceModeSystemEvent raceMode => HandleRaceModeEvent(raceMode),
             RaceTimePenaltySystemEvent racePenalty => HandleRaceTimePenaltyEvent(racePenalty),
             PersonalBestFinalizationSystemEvent finalization => HandlePersonalBestFinalization(finalization.Result),
+            SettingsSavedSystemEvent saved => HandleSettingsSaved(saved.Settings),
             _ => throw new NotSupportedException($"Unsupported system event {systemEvent.GetType().Name}.")
         };
     }
@@ -184,6 +185,28 @@ public sealed class ApplicationController
             []);
     }
 
+    private ApplicationUpdate HandleSettingsSaved(AppSettings saved)
+    {
+        AppSettings updated = settingsSnapshots.CreateSnapshot(baseSettings);
+        bool changed = false;
+        foreach (RoutePreset persisted in saved.Route.Presets)
+        {
+            RoutePreset? current = updated.Route.Presets.FirstOrDefault(route => route.Id == persisted.Id);
+            if (current?.Data is not { } data || persisted.Data is not { } savedData) continue;
+            string fingerprint = RouteComparisonService.Fingerprint(savedData);
+            if (RouteComparisonService.Fingerprint(data) != fingerprint ||
+                (data.LoadedFingerprint == fingerprint && data.LoadedComparison is not null)) continue;
+            data.LoadedFingerprint = fingerprint;
+            data.LoadedComparison = AppSettingsCloner.CloneComparisonSettings(data.Comparison);
+            changed = true;
+        }
+        if (!changed) return ApplicationUpdate.Empty;
+        baseSettings = updated;
+        Settings = CreateEffectiveSettings(baseSettings);
+        ViewState = ViewState.WithSettings(Settings);
+        return ApplicationUpdate.Empty;
+    }
+
     private ApplicationUpdate HandlePersonalBestFinalization(PersonalBestFinalizationResult result)
     {
         if (!pendingPersonalBestCommits.Remove(result.PlanId, out PendingPersonalBestCommit? pending))
@@ -201,6 +224,21 @@ public sealed class ApplicationController
             var failureEffects = new List<ApplicationEffect>();
             AddPersistenceFailureEffects(failureEffects, result.Failures);
             return new ApplicationUpdate(failureEffects, []);
+        }
+
+        if (result.LatestData is { } latestData)
+        {
+            AppSettings updated = settingsSnapshots.CreateSnapshot(baseSettings);
+            RoutePreset? route = updated.Route.Presets.FirstOrDefault(route => route.Id == pending.Plan.RouteId);
+            if (route is null) return ApplicationUpdate.Empty;
+            route.Data = latestData.Clone();
+            if (updated.Route.ActiveRouteId == route.Id)
+                RouteComparisonService.Apply(updated, route.Data);
+            baseSettings = updated;
+            Settings = CreateEffectiveSettings(baseSettings);
+            ViewState = ViewState.WithSettings(Settings);
+            return new ApplicationUpdate([CreateSaveSettingsEffect(baseSettings)],
+                [DisplayInvalidation.For(DisplayRefreshLevel.SplitProgress, DisplayInvalidationTarget.All)]);
         }
 
         AppSettings nextBaseSettings = settingsSnapshots.CreateSnapshot(pending.TargetBaseSettings);
@@ -261,7 +299,7 @@ public sealed class ApplicationController
                 break;
             case ToggleCheatsCommand:
                 ToggleCheats(effects);
-                invalidations.Add(DisplayInvalidation.For(DisplayRefreshLevel.FullRebuild, DisplayInvalidationTarget.All));
+                invalidations.Add(DisplayInvalidation.For(DisplayRefreshLevel.DisplaySettings, DisplayInvalidationTarget.All));
                 break;
             case QueueMenuActionCommand queueMenuAction:
                 effects.Add(new SubmitRuntimeCommandEffect(
@@ -284,12 +322,12 @@ public sealed class ApplicationController
                 effects.Add(new SubmitRuntimeCommandEffect(RuntimeCommand.CompleteNextSplitManually()));
                 break;
             case ApplySettingsCommand applySettings:
-                ApplySettings(applySettings.Settings, effects, saveSettings: true);
-                invalidations.Add(DisplayInvalidation.For(DisplayRefreshLevel.FullRebuild, DisplayInvalidationTarget.All));
+                bool resetRun = ApplySettings(applySettings.Settings, effects, saveSettings: true);
+                invalidations.Add(DisplayInvalidation.For(resetRun ? DisplayRefreshLevel.FullRebuild : DisplayRefreshLevel.DisplaySettings, DisplayInvalidationTarget.All));
                 break;
             case ApplyTemporarySettingsCommand applySettings:
-                ApplySettings(applySettings.Settings, effects, saveSettings: false);
-                invalidations.Add(DisplayInvalidation.For(DisplayRefreshLevel.RoutePackage, DisplayInvalidationTarget.All));
+                bool resetTemporaryRun = ApplySettings(applySettings.Settings, effects, saveSettings: false);
+                invalidations.Add(DisplayInvalidation.For(resetTemporaryRun ? DisplayRefreshLevel.RoutePackage : DisplayRefreshLevel.DisplaySettings, DisplayInvalidationTarget.All));
                 break;
             case UpdateRaceSettingsCommand updateRaceSettings:
                 UpdateRaceSettings(updateRaceSettings.Settings, effects);
@@ -321,7 +359,7 @@ public sealed class ApplicationController
             return ApplicationUpdate.Empty;
         }
 
-        ViewState = ApplicationViewState.FromRuntimeSnapshot(Settings, notification.RuntimeSnapshot);
+        ViewState = ApplicationViewState.FromRuntimeSnapshot(Settings, notification.RuntimeSnapshot, Definitions);
         minimumAcceptedRuntimeCommandSequence = Math.Max(
             minimumAcceptedRuntimeCommandSequence,
             notification.RuntimeCommandSequence);
@@ -331,7 +369,8 @@ public sealed class ApplicationController
             Settings,
             ViewState,
             runLifecycle,
-            ResolveMenuActionEffects);
+            ResolveMenuActionEffects,
+            raceState.IsModeEnabled || raceState.IsInRoom);
         IReadOnlyList<DisplayInvalidation> invalidations = ResolveRuntimeInvalidations(notification.RunEvents);
         return new ApplicationUpdate(effects, invalidations);
     }
@@ -377,7 +416,8 @@ public sealed class ApplicationController
             Settings,
             baseSettings,
             ViewState.DisplayStatuses,
-            recordStats);
+            recordStats,
+            isRace: raceState.IsModeEnabled || raceState.IsInRoom);
         AddRunStatisticsEffect(effects, finalization);
         AddPersonalBestEffect(effects, finalization, baseSettings);
         ViewState = ApplicationViewState.FromDefinitions(Settings, Definitions);
@@ -403,9 +443,7 @@ public sealed class ApplicationController
         SettingsNormalizer.Normalize(nextBaseSettings);
         baseSettings = nextBaseSettings;
         Settings = CreateEffectiveSettings(baseSettings);
-        Definitions = SplitCatalog.Build(Settings);
-        ViewState = ApplicationViewState.FromDefinitions(Settings, Definitions);
-
+        ViewState = ViewState.WithSettings(Settings);
         effects.Add(CreateSaveSettingsEffect(baseSettings));
         effects.Add(new ApplySettingsToShellEffect(previousSettings, Definitions.Count));
     }
@@ -456,7 +494,7 @@ public sealed class ApplicationController
         ];
     }
 
-    private void ApplySettings(
+    private bool ApplySettings(
         AppSettings appliedSettings,
         List<ApplicationEffect> effects,
         bool saveSettings)
@@ -464,11 +502,27 @@ public sealed class ApplicationController
         AppSettings previousSettings = settingsSnapshots.CreateSnapshot(Settings);
         AppSettings nextBaseSettings = settingsSnapshots.CreateSnapshot(appliedSettings);
         SettingsNormalizer.Normalize(nextBaseSettings);
+        RouteComparisonService.RefreshUneditedData(baseSettings, nextBaseSettings);
+        if (!SettingsChangePolicy.RequiresRunReset(baseSettings, nextBaseSettings))
+        {
+            baseSettings = nextBaseSettings;
+            Settings = CreateEffectiveSettings(baseSettings);
+            Definitions = SplitCatalog.Build(Settings);
+            ViewState = ViewState.WithSettings(Settings);
+            if (saveSettings) effects.Add(CreateSaveSettingsEffect(baseSettings));
+            effects.Add(new ClearOverlayAnimationEffect());
+            effects.Add(new RefreshTimerOverlaySettingsEffect());
+            if (previousSettings.Advanced.EnableTerrariaUiScalePatch != Settings.Advanced.EnableTerrariaUiScalePatch)
+                effects.Add(new ResetUiScalePatchStateEffect());
+            effects.Add(new ApplySettingsToShellEffect(previousSettings, Definitions.Count));
+            return false;
+        }
         RunFinalizationRequest finalization = runLifecycle.Reset(
             Settings,
-            nextBaseSettings,
+            baseSettings,
             ViewState.DisplayStatuses,
-            recordStats: true);
+            recordStats: true,
+            isRace: raceState.IsModeEnabled || raceState.IsInRoom);
         AddRunStatisticsEffect(effects, finalization);
         baseSettings = nextBaseSettings;
         Settings = CreateEffectiveSettings(baseSettings);
@@ -488,6 +542,7 @@ public sealed class ApplicationController
         effects.Add(new ResetUiScalePatchStateEffect());
         effects.Add(new ResetRaceProgressReportsEffect());
         effects.Add(new ApplySettingsToShellEffect(previousSettings, Definitions.Count));
+        return true;
     }
 
     private void ApplyRouteOverride(
@@ -516,7 +571,8 @@ public sealed class ApplicationController
             Settings,
             baseSettings,
             ViewState.DisplayStatuses,
-            recordStats: true);
+            recordStats: true,
+            isRace: raceState.IsModeEnabled || raceState.IsInRoom);
         AddRunStatisticsEffect(effects, finalization);
         AddPersonalBestEffect(effects, finalization, baseSettings);
         Settings = CreateEffectiveSettings(baseSettings);
@@ -571,7 +627,7 @@ public sealed class ApplicationController
     {
         if (finalization.Statistics.Count > 0)
         {
-            effects.Add(new RecordRunStatisticsEffect(finalization.Statistics));
+            effects.Add(new RecordRunStatisticsEffect(finalization.Statistics, finalization.RouteId, finalization.HistoryRoute));
         }
     }
 
@@ -611,7 +667,8 @@ internal static class RunEventProcessor
         AppSettings settings,
         ApplicationViewState viewState,
         RunLifecycleController runLifecycle,
-        Func<MenuActionKind, IReadOnlyList<ApplicationEffect>> resolveMenuActionEffects)
+        Func<MenuActionKind, IReadOnlyList<ApplicationEffect>> resolveMenuActionEffects,
+        bool isRace = false)
     {
         if (events.Count == 0)
         {
@@ -643,7 +700,7 @@ internal static class RunEventProcessor
                     }
                     break;
                 case RunEventKind.RunStarted:
-                    runLifecycle.MarkRunStarted();
+                    runLifecycle.MarkRunStarted(settings, isRace);
                     queueRaceProgress = true;
                     raceRunStarted = true;
                     effects.Add(new PlaySoundEffect(settings.Overlay.Sounds.EnterWorld));
@@ -663,10 +720,10 @@ internal static class RunEventProcessor
                     break;
                 case RunEventKind.RunCompleted:
                     IReadOnlyList<SplitStatusSnapshot>? runStatistics =
-                        runLifecycle.CaptureRunStatisticsOnce(viewState.DisplayStatuses);
+                        runLifecycle.CaptureRunStatisticsOnce(viewState.DisplayStatuses, isRace || settings.Route.ActiveRouteId == "race");
                     if (runStatistics is not null)
                     {
-                        effects.Add(new RecordRunStatisticsEffect(runStatistics));
+                        effects.Add(new RecordRunStatisticsEffect(runStatistics, settings.Route.ActiveRouteId, RunHistorySnapshot.Capture(settings)));
                     }
                     queueRaceProgress = true;
                     raceRunCompleted = true;

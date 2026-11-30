@@ -225,6 +225,8 @@ internal sealed class WpfSplitSettingsPage : WpfSettingsPageBase
         SplitCommitResult result = commitService.CommitTo(Draft, SplitCommitMode.StrictApply);
         if (result.Succeeded)
         {
+            Context.NotifyModelChanged(SettingsModelChange.RouteChanging);
+            RouteComparisonService.Capture(Draft);
             return true;
         }
 
@@ -266,6 +268,7 @@ internal sealed class WpfSplitSettingsPage : WpfSettingsPageBase
 
     private void ReloadSelectedRoute()
     {
+        RouteComparisonService.Select(Draft);
         SettingsNormalizer.Normalize(Draft);
         RoutePresetService.CaptureActive(Draft.Route);
         routeController.ClearLoadedEntry();

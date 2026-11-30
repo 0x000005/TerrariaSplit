@@ -72,6 +72,7 @@ public sealed class HotkeySettings
 
 public sealed class RouteSettings
 {
+    public string ActiveRouteId { get; set; } = string.Empty;
     public string ActiveRouteName { get; set; } = string.Empty;
     [JsonIgnore]
     public List<RoutePreset> Presets { get; set; } = new();
@@ -480,6 +481,7 @@ public sealed class AutoCreateWorldSettings
     public string SpecialSeeds { get; set; } = string.Empty;
     public string SecretSeeds { get; set; } = string.Empty;
     public string FixedSeed { get; set; } = string.Empty;
+    public bool SkipAdvancedSeedMenu { get; set; }
     public bool EnableZenithStarCatch { get; set; }
     public string ZenithStarCatchStopStage { get; set; } = AutoCreateZenithStarCatchStage.Default;
     public int ZenithStarCatchSpeedSliderValue { get; set; } = AutoCreateZenithStarCatchSpeed.DefaultSliderValue;

@@ -16,11 +16,11 @@ internal sealed class RunFinalizationPersistence
         this.confirmPersonalBestUpdate = confirmPersonalBestUpdate;
     }
 
-    public OperationResult RecordStatistics(IReadOnlyList<SplitStatusSnapshot> statuses)
+    public OperationResult RecordStatistics(IReadOnlyList<SplitStatusSnapshot> statuses, string routeId = "", RunHistoryRoute? route = null)
     {
         try
         {
-            runStatistics.RecordRun(statuses);
+            runStatistics.RecordRun(statuses, routeId, route);
             return OperationResult.Success();
         }
         catch (Exception ex)
@@ -38,6 +38,9 @@ internal sealed class RunFinalizationPersistence
             {
                 return PersonalBestFinalizationResult.Declined(plan.PlanId);
             }
+
+            if (!string.IsNullOrEmpty(plan.RouteId))
+                return new RouteDataRepository(splitTimeSets).FinalizePersonalBest(plan);
 
             var failures = new List<OperationResult>();
             ReferenceSplitSet? segmentSnapshot = SaveSegmentSnapshot(plan.SegmentSnapshot, failures);

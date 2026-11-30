@@ -24,8 +24,8 @@ internal sealed class TerrariaMenuButtonReader
         }
         int? Number(IntPtr obj, string key) => obj != IntPtr.Zero && layout.Fields.TryGetValue(key, out int offset) && offset >= 0 &&
             memory.TryReadInt32(IntPtr.Add(obj, offset), out int value) ? value : null;
-        string? Text(IntPtr obj, string key) => Pointer(obj, key, out IntPtr text) && text != IntPtr.Zero &&
-            ManagedObjectMemoryReader.TryReadManagedString(memory, text, out string? value, 128) ? value : null;
+        string? Text(IntPtr obj, string key, int maximumLength = 128) => Pointer(obj, key, out IntPtr text) && text != IntPtr.Zero &&
+            ManagedObjectMemoryReader.TryReadManagedString(memory, text, out string? value, maximumLength) ? value : null;
         bool References(IntPtr list, out IntPtr[] values)
         {
             values = [];
@@ -47,8 +47,28 @@ internal sealed class TerrariaMenuButtonReader
                 count is > 0 and <= MaximumElements && index < count &&
                 memory.TryReadPointerValue(IntPtr.Add(array, 8 + index * 4), out IntPtr value) ? value : IntPtr.Zero;
         }
-        IntPtr FindSnap(string name, int id)
+        IntPtr FindSnap(string name, int? id, IntPtr root = default)
         {
+            var pending = new Queue<IntPtr>();
+            var seen = new HashSet<IntPtr>();
+            pending.Enqueue(root == IntPtr.Zero ? menu.State : root);
+            while (pending.Count > 0 && seen.Count < MaximumElements)
+            {
+                IntPtr element = pending.Dequeue();
+                if (element == IntPtr.Zero || !seen.Add(element)) return IntPtr.Zero;
+                if (!Pointer(element, "Element._snapPoint", out IntPtr snap)) return IntPtr.Zero;
+                if (snap != IntPtr.Zero && (id is null || Number(snap, "Snap.<Id>k__BackingField") == id) && Text(snap, "Snap.Name") == name)
+                    return element;
+                if (!Pointer(element, "Element.Elements", out IntPtr children) || !References(children, out IntPtr[] items))
+                    return IntPtr.Zero;
+                foreach (IntPtr item in items) pending.Enqueue(item);
+            }
+            return IntPtr.Zero;
+        }
+        IntPtr FindWorldSeed()
+        {
+            if (string.IsNullOrWhiteSpace(target.WorldPath) || layout.Types.GetValueOrDefault("WorldListItem") == 0 ||
+                !layout.Fields.TryGetValue("WorldListItemData._data", out int dataOffset) || dataOffset < 0) return IntPtr.Zero;
             var pending = new Queue<IntPtr>();
             var seen = new HashSet<IntPtr>();
             pending.Enqueue(menu.State);
@@ -56,11 +76,11 @@ internal sealed class TerrariaMenuButtonReader
             {
                 IntPtr element = pending.Dequeue();
                 if (element == IntPtr.Zero || !seen.Add(element)) return IntPtr.Zero;
-                if (!Pointer(element, "Element._snapPoint", out IntPtr snap)) return IntPtr.Zero;
-                if (snap != IntPtr.Zero && Number(snap, "Snap.<Id>k__BackingField") == id && Text(snap, "Snap.Name") == name)
-                    return element;
-                if (!Pointer(element, "Element.Elements", out IntPtr children) || !References(children, out IntPtr[] items))
-                    return IntPtr.Zero;
+                if (!memory.TryReadPointerValue(element, out IntPtr type)) return IntPtr.Zero;
+                if (type.ToInt64() == layout.Types["WorldListItem"] && Pointer(element, "WorldListItemData._data", out IntPtr data) &&
+                    string.Equals(Text(data, "FileData._path", 32768), target.WorldPath, StringComparison.OrdinalIgnoreCase))
+                    return FindSnap("Seed", null, element);
+                if (!Pointer(element, "Element.Elements", out IntPtr children) || !References(children, out IntPtr[] items)) return IntPtr.Zero;
                 foreach (IntPtr item in items) pending.Enqueue(item);
             }
             return IntPtr.Zero;
@@ -85,6 +105,7 @@ internal sealed class TerrariaMenuButtonReader
 
         PointF uiPoint;
         string source;
+        IntPtr resolvedElement = IntPtr.Zero;
         if (target.Button == TerrariaMenuButton.SinglePlayer && menu.Page == TerrariaMenuPage.Main)
         {
             // DrawMenu publishes these layout positions for the next frame's gamepad navigation.
@@ -109,6 +130,7 @@ internal sealed class TerrariaMenuButtonReader
             {
                 (TerrariaMenuPage.PlayerSelect, TerrariaMenuButton.NewPlayer) => Field("PlayerSelect._newPanel"),
                 (TerrariaMenuPage.WorldSelect, TerrariaMenuButton.NewWorld) => Field("WorldSelect._newPanel"),
+                (TerrariaMenuPage.WorldSelect, TerrariaMenuButton.DisplayWorldSeed) => FindWorldSeed(),
                 (TerrariaMenuPage.Character, TerrariaMenuButton.CharacterInfo) => Field("Character._charInfoCategoryButton"),
                 (TerrariaMenuPage.Character, TerrariaMenuButton.CharacterClothing) => Field("Character._clothingStylesCategoryButton"),
                 (TerrariaMenuPage.Character, TerrariaMenuButton.PasteTemplate) => Field("Character._pasteTemplateButton"),
@@ -131,6 +153,7 @@ internal sealed class TerrariaMenuButtonReader
                 _ => IntPtr.Zero
             };
             IntPtr element = LocateElement();
+            resolvedElement = element;
             if (element == IntPtr.Zero || !layout.Fields.TryGetValue("Element._dimensions", out int offset) || offset < 0 ||
                 !memory.TryReadBytes(IntPtr.Add(element, offset), 16, out byte[]? bounds)) return false;
             float x = BitConverter.ToSingle(bounds, 0), y = BitConverter.ToSingle(bounds, 4);
@@ -157,7 +180,7 @@ internal sealed class TerrariaMenuButtonReader
         { detail = "Menu, game dimensions, or scale changed while reading the button."; return false; }
         Point point = new((int)Math.Round(px), (int)Math.Round(py));
         if (point.X >= menu.ScreenSize.Width || point.Y >= menu.ScreenSize.Height) return false;
-        position = new(point, $"{source}; uiPoint={uiPoint}; uiScale={menu.UiScale}; gameScreen={menu.ScreenSize}; point={point}");
+        position = new(point, $"{source}; uiPoint={uiPoint}; uiScale={menu.UiScale}; gameScreen={menu.ScreenSize}; point={point}", resolvedElement);
         detail = position.Detail;
         return true;
     }

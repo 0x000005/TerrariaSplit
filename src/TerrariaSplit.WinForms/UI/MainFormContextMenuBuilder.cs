@@ -7,6 +7,7 @@ internal sealed class MainFormContextMenuBuilder
     internal const string CheatsToggleItemName = "CheatsToggle";
     internal const string SettingsItemName = "Settings";
     internal const string SettingsFileMenuItemName = "SettingsFileMenu";
+    internal const string RouteMenuItemName = "RouteMenu";
     private readonly ISettingsRepository settingsRepository;
 
     public MainFormContextMenuBuilder()
@@ -24,12 +25,14 @@ internal sealed class MainFormContextMenuBuilder
         AppSettings settings,
         bool canOpenSettings,
         bool canSwitchSettingsFile,
+        bool canSwitchRoute,
         bool canUseStandardAutomation,
         Action openStatistics,
         Action openRacePanel,
         Action openSettings,
         Action toggleCheats,
         Action<string> switchSettingsFile,
+        Action<string> switchRoute,
         Action exit)
     {
         menu.Items.Clear();
@@ -43,6 +46,7 @@ internal sealed class MainFormContextMenuBuilder
         settingsItem.Click += (_, _) => openSettings();
         menu.Items.Add(settingsItem);
         menu.Items.Add(CreateCheatsToggle(settings, canUseStandardAutomation, toggleCheats));
+        menu.Items.Add(CreateRouteMenu(settings, canSwitchRoute, switchRoute));
         menu.Items.Add(CreateSettingsFileMenu(settings, canSwitchSettingsFile, switchSettingsFile));
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(Localizer.Get("Exit", settings), null, (_, _) => exit());
@@ -63,6 +67,28 @@ internal sealed class MainFormContextMenuBuilder
         return item;
     }
 
+    private static ToolStripMenuItem CreateRouteMenu(AppSettings settings, bool enabled, Action<string> switchRoute)
+    {
+        var menu = new ToolStripMenuItem(Localizer.Get("Switch route", settings))
+        {
+            Name = RouteMenuItemName,
+            Enabled = enabled && settings.Route.Presets.Count > 0
+        };
+        foreach (RoutePreset route in settings.Route.Presets)
+        {
+            bool active = string.Equals(route.Id, settings.Route.ActiveRouteId, StringComparison.OrdinalIgnoreCase);
+            var item = new ToolStripMenuItem(route.Name.Replace("&", "&&", StringComparison.Ordinal))
+            {
+                Checked = active,
+                Enabled = !active && !string.IsNullOrEmpty(route.Id)
+            };
+            string routeId = route.Id;
+            item.Click += (_, _) => switchRoute(routeId);
+            menu.DropDownItems.Add(item);
+        }
+        return menu;
+    }
+
     private ToolStripMenuItem CreateSettingsFileMenu(
         AppSettings settings,
         bool canSwitchSettingsFile,
@@ -73,7 +99,7 @@ internal sealed class MainFormContextMenuBuilder
             Name = SettingsFileMenuItemName,
             Enabled = canSwitchSettingsFile
         };
-        menu.DropDownOpening += (_, _) => PopulateSettingsFileMenu(menu, settings, switchSettingsFile);
+        PopulateSettingsFileMenu(menu, settings, switchSettingsFile);
         return menu;
     }
 
@@ -99,9 +125,11 @@ internal sealed class MainFormContextMenuBuilder
         {
             string filePath = Path.GetFullPath(file);
             string fileName = Path.GetFileName(file);
+            bool active = string.Equals(filePath, activePath, StringComparison.OrdinalIgnoreCase);
             var item = new ToolStripMenuItem(fileName)
             {
-                Checked = string.Equals(filePath, activePath, StringComparison.OrdinalIgnoreCase)
+                Checked = active,
+                Enabled = !active
             };
             item.Click += (_, _) => switchSettingsFile(filePath);
             menu.DropDownItems.Add(item);

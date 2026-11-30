@@ -43,6 +43,11 @@ internal static class SettingsSerializer
         if (!string.IsNullOrWhiteSpace(settings.Route.ActiveRouteName))
         {
             (document["Settings"]?["Route"] as JsonObject)?.Remove("SplitRoute");
+            if (document["Settings"]?["Comparison"] is JsonObject comparison)
+            {
+                foreach (string name in new[] { "ReferenceSplitSets", "ActiveReferenceSplitSet", "UsePersonalBestAsReferenceTime", "PersonalBestTimeSets", "ActivePersonalBestTimeSet", "PersonalBestSegmentSets", "ActivePersonalBestSegmentSet", "PersonalBestTimes", "PersonalBestSegmentTimes" })
+                    comparison.Remove(name);
+            }
         }
 
         string json = document.ToJsonString(JsonFileStore.JsonOptions);

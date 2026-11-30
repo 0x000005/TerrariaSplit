@@ -12,11 +12,16 @@ namespace TerrariaSplit.UI.Wpf.Windows;
 
 internal sealed partial class StatisticsWindow : ModernWindow
 {
-    private readonly AppSettings settings;
+    private readonly AppSettings sourceSettings;
+    private AppSettings settings;
     private readonly RunStats stats;
-    private readonly List<ReferenceSplitSet> referenceTimeSets;
-    private readonly List<ReferenceSplitSet> personalBestSets;
-    private readonly Dictionary<string, SplitDefinition> definitionsById;
+    private readonly SplitTimeSetRepository historyRepository;
+    private readonly List<StatisticsRunChoice> runs = [];
+    private readonly Dictionary<string, string> referenceChoices = new(StringComparer.OrdinalIgnoreCase);
+    private List<ReferenceSplitSet> referenceTimeSets = [];
+    private Dictionary<string, SplitDefinition> definitionsById;
+    private string? selectedRouteId;
+    private bool updatingReferenceSelection;
     private int totalConditionRowCount;
 
     public StatisticsWindow(
@@ -28,13 +33,13 @@ internal sealed partial class StatisticsWindow : ModernWindow
 
         splitTimeSets ??= new SplitTimeSetRepository();
         runStatsRepository ??= new RunStatsRepository(splitTimeSets);
-        this.settings = settings;
-        stats = runStatsRepository.Load();
+        sourceSettings = settings;
+        this.settings = settings.Route.ActiveRouteId == "race" ? AppSettingsCloner.Clone(settings) : settings;
+        if (settings.Route.ActiveRouteId == "race") this.settings.Comparison = new ComparisonSettings();
+        historyRepository = splitTimeSets;
+        stats = settings.Route.ActiveRouteId == "race" ? new RunStats() : runStatsRepository.Load(settings.Route.ActiveRouteId);
         definitionsById = WpfIconHelper.BuildDefinitionMap(settings);
-        referenceTimeSets = settings.Comparison.UsePersonalBestAsReferenceTime
-            ? [ReferenceSplitSetService.CreatePersonalBestReferenceSet(settings)]
-            : settings.Comparison.ReferenceSplitSets.ToList();
-        personalBestSets = splitTimeSets.LoadLastRunSets();
+        LoadHistories();
 
         RowsScrollViewer.ScrollChanged += (_, _) => SyncHeaderPaddingWithScrollBar();
         RowsScrollViewer.SizeChanged += (_, _) => SyncHeaderPaddingWithScrollBar();
@@ -148,31 +153,109 @@ internal sealed partial class StatisticsWindow : ModernWindow
 
     private void PopulateSelectors()
     {
+        ReferenceRunComboBox.SelectionChanged += (_, _) =>
+        {
+            if (updatingReferenceSelection) return;
+            if (selectedRouteId is not null && ReferenceRunComboBox.SelectedItem is string name)
+                referenceChoices[selectedRouteId] = name;
+            RefreshTable();
+        };
+        foreach (StatisticsRunChoice run in runs) SelectedRunComboBox.Items.Add(run);
+        SelectedRunComboBox.SelectionChanged += (_, _) => SelectHistoricalRun();
+        if (SelectedRunComboBox.Items.Count > 0) SelectedRunComboBox.SelectedIndex = 0;
+        else PopulateReferences();
+    }
+
+    private void LoadHistories()
+    {
+        var ids = historyRepository.GetHistoryRouteIds().Concat(sourceSettings.Route.Presets.Select(route => route.Id))
+            .Append(sourceSettings.Route.ActiveRouteId).Where(id => !string.IsNullOrEmpty(id) && id != "race").Distinct(StringComparer.OrdinalIgnoreCase);
+        foreach (string id in ids)
+        {
+            RoutePreset? route = sourceSettings.Route.Presets.FirstOrDefault(route => route.Id == id);
+            foreach (RunHistoryRecord run in historyRepository.ForRoute(id).LoadRunHistories())
+            {
+                if (run.Route?.Id == "race") continue;
+                string? name = route?.Name ?? (id == sourceSettings.Route.ActiveRouteId ? sourceSettings.Route.ActiveRouteName : run.Route?.Name);
+                if (string.IsNullOrWhiteSpace(name)) name = Localizer.Get("Unavailable route", sourceSettings);
+                runs.Add(new StatisticsRunChoice(id, name, run));
+            }
+        }
+        foreach (RunHistoryRecord run in historyRepository.LoadRunHistories())
+        {
+            if (run.Route?.Id == "race") continue;
+            // Successfully assigned legacy records remain in the old directory as backups.
+            if (runs.Any(item => item.Run.Name == run.Name && item.Run.Splits.Count == run.Splits.Count &&
+                run.Splits.All(pair => item.Run.Splits.TryGetValue(pair.Key, out string? value) && value == pair.Value))) continue;
+            string name = string.IsNullOrEmpty(sourceSettings.Route.ActiveRouteId) ? sourceSettings.Route.ActiveRouteName : Localizer.Get("Unassigned route", sourceSettings);
+            runs.Add(new StatisticsRunChoice(string.Empty, name, run));
+        }
+        runs.Sort((left, right) =>
+        {
+            int result = StringComparer.OrdinalIgnoreCase.Compare(right.Run.Name, left.Run.Name);
+            return result != 0 ? result : StringComparer.OrdinalIgnoreCase.Compare(left.RouteName, right.RouteName);
+        });
+    }
+
+    private void SelectHistoricalRun()
+    {
+        if (SelectedRunComboBox.SelectedItem is not StatisticsRunChoice selected) return;
+        settings = ResolveStatisticsSettings(selected);
+        selectedRouteId = selected.RouteId;
+        definitionsById = WpfIconHelper.BuildDefinitionMap(settings);
+        PopulateReferences();
+        RefreshTable();
+    }
+
+    private AppSettings ResolveStatisticsSettings(StatisticsRunChoice selected)
+    {
+        if (selected.RouteId == sourceSettings.Route.ActiveRouteId && selected.RouteId != "race") return sourceSettings;
+        RoutePreset? route = sourceSettings.Route.Presets.FirstOrDefault(route => route.Id == selected.RouteId);
+        RouteComparisonData? data = route?.Data;
+        if (data is null && !string.IsNullOrEmpty(selected.RouteId) && selected.RouteId != "race")
+            data = new RouteDataRepository(historyRepository).Load(selected.RouteId);
+        ComparisonSettings comparison = data is null ? new() : AppSettingsCloner.CloneComparisonSettings(data.Comparison);
+        ReferenceSplitSet? archivedReference = selected.Run.Route?.Reference;
+        if (archivedReference is null && selected.RouteId == sourceSettings.Route.ActiveRouteId)
+            archivedReference = ReferenceSplitSetService.GetActiveReferenceSet(sourceSettings);
+        if (data is null && archivedReference is { } reference)
+        {
+            comparison.ReferenceSplitSets = [new ReferenceSplitSet { Name = reference.Name, Splits = new(reference.Splits, StringComparer.OrdinalIgnoreCase) }];
+            comparison.ActiveReferenceSplitSet = reference.Name;
+        }
+        List<SplitRouteEntry> entries = route is not null ? AppSettingsCloner.CloneRouteEntries(route.SplitRoute)
+            : selected.Run.Route is { } archived ? AppSettingsCloner.CloneRouteEntries(archived.Entries)
+            : selected.RouteId == sourceSettings.Route.ActiveRouteId ? AppSettingsCloner.CloneRouteEntries(sourceSettings.Route.SplitRoute)
+            : selected.Run.Splits.Keys.Select(id => new SplitRouteEntry { Id = id, DisplayName = id, Condition = SplitCondition.Fact(id) }).ToList();
+        // Display preferences are read-only here; route and comparison state are private to this window.
+        return new AppSettings(sourceSettings.General, sourceSettings.Hotkeys,
+            new RouteSettings { ActiveRouteId = selected.RouteId, ActiveRouteName = selected.RouteName, SplitRoute = entries },
+            comparison, sourceSettings.Overlay, sourceSettings.Automation, sourceSettings.Race, sourceSettings.PracticeWorlds, sourceSettings.Advanced);
+    }
+
+    private void PopulateReferences()
+    {
+        updatingReferenceSelection = true;
+        ReferenceRunComboBox.Items.Clear();
+        referenceTimeSets = settings.Comparison.UsePersonalBestAsReferenceTime
+            ? [ReferenceSplitSetService.CreatePersonalBestReferenceSet(settings)]
+            : settings.Comparison.ReferenceSplitSets.ToList();
+        if (referenceTimeSets.Count == 0) referenceTimeSets.Add(new ReferenceSplitSet { Name = Localizer.Get("No reference", settings) });
         foreach (ReferenceSplitSet set in referenceTimeSets)
         {
             ReferenceRunComboBox.Items.Add(set.Name);
         }
 
-        ReferenceRunComboBox.SelectedItem = ReferenceSplitSetService.GetActiveReferenceSet(settings).Name;
+        string defaultName = settings.Comparison.UsePersonalBestAsReferenceTime ? ReferenceSplitSetService.PersonalBestReferenceSetName : settings.Comparison.ActiveReferenceSplitSet;
+        ReferenceRunComboBox.SelectedItem = selectedRouteId is not null && referenceChoices.TryGetValue(selectedRouteId, out string? previous)
+            ? previous : defaultName;
         if (ReferenceRunComboBox.SelectedIndex < 0 && ReferenceRunComboBox.Items.Count > 0)
         {
             ReferenceRunComboBox.SelectedIndex = 0;
         }
 
         ReferenceRunComboBox.IsEnabled = !settings.Comparison.UsePersonalBestAsReferenceTime;
-        ReferenceRunComboBox.SelectionChanged += (_, _) => RefreshTable();
-
-        foreach (ReferenceSplitSet set in personalBestSets)
-        {
-            SelectedRunComboBox.Items.Add(set.Name);
-        }
-
-        if (SelectedRunComboBox.Items.Count > 0)
-        {
-            SelectedRunComboBox.SelectedIndex = 0;
-        }
-
-        SelectedRunComboBox.SelectionChanged += (_, _) => RefreshTable();
+        updatingReferenceSelection = false;
     }
 
     private void RefreshTable()
@@ -450,22 +533,19 @@ internal sealed partial class StatisticsWindow : ModernWindow
             }
         }
 
-        return ReferenceSplitSetService.GetActiveReferenceSet(settings);
+        return referenceTimeSets[0];
     }
 
     private Dictionary<string, string> GetSelectedPersonalSplits()
     {
-        if (SelectedRunComboBox.SelectedItem is string selectedName)
-        {
-            ReferenceSplitSet? selected = personalBestSets.FirstOrDefault(
-                timeSet => string.Equals(timeSet.Name, selectedName, StringComparison.OrdinalIgnoreCase));
-            if (selected is not null)
-            {
-                return selected.Splits;
-            }
-        }
+        if (SelectedRunComboBox.SelectedItem is StatisticsRunChoice selected) return selected.Run.Splits;
 
         return stats.LastRunSplits;
+    }
+
+    internal sealed record StatisticsRunChoice(string RouteId, string RouteName, RunHistoryRecord Run)
+    {
+        public override string ToString() => string.IsNullOrWhiteSpace(RouteName) ? Run.Name : $"{RouteName} — {Run.Name}";
     }
 
     private WpfBrush ResolveBrush(string resourceKey)

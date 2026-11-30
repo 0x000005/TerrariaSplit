@@ -354,6 +354,11 @@ internal sealed class WorldCreationMenuDriver
         TerrariaMenuGeometry geometry,
         CancellationToken cancellationToken)
     {
+        if (settings.SkipAdvancedSeedMenu && AutoCreateSeedMenuPolicy.CanSkip(settings))
+        {
+            AppLog.ForSource().LogDebug("Create world automation skipped the advanced seed menu; no seed options or filters are active.");
+            return WorldSeedOptionsResult.Applied;
+        }
         if (!await automation.ClickAsync("advanced seed menu", geometry, static current => current.WorldAdvancedSeedButton(), menuActionDelay, cancellationToken,
             completion: MenuExpectation.Page(TerrariaMenuPage.World, TerrariaMenuPage.Advanced), button: new(TerrariaMenuButton.AdvancedMenu)))
         {

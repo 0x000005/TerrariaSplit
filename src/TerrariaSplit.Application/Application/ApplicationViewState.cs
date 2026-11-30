@@ -42,13 +42,41 @@ public sealed record ApplicationViewState(
 
     public static ApplicationViewState FromRuntimeSnapshot(
         AppSettings settings,
-        RuntimeRunSnapshot snapshot)
+        RuntimeRunSnapshot snapshot,
+        IReadOnlyList<SplitDefinition>? definitions = null)
     {
+        if (definitions is not null) snapshot = WithDisplayDefinitions(snapshot, definitions);
         return new ApplicationViewState(settings, snapshot);
     }
 
     public ApplicationViewState WithSettings(AppSettings nextSettings)
     {
-        return this with { Settings = nextSettings };
+        return this with
+        {
+            Settings = nextSettings,
+            RuntimeSnapshot = WithDisplayDefinitions(RuntimeSnapshot, SplitCatalog.Build(nextSettings))
+        };
+    }
+
+    private static RuntimeRunSnapshot WithDisplayDefinitions(RuntimeRunSnapshot snapshot, IReadOnlyList<SplitDefinition> definitions)
+    {
+        var byId = definitions.ToDictionary(definition => definition.Id, StringComparer.OrdinalIgnoreCase);
+        bool changed = false;
+        SplitStatusSnapshot[] statuses = snapshot.Statuses.Select(status =>
+        {
+            if (!byId.TryGetValue(status.Definition.Id, out SplitDefinition? definition) ||
+                (status.Definition.DisplayName == definition.DisplayName &&
+                 status.Definition.IsAttached == definition.IsAttached &&
+                 status.Definition.IconFileNames.SequenceEqual(definition.IconFileNames) &&
+                 status.Definition.IconKeys.SequenceEqual(definition.IconKeys) &&
+                 status.Definition.TargetIds.SequenceEqual(definition.TargetIds))) return status;
+            changed = true;
+            return status with { Definition = definition };
+        }).ToArray();
+        if (!changed) return snapshot;
+        return snapshot with
+        {
+            Statuses = statuses
+        };
     }
 }
