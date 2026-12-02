@@ -33,6 +33,8 @@ internal static class ResourceJudgeVersionTests
             TerrariaVersion: (TerrariaResourceJudgeVersion)1460).Validate());
 
         AutoCreateWorldSettings settings = Settings();
+        Check.Equal(TerrariaFeatureSupport.Supported,
+            TerrariaFeatureCatalog.Resolve(TerrariaFeature.SeedFiltering, "1.4.6.2").Support);
         var signatures = new HashSet<string>();
         foreach ((string game, TerrariaResourceJudgeVersion expected) in Mappings())
         {
@@ -164,6 +166,7 @@ internal static class ResourceJudgeVersionTests
         yield return ("1.4.5.8", TerrariaResourceJudgeVersion.Version1458);
         yield return ("1.4.6", TerrariaResourceJudgeVersion.Version1461);
         yield return ("1.4.6.1", TerrariaResourceJudgeVersion.Version1461);
+        yield return ("1.4.6.2", TerrariaResourceJudgeVersion.Version1461);
     }
 
     private sealed class SeedUi : IPyramidSeedRandomizer, IPyramidVisibleSeedReader

@@ -85,7 +85,7 @@ namespace TerrariaSplit.Compatibility
             new TerrariaFeatureRule(TerrariaFeature.SeedFiltering, TerrariaImplementation.ResourceJudge1458,
                 TerrariaVersionGroup.Version144 | TerrariaVersionGroup.Version145, verifiedVersions: ExistingVerified),
             new TerrariaFeatureRule(TerrariaFeature.SeedFiltering, TerrariaImplementation.ResourceJudge1461,
-                TerrariaVersionGroup.Version146Plus, verifiedVersions: new[] { "1.4.6.1" }),
+                TerrariaVersionGroup.Version146Plus, verifiedVersions: new[] { "1.4.6.1", "1.4.6.2" }),
             new TerrariaFeatureRule(TerrariaFeature.BackgroundWorldCreation, TerrariaImplementation.LegacyServer, TerrariaVersionGroup.Version144, verifiedVersions: LegacyVerified),
             new TerrariaFeatureRule(TerrariaFeature.BackgroundWorldCreation, TerrariaImplementation.ModernServer, ModernGroups, verifiedVersions: new[] { "1.4.5.8" }),
             new TerrariaFeatureRule(TerrariaFeature.RacePreparation, TerrariaImplementation.Race1461, TerrariaVersionGroup.Version146Plus, exactBuild: TerrariaBuilds.Race1461),
