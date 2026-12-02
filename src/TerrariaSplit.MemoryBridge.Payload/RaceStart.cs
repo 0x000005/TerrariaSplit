@@ -38,8 +38,8 @@ namespace TerrariaSplit.MemoryBridge.Payload
                     }
                 }
 
-                if (terraria == null || !TerrariaSplit.Compatibility.TerrariaFeatureCatalog.SupportsRaceBuild(
-                    TerrariaSplit.Compatibility.TerrariaFeature.RacePreparation, terraria.GetName().Version, terraria.ManifestModule.ModuleVersionId))
+                if (terraria == null || !TerrariaSplit.Compatibility.TerrariaFeatureCatalog.SupportsRaceVersion(
+                    TerrariaSplit.Compatibility.TerrariaFeature.RacePreparation, terraria.GetName().Version))
                 {
                     return new PayloadCommandResult(48, "The Terraria Race start helper is not compatible with this client.", false);
                 }

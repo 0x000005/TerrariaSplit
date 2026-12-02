@@ -82,6 +82,7 @@ internal static class TestCatalog
             .Concat(TerrariaIntegrationTests.All())
             .Concat(CompatibilityFlowTests.All())
             .Concat(Terraria1461CompatibilityTests.All())
+            .Concat(UiScaleCompatibilityTests.All())
             .Concat(ResourceJudgeVersionTests.All())
             .Concat(ModernMenuTests.All())
             .Concat(MenuButtonMemoryTests.All())

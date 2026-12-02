@@ -758,6 +758,7 @@
         "WindowPositionY": null,
         "ShowSplitCompletionAnimation": true,
         "SplitCompletionAnimationDurationSeconds": 6,
+        "SplitCompletionAnimationHorizontalPosition": "MainTimer",
         "SplitCompletionText": {
             "Time": {
                 "FontFamily": "Segoe UI",

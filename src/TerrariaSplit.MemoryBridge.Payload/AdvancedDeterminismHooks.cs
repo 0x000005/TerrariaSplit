@@ -302,14 +302,14 @@ namespace TerrariaSplit.MemoryBridge.Payload
                 MethodInfo attemptBulb = worldGenType.GetMethod("AttemptToGeneratePlanteraBulbAt", BindingFlags.Static | BindingFlags.NonPublic, null, new[] { typeof(int), typeof(int), typeof(bool) }, null);
                 MethodInfo geRunner = worldGenType.GetMethods(BindingFlags.Static | BindingFlags.Public).SingleOrDefault(method => method.Name == "GERunner");
                 MethodInfo oreRunner = worldGenType.GetMethods(BindingFlags.Static | BindingFlags.Public).SingleOrDefault(method => method.Name == "OreRunner");
-                MethodInfo[] randomWorldPoints = worldGenType.GetMethods(BindingFlags.Static | BindingFlags.Public).Where(method => method.Name == "RandomWorldPoint").OrderBy(method => method.MetadataToken).ToArray();
+                MethodInfo[] randomWorldPoints = worldGenType.GetMethods(BindingFlags.Static | BindingFlags.Public).Where(method => method.Name == "RandomWorldPoint").OrderBy(TerrariaRaceHookContract.MethodIdentity, StringComparer.Ordinal).ToArray();
                 if (randomWorldPoints.Length != 2)
                 {
                     return 51;
                 }
 
                 MethodInfo[] providerMethods = new[] { initialize, smashAltar, bulb, geRunner, oreRunner }.Concat(randomWorldPoints).ToArray();
-                if (!MethodsMatch(providerMethods) || lunar == null || attemptBulb == null || !HasExpectedBody(lunar))
+                if (!MethodsMatch(providerMethods) || lunar == null || attemptBulb == null || !HasValidHookContract(lunar))
                 {
                     return 52;
                 }
@@ -374,8 +374,8 @@ namespace TerrariaSplit.MemoryBridge.Payload
             playerType = null;
             itemType = null;
             tileType = null;
-            if (terraria == null || !TerrariaSplit.Compatibility.TerrariaFeatureCatalog.SupportsRaceBuild(
-                TerrariaSplit.Compatibility.TerrariaFeature.RaceRandomControl, terraria.GetName().Version, terraria.ManifestModule.ModuleVersionId))
+            if (terraria == null || !TerrariaSplit.Compatibility.TerrariaFeatureCatalog.SupportsRaceVersion(
+                TerrariaSplit.Compatibility.TerrariaFeature.RaceRandomControl, terraria.GetName().Version))
             {
                 return false;
             }
@@ -403,7 +403,7 @@ namespace TerrariaSplit.MemoryBridge.Payload
         {
             for (int index = 0; index < methods.Length; index++)
             {
-                if (methods[index] == null || !HasExpectedBody(methods[index]))
+                if (methods[index] == null || !HasValidHookContract(methods[index]))
                 {
                     return false;
                 }
@@ -414,7 +414,7 @@ namespace TerrariaSplit.MemoryBridge.Payload
 
         private static bool HasExpectedLuckCallSites(Assembly terraria)
         {
-            var expected = TerrariaHookAudit1461.LuckCallSites;
+            var expected = TerrariaRaceHookContract.LuckCallSites;
             try
             {
                 var oneByte = new Dictionary<byte, OpCode>();
@@ -444,7 +444,6 @@ namespace TerrariaSplit.MemoryBridge.Payload
                         int offset = 0;
                         while (offset < il.Length)
                         {
-                            int instructionOffset = offset;
                             OpCode opcode;
                             byte first = il[offset++];
                             if (first == 0xFE)
@@ -465,7 +464,7 @@ namespace TerrariaSplit.MemoryBridge.Payload
                                 catch { target = null; }
                                 if (target != null && target.DeclaringType != null && target.DeclaringType.FullName == "Terraria.GameContent.Luck" && target.Name.StartsWith("Roll", StringComparison.Ordinal))
                                 {
-                                    actual.Add(method.MetadataToken.ToString("X8", CultureInfo.InvariantCulture) + "@" + instructionOffset.ToString("X4", CultureInfo.InvariantCulture) + "->" + target.MetadataToken.ToString("X8", CultureInfo.InvariantCulture));
+                                    actual.Add(TerrariaRaceHookContract.MethodIdentity(method) + "->" + TerrariaRaceHookContract.MethodIdentity(target));
                                 }
                             }
                             offset += operandSize;
@@ -926,7 +925,7 @@ namespace TerrariaSplit.MemoryBridge.Payload
             try
             {
                 int callIndex = activeLuckCallIndex++;
-                string chanceId = "luck|" + activeChanceContext + "|" + __originalMethod.MetadataToken.ToString("X8", CultureInfo.InvariantCulture) + "|" + callIndex;
+                string chanceId = DeterministicEventIdentity.LuckEventKey(activeChanceContext, __originalMethod.Name, callIndex);
                 object random = CreateRandom(current, "luck-roll/main", chanceId);
                 bool positive = luck > 0f && StepFloatChance(current, chanceId + "|positive", luck);
                 bool negative = luck < 0f && StepFloatChance(current, chanceId + "|negative", -luck);

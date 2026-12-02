@@ -102,9 +102,8 @@ namespace TerrariaSplit.MemoryBridge.Payload
             out MethodInfo playerSpawnMethod,
             out MethodInfo itemNewItemMethod)
         {
-            if (!TerrariaSplit.Compatibility.TerrariaFeatureCatalog.SupportsRaceBuild(
-                TerrariaSplit.Compatibility.TerrariaFeature.RaceBossPenalty, mainType.Assembly.GetName().Version,
-                mainType.Assembly.ManifestModule.ModuleVersionId))
+            if (!TerrariaSplit.Compatibility.TerrariaFeatureCatalog.SupportsRaceVersion(
+                TerrariaSplit.Compatibility.TerrariaFeature.RaceBossPenalty, mainType.Assembly.GetName().Version))
             {
                 checkActiveMethod = encourageDespawnMethod = deathInterfaceDrawMethod = checkDeadMethod =
                     aiMethod = playerSpawnMethod = itemNewItemMethod = null;

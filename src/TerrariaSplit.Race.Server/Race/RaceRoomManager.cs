@@ -1000,7 +1000,7 @@ public sealed class RaceRoomManager
     {
         return Failure(
             RaceErrors.IncompatibleTerraria,
-            $"Race mode requires Terraria {RaceTerrariaCompatibility.TerrariaVersion}.");
+            $"Race mode requires Terraria {RaceTerrariaCompatibility.TerrariaVersionFamily}.");
     }
 
     private bool TryGetRoom(

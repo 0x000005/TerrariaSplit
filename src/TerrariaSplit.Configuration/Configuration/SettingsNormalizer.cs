@@ -43,6 +43,7 @@ public static class SettingsNormalizer
         SettingsSectionNormalizer.NormalizePracticeWorlds(settings.PracticeWorlds);
         SettingsSectionNormalizer.NormalizeAdvanced(settings.Advanced);
         settings.Overlay.SplitCompletionAnimationDurationSeconds = Math.Clamp(settings.Overlay.SplitCompletionAnimationDurationSeconds, 2f, 20f);
+        settings.Overlay.SplitCompletionAnimationHorizontalPosition = SplitCompletionAnimationHorizontalPositions.Normalize(settings.Overlay.SplitCompletionAnimationHorizontalPosition);
         settings.Overlay.CurrentSplitHighlightScalePercent = Math.Clamp(settings.Overlay.CurrentSplitHighlightScalePercent, 100, 140);
         settings.Overlay.CurrentSplitDepthStrengthPercent = Math.Clamp(settings.Overlay.CurrentSplitDepthStrengthPercent, 0, 100);
         settings.Overlay.EarlyDeltaTimeSeconds = Math.Clamp(settings.Overlay.EarlyDeltaTimeSeconds, 0, 3600);

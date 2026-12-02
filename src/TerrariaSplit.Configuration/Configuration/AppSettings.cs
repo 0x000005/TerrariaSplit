@@ -110,6 +110,7 @@ public sealed class OverlaySettings
     public int? WindowPositionY { get; set; }
     public bool ShowSplitCompletionAnimation { get; set; } = true;
     public float SplitCompletionAnimationDurationSeconds { get; set; } = 4.2f;
+    public string SplitCompletionAnimationHorizontalPosition { get; set; } = SplitCompletionAnimationHorizontalPositions.MainTimer;
     public SplitCompletionTextSettings SplitCompletionText { get; set; } = new();
     public Dictionary<string, bool> SplitCompletionSplitComparisons { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, bool> SplitCompletionSegmentComparisons { get; set; } = new(StringComparer.OrdinalIgnoreCase);

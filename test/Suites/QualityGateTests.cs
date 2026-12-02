@@ -115,16 +115,11 @@ internal static class QualityGateTests
             "terraria-compatibility.json")));
         JsonElement supportedClient = compatibilityManifest.RootElement
             .GetProperty("supportedClients")[0];
-        Check.Equal("1.4.6.1", supportedClient.GetProperty("terrariaVersion").GetString());
-        Check.Equal(TerrariaSplit.Compatibility.TerrariaBuilds.Race1461.Version.ToString(), supportedClient.GetProperty("terrariaVersion").GetString());
-        Check.Equal(TerrariaSplit.Compatibility.TerrariaBuilds.Race1461.ModuleVersionId,
-            Guid.Parse(supportedClient.GetProperty("moduleVersionId").GetString()!));
-        Check.Equal(
-            "328B5B6542F495AD933DB7758A5D7E7A882C27219B4A44A321758AD16834AC5D",
-            supportedClient
-                .GetProperty("methods")
-                .GetProperty("Terraria.GameContent.ItemDropRules.ItemDropResolver.ResolveRule(Terraria.GameContent.ItemDropRules.IItemDropRule,Terraria.GameContent.ItemDropRules.DropAttemptInfo)")
-                .GetString());
+        Check.Equal(2, compatibilityManifest.RootElement.GetProperty("schemaVersion").GetInt32());
+        Check.Equal(TerrariaSplit.Compatibility.TerrariaBuilds.RaceVersionFamily, supportedClient.GetProperty("terrariaVersionFamily").GetString());
+        Check.Equal(TerrariaSplit.Compatibility.TerrariaBuilds.RaceCompatibilityId, supportedClient.GetProperty("compatibilityId").GetString());
+        Check.Equal(TerrariaSplit.Compatibility.TerrariaBuilds.RaceWorldFileVersion, supportedClient.GetProperty("worldFileVersion").GetInt32());
+        Check.Equal("member-signatures-and-key-il-structures", supportedClient.GetProperty("validation").GetString());
     }
 
     private static void CentralBuildOutputContract()

@@ -226,7 +226,7 @@ internal static class RaceWorldUploadFlowTests
         [new RaceSplitDefinition(0, "split-0", "Final")]);
 
     private static RaceWorldSettings WorldSettings() => new(
-        RaceTerrariaCompatibility.TerrariaVersion,
+        "1.4.6.1",
         1,
         1,
         true,

@@ -46,10 +46,9 @@ namespace TerrariaSplit.Compatibility
         ResourceJudge1461,
         LegacyServer,
         ModernServer,
-        Race1461,
+        Race146,
         SharedMemoryReader,
-        UiScale145,
-        UiScale146
+        UiScaleIl
     }
 
     public enum TerrariaFeatureSupport

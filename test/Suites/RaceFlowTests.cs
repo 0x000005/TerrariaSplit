@@ -19,7 +19,7 @@ internal static class RaceFlowTests
         yield return TestCase.Sync("race client rejects late updates from a room left before joining another room", TestSuite.Flow, CrossRoomUpdateIsolation);
         yield return TestCase.Sync("race deterministic core derives stable domains, counts events, rolls independent chances and accumulates fixed chances", TestSuite.Core, DeterministicCore);
         yield return TestCase.Async("race voice announces main and attached groups once, queues players in order and clears obsolete work", TestSuite.Flow, VoiceAnnouncementJourney);
-        yield return TestCase.Sync("race rooms restrict creation join and world settings to the Terraria 1.4.6.1 compatibility profile", TestSuite.Core, TerrariaCompatibilityBoundary);
+        yield return TestCase.Sync("race rooms share a 146x rule profile across game patches and reject incompatible protocols", TestSuite.Core, TerrariaCompatibilityBoundary);
     }
 
     private static void TerrariaCompatibilityBoundary()
@@ -35,11 +35,25 @@ internal static class RaceFlowTests
             new RaceRoomJoinRequest(created.RoomCode, "obsolete", "terraria-1.4.5.6-win-x86-mvid-obsolete"));
         Check.Equal(RaceErrors.IncompatibleTerraria, obsoleteJoin.ErrorCode);
         Check.True(RaceTerrariaCompatibility.IsSupportedVersion(" 1.4.6.1 "));
+        Check.True(RaceTerrariaCompatibility.IsSupportedVersion("1.4.6.2"));
+        Check.True(RaceTerrariaCompatibility.IsSupportedVersion("1.4.6.99"));
+        Check.False(RaceTerrariaCompatibility.IsSupportedVersion("1.4.7.0"));
         Check.False(RaceTerrariaCompatibility.IsSupportedVersion("1.4.5.8"));
         Check.Equal(RaceErrors.IncompatibleTerraria, manager.JoinRoom(new RaceRoomJoinRequest(created.RoomCode, "old1458",
             "terraria-1.4.5.8-win-x86-mvid-2c29f6c34bd94add9c58da159804e083")).ErrorCode);
         Check.False(RaceTerrariaCompatibility.IsSupportedVersion("1.4.5.7"));
         Check.Equal(RaceTerrariaCompatibility.Id, RaceDeterminismProtocol.TerrariaCompatibilityId);
+        Check.Equal(RaceErrors.IncompatibleTerraria, manager.JoinRoom(new RaceRoomJoinRequest(created.RoomCode, "old1461",
+            "terraria-1.4.6.1-win-x86-mvid-316ae3eded524207a7cf8c70fc902a47")).ErrorCode);
+        RaceRoomState joined = Success(manager.JoinRoom(new RaceRoomJoinRequest(created.RoomCode, "member1462", RaceTerrariaCompatibility.Id)));
+        Check.Equal(2, joined.Players.Count);
+        foreach (string version in new[] { "1.4.6.1", "1.4.6.2", "1.4.6.99" })
+        {
+            RaceWorldFilePublishRequest request = Publish(created.RoomCode, "host", "mixed");
+            RaceRoomState published = Success(manager.PublishWorldFile(request with { WorldSettings = request.WorldSettings with { TerrariaVersion = version } }));
+            Check.Equal(version, published.WorldSettings!.TerrariaVersion);
+            Check.Equal(RaceTerrariaCompatibility.Id, published.Determinism!.TerrariaCompatibilityId);
+        }
     }
 
     private static void InGameProtocolRoundTrip()
@@ -770,8 +784,13 @@ internal static class RaceFlowTests
         Check.Equal("npc-direct-drop|boss|134|1|rule|17", destroyerHallowedBarsRule);
         Check.False(DeterministicDomainSeed.Derive(entropy, RaceDeterminismProtocol.CurrentVersion, "npc-drop-rule/main", destroyerGlobalRule)
             .SequenceEqual(DeterministicDomainSeed.Derive(entropy, RaceDeterminismProtocol.CurrentVersion, "npc-drop-rule/main", destroyerHallowedBarsRule)));
-        Check.Equal(5, RaceDeterminismProtocol.CurrentVersion);
-        Check.Equal(3, RaceDeterminismProtocol.CurrentChancePolicyVersion);
+        Check.Equal(6, RaceDeterminismProtocol.CurrentVersion);
+        Check.Equal(4, RaceDeterminismProtocol.CurrentChancePolicyVersion);
+        string luckKey = DeterministicEventIdentity.LuckEventKey("boss-drop", "RollLuck", 0);
+        Check.Equal("luck|boss-drop|RollLuck|0", luckKey);
+        Check.False(luckKey == DeterministicEventIdentity.LuckEventKey("boss-drop", "RollBadLuck", 0));
+        Check.False(luckKey == DeterministicEventIdentity.LuckEventKey("boss-drop", "RollLuck", 1));
+        Check.Throws<ArgumentException>(() => DeterministicEventIdentity.LuckEventKey("boss-drop", "Unknown", 0));
 
         bool repeatedRoll = DeterministicChanceRoller.Roll(entropy, 1, "alchemy-craft", "1|28|9|1", 1, 3);
         Check.Equal(
@@ -927,7 +946,7 @@ internal static class RaceFlowTests
 
     private static RaceWorldFilePublishRequest Publish(string room, string nickname, string revisionName) =>
         new(room, nickname, Route(), new RaceWorldSettings(
-                RaceTerrariaCompatibility.TerrariaVersion,
+                "1.4.6.1",
                 1,
                 1,
                 true,

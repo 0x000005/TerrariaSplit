@@ -16,8 +16,8 @@
     <Using Include="System.IO" />
     <Using Include="System.Net.Http" />
     <Compile Include="Suites\*.cs" />
-    <Compile Include="..\src\TerrariaSplit.MemoryBridge.Payload\TerrariaHookAudit1461.cs"
-             Link="Support\TerrariaHookAudit1461.cs" />
+    <Compile Include="..\src\TerrariaSplit.MemoryBridge.Payload\TerrariaRaceHookContract.cs"
+             Link="Support\TerrariaRaceHookContract.cs" />
     <Compile Include="..\src\TerrariaSplit.MemoryBridge.Payload\RaceUiReflection.cs"
              Link="Support\RaceUiReflection.cs" />
     <Compile Include="..\src\TerrariaSplit.MemoryBridge.Payload\RaceUiRuntimeFailure.cs"

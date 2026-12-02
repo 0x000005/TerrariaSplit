@@ -1,4 +1,5 @@
 using TerrariaSplit.UI.Rendering;
+using TerrariaSplit.Localization;
 using TerrariaSplit.Terraria.Automation;
 using TerrariaSplit.UI.Wpf.Settings;
 using TerrariaSplit.UI.Wpf.Windows;
@@ -823,6 +824,12 @@ internal static class WindowsFlowTests
         using var form = new SettingsWindow(source, applicationUpdateService: new FakeUpdateService(new Version(1, 0, 0, 0)));
         form.PageHost.Select(SettingsPageId.Effects);
         var page = form.PageHost.GetOrCreatePage<WpfAnimationSettingsPage>(SettingsPageId.Effects);
+        Check.Equal(SplitCompletionAnimationHorizontalPositions.MainTimer, source.Overlay.SplitCompletionAnimationHorizontalPosition);
+        Check.Equal(0, page.CompletionAnimationHorizontalPositionBox.SelectedIndex);
+        Check.Equal(2, page.CompletionAnimationHorizontalPositionBox.Items.Count);
+        Check.Equal(Localizer.Get("Align with main timer", source), page.CompletionAnimationHorizontalPositionBox.Items[0].ToString());
+        Check.Equal(Localizer.Get("Align with split timer", source), page.CompletionAnimationHorizontalPositionBox.Items[1].ToString());
+        page.CompletionAnimationHorizontalPositionBox.SelectedIndex = 1;
         Check.Equal(3, page.CompletionTextOptions.Count);
         Check.Equal(25, source.Overlay.SplitCompletionText.Time.OutlineThicknessPercent);
         Check.Equal(25, source.Overlay.SplitCompletionText.Hint.OutlineThicknessPercent);
@@ -849,6 +856,10 @@ internal static class WindowsFlowTests
             colors.ColorTextBoxes[descriptor.ShadowKey].Text = "#56789A";
         }
         AppSettings applied = form.PageHost.CreateAppliedSnapshot();
+        Check.Equal(SplitCompletionAnimationHorizontalPositions.MainTimer, source.Overlay.SplitCompletionAnimationHorizontalPosition);
+        Check.Equal(SplitCompletionAnimationHorizontalPositions.SplitTimer, applied.Overlay.SplitCompletionAnimationHorizontalPosition);
+        Check.False(SettingsChangePolicy.RequiresRunReset(source, applied));
+        Check.Equal(WorldPoolSignature.From(source), WorldPoolSignature.From(applied));
         Check.Equal(100, source.Overlay.SplitCompletionText.Time.OpacityPercent);
         Check.Equal(21, applied.Overlay.SplitCompletionText.Time.OpacityPercent);
         Check.Equal(22, applied.Overlay.SplitCompletionText.Hint.OpacityPercent);
@@ -865,6 +876,8 @@ internal static class WindowsFlowTests
         var repository = new AppSettingsRepository(new AppContextRuntimeDataPaths(directory.Path));
         Check.True(repository.Save(applied).Succeeded);
         var loaded = repository.Load();
+        Check.Equal(SplitCompletionAnimationHorizontalPositions.SplitTimer, loaded.Overlay.SplitCompletionAnimationHorizontalPosition);
+        Check.Equal(SplitCompletionAnimationHorizontalPositions.SplitTimer, AppSettingsCloner.Clone(loaded).Overlay.SplitCompletionAnimationHorizontalPosition);
         Check.Equal(applied.Overlay.SplitCompletionText.Time, loaded.Overlay.SplitCompletionText.Time);
         Check.Equal(applied.Overlay.SplitCompletionText.Delta, loaded.Overlay.SplitCompletionText.Delta);
         foreach (TextColorDescriptor descriptor in SettingsDescriptors.AnimationColors)
@@ -874,6 +887,13 @@ internal static class WindowsFlowTests
         }
         using var reopened = new SettingsWindow(loaded, applicationUpdateService: new FakeUpdateService(new Version(1, 0, 0, 0)));
         reopened.PageHost.Select(SettingsPageId.Effects);
+        Check.Equal(1, reopened.PageHost.GetOrCreatePage<WpfAnimationSettingsPage>(SettingsPageId.Effects).CompletionAnimationHorizontalPositionBox.SelectedIndex);
+        AppSettings legacy = SettingsSerializer.ReadSettingsWithEmbeddedDefaults(
+            "{\"Settings\":{\"Overlay\":{\"ShowSplitCompletionAnimation\":true}}}", true, "legacy completion position", out _)!;
+        Check.Equal(SplitCompletionAnimationHorizontalPositions.MainTimer, legacy.Overlay.SplitCompletionAnimationHorizontalPosition);
+        legacy.Overlay.SplitCompletionAnimationHorizontalPosition = "invalid";
+        SettingsNormalizer.Normalize(legacy);
+        Check.Equal(SplitCompletionAnimationHorizontalPositions.MainTimer, legacy.Overlay.SplitCompletionAnimationHorizontalPosition);
         Check.Equal("22", reopened.PageHost.GetOrCreatePage<WpfAnimationSettingsPage>(SettingsPageId.Effects).CompletionTextOptions["Hint"].Opacity.Text);
 
         var definition = new SplitDefinition("split:text-test", "Text", SplitCondition.All([]), [], [], []);

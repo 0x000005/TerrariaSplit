@@ -67,6 +67,8 @@
 | Extended UI scaling | ❌ Unsupported | ✅ Supported | ✅ Supported |
 | Multiplayer Race | ❌ Unsupported | ❌ Unsupported | ✅ Supported |
 
+Race allows mixed `1.4.6.*` game versions in the same room. Clients and servers must use the same Race rules protocol.
+
 ## 🌐 Hosting a Race Server
 
 Multiplayer Race requires a standalone **TerrariaSplit Race Server** (Windows / Linux):

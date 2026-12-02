@@ -1,6 +1,5 @@
 using System.ComponentModel;
 using System.Diagnostics;
-using System.Globalization;
 using System.Runtime.InteropServices;
 using TerrariaSplit.Compatibility;
 
@@ -8,120 +7,10 @@ namespace TerrariaSplit.Terraria.Memory;
 
 internal sealed class TerrariaUiScalePatch
 {
-    public const int TargetScalePercent = 300;
     private const int ModuleReadChunkSize = 64 * 1024;
 
     private static readonly UIntPtr MemoryBasicInformationSize =
         (UIntPtr)Marshal.SizeOf<MemoryBasicInformation>();
-
-    private static readonly PatchOperation[] Operations =
-    [
-        new(
-            "mouse slider display range",
-            [
-                0x7E, 0x5A, 0x0D, 0x00, 0x04,
-                0x22, 0x00, 0x00, 0x00, 0x3F,
-                0x59,
-                0x22, 0x00, 0x00, 0xC0, 0x3F,
-                0x5B,
-                0x22, 0x00, 0x00, 0x00, 0x00,
-                0x22, 0x00, 0x00, 0x80, 0x3F,
-                0x28, 0xD8, 0x00, 0x00, 0x0A,
-                0x16,
-                0x14,
-                0x28, 0xCC, 0x01, 0x00, 0x06
-            ],
-            [
-                0x7E, 0x5A, 0x0D, 0x00, 0x04,
-                0x22, 0x00, 0x00, 0x00, 0x3F,
-                0x59,
-                0x22, 0x00, 0x00, 0x20, 0x40,
-                0x5B,
-                0x22, 0x00, 0x00, 0x00, 0x00,
-                0x22, 0x00, 0x00, 0x80, 0x3F,
-                0x28, 0xD8, 0x00, 0x00, 0x0A,
-                0x16,
-                0x14,
-                0x28, 0xCC, 0x01, 0x00, 0x06
-            ],
-            ReplacementOffset: 12,
-            Replacement: [0x00, 0x00, 0x20, 0x40]),
-        new(
-            "mouse slider assignment range",
-            [
-                0x11, 0x2C,
-                0x22, 0x00, 0x00, 0xC0, 0x3F,
-                0x5A,
-                0x22, 0x00, 0x00, 0x00, 0x3F,
-                0x58,
-                0x80, 0x5A, 0x0D, 0x00, 0x04
-            ],
-            [
-                0x11, 0x2C,
-                0x22, 0x00, 0x00, 0x20, 0x40,
-                0x5A,
-                0x22, 0x00, 0x00, 0x00, 0x3F,
-                0x58,
-                0x80, 0x5A, 0x0D, 0x00, 0x04
-            ],
-            ReplacementOffset: 3,
-            Replacement: [0x00, 0x00, 0x20, 0x40]),
-        new(
-            "gamepad slider range",
-            [
-                0x28, 0x3F, 0x0C, 0x00, 0x06,
-                0x22, 0x00, 0x00, 0x00, 0x3F,
-                0x22, 0x00, 0x00, 0x00, 0x40,
-                0x28, 0x18, 0x17, 0x00, 0x06,
-                0x7B, 0x73, 0x11, 0x00, 0x04,
-                0x22, 0x33, 0x33, 0xB3, 0x3E,
-                0x28, 0x2F, 0x16, 0x00, 0x06,
-                0x28, 0x41, 0x0C, 0x00, 0x06
-            ],
-            [
-                0x28, 0x3F, 0x0C, 0x00, 0x06,
-                0x22, 0x00, 0x00, 0x00, 0x3F,
-                0x22, 0x00, 0x00, 0x40, 0x40,
-                0x28, 0x18, 0x17, 0x00, 0x06,
-                0x7B, 0x73, 0x11, 0x00, 0x04,
-                0x22, 0x33, 0x33, 0xB3, 0x3E,
-                0x28, 0x2F, 0x16, 0x00, 0x06,
-                0x28, 0x41, 0x0C, 0x00, 0x06
-            ],
-            ReplacementOffset: 11,
-            Replacement: [0x00, 0x00, 0x40, 0x40])
-    ];
-
-
-    private static readonly PatchOperation[] Operations146 =
-    [
-        CreateOperation("mouse slider display range",
-            [
-                0x7E, 0x91, 0x0D, 0x00, 0x04, 0x22, 0x00, 0x00, 0x00, 0x3F, 0x59, 0x22,
-                0x00, 0x00, 0xC0, 0x3F, 0x5B, 0x22, 0x00, 0x00, 0x00, 0x00, 0x22, 0x00,
-                0x00, 0x80, 0x3F, 0x28, 0x51, 0x01, 0x00, 0x0A, 0x16, 0x14, 0x28, 0xFE,
-                0x01, 0x00, 0x06
-            ], 12, [0x00, 0x00, 0x20, 0x40]),
-        CreateOperation("mouse slider assignment range",
-            [
-                0x11, 0x2C, 0x22, 0x00, 0x00, 0xC0, 0x3F, 0x5A, 0x22, 0x00, 0x00, 0x00,
-                0x3F, 0x58, 0x80, 0x91, 0x0D, 0x00, 0x04
-            ], 3, [0x00, 0x00, 0x20, 0x40]),
-        CreateOperation("gamepad slider range",
-            [
-                0x28, 0x8E, 0x0C, 0x00, 0x06, 0x22, 0x00, 0x00, 0x00, 0x3F, 0x22, 0x00,
-                0x00, 0x00, 0x40, 0x28, 0x76, 0x17, 0x00, 0x06, 0x7B, 0xAC, 0x11, 0x00,
-                0x04, 0x22, 0x33, 0x33, 0xB3, 0x3E, 0x28, 0x8D, 0x16, 0x00, 0x06, 0x28,
-                0x90, 0x0C, 0x00, 0x06
-            ], 11, [0x00, 0x00, 0x40, 0x40])
-    ];
-
-    private static PatchOperation CreateOperation(string name, byte[] original, int offset, byte[] replacement)
-    {
-        byte[] patched = (byte[])original.Clone();
-        replacement.CopyTo(patched, offset);
-        return new PatchOperation(name, original, patched, offset, replacement);
-    }
 
     public TerrariaUiScalePatchResult TryApply()
     {
@@ -158,7 +47,7 @@ internal sealed class TerrariaUiScalePatch
                 return TerrariaUiScalePatchResult.Failed(process.Id, failure);
             }
 
-            TerrariaUiScalePatchPlan plan = CreatePlan(moduleBytes, mainModule.BaseAddress, capability.Implementation);
+            TerrariaUiScalePatchPlan plan = CreatePlan(moduleBytes, mainModule.BaseAddress, isLoadedImage: true);
             if (!plan.CanApply)
             {
                 return TerrariaUiScalePatchResult.Failed(process.Id, plan.Message);
@@ -187,65 +76,13 @@ internal sealed class TerrariaUiScalePatch
         }
     }
 
-    internal static TerrariaUiScalePatchPlan CreatePlan(byte[] moduleBytes, IntPtr moduleBaseAddress,
-        TerrariaImplementation implementation = TerrariaImplementation.UiScale145)
-    {
-        var writes = new List<PatchWrite>();
-        var statuses = new List<string>();
-        bool anyAlreadyApplied = false;
+    internal static TerrariaUiScalePatchPlan CreatePlan(byte[] moduleBytes, IntPtr moduleBaseAddress, bool isLoadedImage = false) =>
+        TerrariaUiScaleIlPatchPlanner.CreatePlan(moduleBytes, moduleBaseAddress, isLoadedImage);
 
-        PatchOperation[] operations = implementation switch
-        {
-            TerrariaImplementation.UiScale145 => Operations,
-            TerrariaImplementation.UiScale146 => Operations146,
-            _ => []
-        };
-        if (operations.Length == 0) return TerrariaUiScalePatchPlan.Failed("No UI scale patch is registered for this implementation.");
-        foreach (PatchOperation operation in operations)
-        {
-            List<int> originalMatches = FindAll(moduleBytes, operation.OriginalPattern);
-            List<int> patchedMatches = FindAll(moduleBytes, operation.PatchedPattern);
-
-            if (originalMatches.Count == 1 && patchedMatches.Count == 0)
-            {
-                int replacementStart = originalMatches[0] + operation.ReplacementOffset;
-                IntPtr address = IntPtr.Add(moduleBaseAddress, replacementStart);
-                byte[] originalBytes = moduleBytes
-                    .AsSpan(replacementStart, operation.Replacement.Length)
-                    .ToArray();
-                writes.Add(new PatchWrite(address, operation.Replacement, originalBytes));
-                statuses.Add($"{operation.Name}: pending");
-                continue;
-            }
-
-            if (originalMatches.Count == 0 && patchedMatches.Count == 1)
-            {
-                anyAlreadyApplied = true;
-                statuses.Add($"{operation.Name}: already applied");
-                continue;
-            }
-
-            string detail = string.Create(
-                CultureInfo.InvariantCulture,
-                $"{operation.Name}: expected one original or patched signature, found original {originalMatches.Count}, patched {patchedMatches.Count}");
-            return TerrariaUiScalePatchPlan.Failed(detail);
-        }
-
-        if (writes.Count == 0 && anyAlreadyApplied)
-        {
-            return TerrariaUiScalePatchPlan.AlreadyAppliedPlan(
-                $"Terraria UI scale enhancement is already active up to {TargetScalePercent}%.");
-        }
-
-        return TerrariaUiScalePatchPlan.Apply(
-            writes,
-            $"Terraria UI scale enhancement will be patched to {TargetScalePercent}% ({string.Join("; ", statuses)}).");
-    }
-
-    internal static byte[] ApplyToBufferForTest(byte[] moduleBytes, TerrariaImplementation implementation = TerrariaImplementation.UiScale145)
+    internal static byte[] ApplyToBufferForTest(byte[] moduleBytes, bool isLoadedImage = false)
     {
         byte[] copy = (byte[])moduleBytes.Clone();
-        TerrariaUiScalePatchPlan plan = CreatePlan(copy, IntPtr.Zero, implementation);
+        TerrariaUiScalePatchPlan plan = CreatePlan(copy, IntPtr.Zero, isLoadedImage);
         if (!plan.CanApply)
         {
             throw new InvalidOperationException(plan.Message);
@@ -475,52 +312,6 @@ internal sealed class TerrariaUiScalePatch
             NativeMethods.VirtualProtectEx(processHandle, address, size, oldProtect, out _);
         }
     }
-
-    private static List<int> FindAll(byte[] buffer, byte[] pattern)
-    {
-        var matches = new List<int>();
-        if (pattern.Length == 0 || buffer.Length < pattern.Length)
-        {
-            return matches;
-        }
-
-        int lastStart = buffer.Length - pattern.Length;
-        byte first = pattern[0];
-        for (int start = 0; start <= lastStart; start++)
-        {
-            if (buffer[start] != first)
-            {
-                continue;
-            }
-
-            if (MatchesAt(buffer, pattern, start))
-            {
-                matches.Add(start);
-            }
-        }
-
-        return matches;
-    }
-
-    private static bool MatchesAt(byte[] buffer, byte[] pattern, int start)
-    {
-        for (int index = 0; index < pattern.Length; index++)
-        {
-            if (buffer[start + index] != pattern[index])
-            {
-                return false;
-            }
-        }
-
-        return true;
-    }
-
-    private sealed record PatchOperation(
-        string Name,
-        byte[] OriginalPattern,
-        byte[] PatchedPattern,
-        int ReplacementOffset,
-        byte[] Replacement);
 
     private sealed class ProcessPatchHandle : IDisposable
     {

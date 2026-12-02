@@ -5,6 +5,23 @@ namespace TerrariaSplit.Race.Determinism
 {
     public static class DeterministicEventIdentity
     {
+        public static string LuckEventKey(string context, string operation, int callIndex)
+        {
+            if (string.IsNullOrWhiteSpace(context)) throw new ArgumentException("The luck context is required.", nameof(context));
+            if (callIndex < 0) throw new ArgumentOutOfRangeException(nameof(callIndex));
+            switch (operation)
+            {
+                case "RollLuck":
+                case "RollBadLuck":
+                case "RollOnlyBadLuck":
+                case "RollBadLuckExtreme":
+                case "RollOnlyBadLuckExtreme":
+                    return "luck|" + context + "|" + operation + "|" + callIndex.ToString(CultureInfo.InvariantCulture);
+                default:
+                    throw new ArgumentException("The luck operation is unsupported.", nameof(operation));
+            }
+        }
+
         public static string NpcDropCounterSource(int npcType, bool isBossDrop)
         {
             int identity = isBossDrop ? NormalizeNpcDropGroup(npcType) : npcType;

@@ -40,7 +40,7 @@
 - **单向依赖**：严格保持 17 个生产项目的声明依赖方向——全图无环、`Terraria` 不依赖 `Storage` 或 `WinForms`、`Race.Client` 不依赖 UI、`Domain` 与 `Application` 保持零平台副作用。
 - **单向数据流**：外部输入统一转为 `AppCommand`/`SystemEvent`，经 `ApplicationController` 产出 `ApplicationEffect` 与 `DisplayInvalidation`，由外层 Shell/执行器落地副作用；跨线程一律传递不可变快照。
 - **跨位数统一入口**：所有 32 位 CLRMD 探测与注入统一走 `TerrariaSplit.MemoryBridge`（`win-x86`），不在其他项目另建注入器或探测进程；修改协议、参数或位数时同步更新 `MemoryBridge.targets`、`Payload`/`Bootstrap`、消费方与测试。
-- **版本与竞速门禁**：普通功能按 `1.4.4`/`1.4.5`/`1.4.6+` 版本组路由；竞速功能必须精确匹配 `TerrariaBuilds.Race1461` 的版本、`ModuleVersionId` 与世界格式 `329`。
+- **版本与竞速门禁**：普通功能按 `1.4.4`/`1.4.5`/`1.4.6+` 版本组路由；竞速允许 `1.4.6.*` x86 同房混用，使用统一规则标识与世界格式 `329`，按成员签名及关键 IL 结构验证，不绑定固定 MVID、Token 或完整方法哈希。范围不包含 `1.4.7`。
 - **原生筛选契约**：
   - 生产筛选统一调用 `../TerrariaResourceJudge/out/resourcejudge-release/current/TerrariaSplit.WorldFilter.dll`（60 字节 ABI7，`1.4.4`/`1.4.5` 传 `1458`，`1.4.6+` 传 `1461`），仅接受版本与指纹一致的响应；
   - 单世界自动预算 `max(1,min(6,floor(3×可用物理核/4)))` 原样传给 DLL，多候选并发固定每世界 1 线程；

@@ -42,6 +42,7 @@ internal sealed class WpfAnimationSettingsPage : WpfSettingsPageBase
 
     private WpfCheckBox showSplitCompletionAnimationBox = null!;
     private WpfTextBox splitCompletionAnimationDurationBox = null!;
+    private WpfComboBox splitCompletionAnimationHorizontalPositionBox = null!;
     private WpfCheckBox showSegmentBestDeltaHighlightBox = null!;
 
     private readonly Dictionary<string, CompletionTextControls> completionTextControls = new(StringComparer.Ordinal);
@@ -68,6 +69,7 @@ internal sealed class WpfAnimationSettingsPage : WpfSettingsPageBase
     public override SettingsPageId Id => SettingsPageId.Effects;
 
     internal WpfCheckBox EnableCurrentDeltaGradientColorBox => enableCurrentDeltaGradientColorBox;
+    internal WpfComboBox CompletionAnimationHorizontalPositionBox => splitCompletionAnimationHorizontalPositionBox;
 
     internal IReadOnlyDictionary<string, CompletionTextControls> CompletionTextOptions => completionTextControls;
 
@@ -119,6 +121,10 @@ internal sealed class WpfAnimationSettingsPage : WpfSettingsPageBase
         settings.Overlay.DeltaGradientCurve = GetSelectedDeltaGradientCurve(deltaGradientCurveBox);
         settings.Overlay.ShowSegmentBestDeltaHighlight = showSegmentBestDeltaHighlightBox.IsChecked == true;
         settings.Overlay.SplitCompletionAnimationDurationSeconds = WpfSettingsValueParser.ParseFloatBox(splitCompletionAnimationDurationBox, 4.2f, 2f, 20f);
+        settings.Overlay.SplitCompletionAnimationHorizontalPosition =
+            splitCompletionAnimationHorizontalPositionBox.SelectedItem is StyleOption position
+                ? SplitCompletionAnimationHorizontalPositions.Normalize(position.Id)
+                : SplitCompletionAnimationHorizontalPositions.MainTimer;
         ApplyCompletionText(settings.Overlay.SplitCompletionText);
         SaveAnimationOutlineControls();
     }
@@ -206,10 +212,18 @@ internal sealed class WpfAnimationSettingsPage : WpfSettingsPageBase
         showSplitCompletionAnimationBox.Checked += (_, _) => UpdateEffectAvailability();
         showSplitCompletionAnimationBox.Unchecked += (_, _) => UpdateEffectAvailability();
         splitCompletionAnimationDurationBox = WpfSettingsUi.CreateDecimalBox(Draft.Overlay.SplitCompletionAnimationDurationSeconds, 2m, 20m);
+        splitCompletionAnimationHorizontalPositionBox = WpfSettingsUi.CreateComboBox(240);
+        splitCompletionAnimationHorizontalPositionBox.Items.Add(new StyleOption(
+            SplitCompletionAnimationHorizontalPositions.MainTimer, Localize("Align with main timer")));
+        splitCompletionAnimationHorizontalPositionBox.Items.Add(new StyleOption(
+            SplitCompletionAnimationHorizontalPositions.SplitTimer, Localize("Align with split timer")));
+        SetStyle(splitCompletionAnimationHorizontalPositionBox,
+            SplitCompletionAnimationHorizontalPositions.Normalize(Draft.Overlay.SplitCompletionAnimationHorizontalPosition));
 
         var completionCard = WpfSettingsUi.CreateCard(Localize("Main stage completion animation"), out StackPanel completionBody);
         WpfSettingsUi.AddSettingRow(completionBody, Localize("Enabled"), showSplitCompletionAnimationBox);
         WpfSettingsUi.AddSettingRow(completionBody, Localize("Animation duration seconds"), splitCompletionAnimationDurationBox);
+        WpfSettingsUi.AddSettingRow(completionBody, Localize("Animation horizontal position"), splitCompletionAnimationHorizontalPositionBox);
 
         completionTextPanel = BuildCompletionTextPanel();
         completionBody.Children.Add(completionTextPanel);
@@ -798,6 +812,7 @@ internal sealed class WpfAnimationSettingsPage : WpfSettingsPageBase
         bool enabled = showSplitCompletionAnimationBox.IsChecked == true;
         completionTextPanel.IsEnabled = enabled;
         splitCompletionAnimationDurationBox.IsEnabled = enabled;
+        splitCompletionAnimationHorizontalPositionBox.IsEnabled = enabled;
         if (outlineStylePreviewHost is not null)
         {
             outlineStylePreviewHost.Opacity = enabled ? 1d : 0.45d;

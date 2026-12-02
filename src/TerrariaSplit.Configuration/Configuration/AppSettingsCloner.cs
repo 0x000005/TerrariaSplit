@@ -186,6 +186,7 @@ public static class AppSettingsCloner
             WindowPositionY = source.WindowPositionY,
             ShowSplitCompletionAnimation = source.ShowSplitCompletionAnimation,
             SplitCompletionAnimationDurationSeconds = source.SplitCompletionAnimationDurationSeconds,
+            SplitCompletionAnimationHorizontalPosition = source.SplitCompletionAnimationHorizontalPosition,
             SplitCompletionText = (source.SplitCompletionText ?? new()).Clone(),
             SplitCompletionSplitComparisons = new Dictionary<string, bool>(
                 source.SplitCompletionSplitComparisons ?? [],

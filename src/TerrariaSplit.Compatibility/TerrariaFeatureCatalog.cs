@@ -6,16 +6,15 @@ namespace TerrariaSplit.Compatibility
     public sealed class TerrariaFeatureRule
     {
         internal TerrariaFeatureRule(TerrariaFeature feature, TerrariaImplementation implementation,
-            TerrariaVersionGroup groups, bool implemented = true, TerrariaRaceBuild exactBuild = null, string[] verifiedVersions = null)
+            TerrariaVersionGroup groups, bool implemented = true, string[] verifiedVersions = null)
         {
             Feature = feature;
             Implementation = implementation;
             VersionGroups = groups;
             IsImplemented = implemented;
-            ExactBuild = exactBuild;
             VerifiedVersions = Array.AsReadOnly(verifiedVersions != null
                 ? Array.ConvertAll(verifiedVersions, text => TerrariaFeatureCatalog.NormalizeVersion(new Version(text)))
-                : exactBuild == null ? new Version[0] : new[] { exactBuild.Version });
+                : new Version[0]);
         }
 
         public TerrariaFeature Feature { get; }
@@ -23,7 +22,6 @@ namespace TerrariaSplit.Compatibility
         public TerrariaImplementation Implementation { get; }
         public TerrariaVersionGroup VersionGroups { get; }
         public bool IsImplemented { get; }
-        public TerrariaRaceBuild ExactBuild { get; }
         public ReadOnlyCollection<Version> VerifiedVersions { get; }
 
         internal bool IsVerifiedFor(Version version)
@@ -34,7 +32,7 @@ namespace TerrariaSplit.Compatibility
     }
 
     // A version match selects an implementation, not runtime readiness. Its owner must still
-    // validate fields, files, instruction patterns or Hook fingerprints before executing it.
+    // validate fields, files, instruction patterns or Hook contracts before executing it.
     public sealed class TerrariaFeatureMatch
     {
         internal TerrariaFeatureMatch(TerrariaFeature feature, Version version, TerrariaVersionGroup group,
@@ -55,11 +53,6 @@ namespace TerrariaSplit.Compatibility
         public TerrariaImplementation Implementation { get { return Rule == null ? TerrariaImplementation.None : Rule.Implementation; } }
         public bool CanAttempt { get { return Support == TerrariaFeatureSupport.Supported || Support == TerrariaFeatureSupport.AllowedToTry; } }
 
-        public bool AcceptsBuild(Guid moduleVersionId)
-        {
-            return CanAttempt && (Rule.ExactBuild == null || Rule.ExactBuild.Matches(Version, moduleVersionId));
-        }
-
         public string Diagnostic
         {
             get
@@ -77,6 +70,7 @@ namespace TerrariaSplit.Compatibility
         private static readonly string[] ExistingVerified = { "1.4.4.9", "1.4.5.8" };
         private static readonly string[] ModernVerified = { "1.4.5.8", "1.4.6.1" };
         private static readonly string[] DetectionVerified = { "1.4.4.9", "1.4.5.8", "1.4.6.1" };
+        private static readonly string[] RaceVerified = { "1.4.6.1" };
 
         public static ReadOnlyCollection<TerrariaFeatureRule> Rules { get; } = Array.AsReadOnly(new[]
         {
@@ -88,17 +82,16 @@ namespace TerrariaSplit.Compatibility
                 TerrariaVersionGroup.Version146Plus, verifiedVersions: new[] { "1.4.6.1", "1.4.6.2" }),
             new TerrariaFeatureRule(TerrariaFeature.BackgroundWorldCreation, TerrariaImplementation.LegacyServer, TerrariaVersionGroup.Version144, verifiedVersions: LegacyVerified),
             new TerrariaFeatureRule(TerrariaFeature.BackgroundWorldCreation, TerrariaImplementation.ModernServer, ModernGroups, verifiedVersions: new[] { "1.4.5.8" }),
-            new TerrariaFeatureRule(TerrariaFeature.RacePreparation, TerrariaImplementation.Race1461, TerrariaVersionGroup.Version146Plus, exactBuild: TerrariaBuilds.Race1461),
-            new TerrariaFeatureRule(TerrariaFeature.RaceRandomControl, TerrariaImplementation.Race1461, TerrariaVersionGroup.Version146Plus, exactBuild: TerrariaBuilds.Race1461),
-            new TerrariaFeatureRule(TerrariaFeature.RaceBossPenalty, TerrariaImplementation.Race1461, TerrariaVersionGroup.Version146Plus, exactBuild: TerrariaBuilds.Race1461),
-            new TerrariaFeatureRule(TerrariaFeature.RaceInGameUi, TerrariaImplementation.Race1461, TerrariaVersionGroup.Version146Plus, exactBuild: TerrariaBuilds.Race1461),
+            new TerrariaFeatureRule(TerrariaFeature.RacePreparation, TerrariaImplementation.Race146, TerrariaVersionGroup.Version146Plus, verifiedVersions: RaceVerified),
+            new TerrariaFeatureRule(TerrariaFeature.RaceRandomControl, TerrariaImplementation.Race146, TerrariaVersionGroup.Version146Plus, verifiedVersions: RaceVerified),
+            new TerrariaFeatureRule(TerrariaFeature.RaceBossPenalty, TerrariaImplementation.Race146, TerrariaVersionGroup.Version146Plus, verifiedVersions: RaceVerified),
+            new TerrariaFeatureRule(TerrariaFeature.RaceInGameUi, TerrariaImplementation.Race146, TerrariaVersionGroup.Version146Plus, verifiedVersions: RaceVerified),
             new TerrariaFeatureRule(TerrariaFeature.GameStateDetection, TerrariaImplementation.SharedMemoryReader, TerrariaVersionGroup.All, verifiedVersions: DetectionVerified),
             new TerrariaFeatureRule(TerrariaFeature.BossAndEventDetection, TerrariaImplementation.SharedMemoryReader, TerrariaVersionGroup.All, verifiedVersions: DetectionVerified),
             new TerrariaFeatureRule(TerrariaFeature.ItemDetection, TerrariaImplementation.SharedMemoryReader, TerrariaVersionGroup.All, verifiedVersions: DetectionVerified),
             new TerrariaFeatureRule(TerrariaFeature.BiomeDetection, TerrariaImplementation.SharedMemoryReader, TerrariaVersionGroup.All, verifiedVersions: DetectionVerified),
             new TerrariaFeatureRule(TerrariaFeature.NpcDetection, TerrariaImplementation.SharedMemoryReader, TerrariaVersionGroup.All, verifiedVersions: DetectionVerified),
-            new TerrariaFeatureRule(TerrariaFeature.UiScale, TerrariaImplementation.UiScale145, TerrariaVersionGroup.Version145, verifiedVersions: new[] { "1.4.5.8" }),
-            new TerrariaFeatureRule(TerrariaFeature.UiScale, TerrariaImplementation.UiScale146, TerrariaVersionGroup.Version146Plus, verifiedVersions: new[] { "1.4.6.1" })
+            new TerrariaFeatureRule(TerrariaFeature.UiScale, TerrariaImplementation.UiScaleIl, ModernGroups, verifiedVersions: ModernVerified)
         });
 
         public static bool TryParseVersion(string text, out Version version)
@@ -141,7 +134,7 @@ namespace TerrariaSplit.Compatibility
             foreach (TerrariaFeatureRule rule in Rules)
             {
                 if (rule.Feature != feature || (rule.VersionGroups & group) == 0) continue;
-                if (rule.ExactBuild != null && !rule.ExactBuild.Version.Equals(version)) continue;
+                if (GetCategory(feature) == TerrariaFeatureCategory.Race && !TerrariaBuilds.IsRaceVersion(version)) continue;
                 TerrariaFeatureSupport support = !rule.IsImplemented ? TerrariaFeatureSupport.PendingAdaptation :
                     rule.IsVerifiedFor(version) ? TerrariaFeatureSupport.Supported : TerrariaFeatureSupport.AllowedToTry;
                 return new TerrariaFeatureMatch(feature, version, group, rule, support);
@@ -151,10 +144,10 @@ namespace TerrariaSplit.Compatibility
                 pendingRace ? TerrariaFeatureSupport.PendingAdaptation : TerrariaFeatureSupport.Unsupported);
         }
 
-        public static bool SupportsRaceBuild(TerrariaFeature feature, Version version, Guid moduleVersionId)
+        public static bool SupportsRaceVersion(TerrariaFeature feature, Version version)
         {
             if (GetCategory(feature) != TerrariaFeatureCategory.Race) throw new ArgumentException("A Race feature is required.", nameof(feature));
-            return Resolve(feature, version == null ? null : version.ToString()).AcceptsBuild(moduleVersionId);
+            return Resolve(feature, version == null ? null : version.ToString()).CanAttempt;
         }
 
         public static TerrariaFeatureCategory GetCategory(TerrariaFeature feature)

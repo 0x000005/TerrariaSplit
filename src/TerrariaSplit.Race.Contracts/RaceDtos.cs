@@ -205,9 +205,9 @@ public sealed record RaceWorldSettings(
 
 public static class RaceTerrariaCompatibility
 {
-    public const string TerrariaVersion =
-        TerrariaSplit.Race.Determinism.RaceDeterminismProtocol.TerrariaVersion;
-    public const int WorldFileVersion = TerrariaSplit.Compatibility.TerrariaBuilds.Race1461WorldFileVersion;
+    public const string TerrariaVersionFamily =
+        TerrariaSplit.Race.Determinism.RaceDeterminismProtocol.TerrariaVersionFamily;
+    public const int WorldFileVersion = TerrariaSplit.Compatibility.TerrariaBuilds.RaceWorldFileVersion;
     public const string Id =
         TerrariaSplit.Race.Determinism.RaceDeterminismProtocol.TerrariaCompatibilityId;
 

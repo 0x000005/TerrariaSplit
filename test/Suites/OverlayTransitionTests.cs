@@ -13,6 +13,7 @@ internal static class OverlayTransitionTests
         yield return TestCase.Sync("completion transition separates outgoing list boss and incoming list phases", TestSuite.Core, TransitionTimeline);
         yield return TestCase.Sync("completion transition preserves frozen presentation across replacement and cancellation", TestSuite.Core, PresentationLifecycle);
         yield return TestCase.Async("completion transition holds animation screen geometry during layout changes and dragging", TestSuite.Windows, GeometryJourney);
+        yield return TestCase.Async("completion animation horizontal position preserves timer alignment and falls back to split time", TestSuite.Windows, HorizontalPositionJourney);
         yield return TestCase.Async("completion transition fades the old expanded rows before revealing collapsed rows", TestSuite.Windows, FrozenRowsJourney);
         yield return TestCase.Async("completion transition freezes attached visibility scrolling and final-run expansion", TestSuite.Windows, VisibleGroupsJourney);
         yield return TestCase.Async("overlay prepares its layout before allocating the layered frame surface", TestSuite.Windows, SurfacePreparationJourney);
@@ -91,10 +92,12 @@ internal static class OverlayTransitionTests
 
     private static Task GeometryJourney(CancellationToken token) => StaTestHost.RunAsync(() =>
     {
+        foreach (string position in new[] { SplitCompletionAnimationHorizontalPositions.MainTimer, SplitCompletionAnimationHorizontalPositions.SplitTimer })
         foreach (int scale in new[] { 75, 100, 200 })
         {
             AppSettings settings = CreateSettings(20);
             settings.Overlay.Columns.ScalePercent = scale;
+            settings.Overlay.SplitCompletionAnimationHorizontalPosition = position;
             settings.Overlay.SplitCompletionAnimationDurationSeconds = 5;
             SplitStatusSnapshot[] statuses = SplitCatalog.Build(settings).Select(SplitStatusSnapshot.FromDefinition).ToArray();
             OverlayBoundsController bounds = CreateBounds(settings, 20);
@@ -134,6 +137,54 @@ internal static class OverlayTransitionTests
             Check.True(animations.GetRequiredStatusBounds(settings, DateTime.UnixEpoch.AddMilliseconds(4820)) is null);
             bounds.UpdateContext(settings, 9, 9);
             Check.Equal(new Point(timer.X + move.X, timer.Y + move.Y), bounds.CurrentLayout.TimerScreenBounds.Location);
+        }
+    }, token);
+
+    private static Task HorizontalPositionJourney(CancellationToken token) => StaTestHost.RunAsync(() =>
+    {
+        foreach (int scale in new[] { 75, 100, 200 })
+        {
+            AppSettings settings = CreateSettings(7);
+            settings.Overlay.Columns.ScalePercent = scale;
+            settings.Overlay.Columns.Timer.Show = true;
+            settings.Overlay.Columns.TimerMilliseconds.Show = true;
+            settings.Overlay.Columns.Time.Show = true;
+            settings.Overlay.Columns.AttachedTime.Show = true;
+            settings.Overlay.Columns.TimerOffsetX = 100;
+            SplitStatusSnapshot[] statuses = SplitCatalog.Build(settings).Select(SplitStatusSnapshot.FromDefinition).ToArray();
+            OverlayCompositeLayout layout = CreateBounds(settings, 7).CurrentLayout;
+            using var bitmap = new Bitmap(64, 64);
+            using Graphics graphics = Graphics.FromImage(bitmap);
+            using var resources = new OverlayRenderResources();
+            OverlayRenderContext context = Context(settings, statuses, 0, layout, DateTime.UnixEpoch);
+            Rectangle bounds = SplitCompletionAnimationRenderer.GetAnimationBounds(context);
+            Rectangle timerText = TimerRenderer.GetTimerTextBounds(context, context.Layout.TimerRect);
+            float previousCenter = Math.Clamp(timerText.Left + TimerRenderer.MeasureTimerTextGroupWidth(graphics, context, resources, timerText) / 2f,
+                bounds.Left, bounds.Right);
+            Check.Equal(SplitCompletionAnimationHorizontalPositions.MainTimer, settings.Overlay.SplitCompletionAnimationHorizontalPosition);
+            Check.Equal(previousCenter, Capture().CenterX);
+
+            Rectangle timeColumn = SplitListRenderer.GetColumnRects(settings, bounds).Time!.Value;
+            float splitCenter = timeColumn.Left + timeColumn.Width / 2f;
+            settings.Overlay.SplitCompletionAnimationHorizontalPosition = SplitCompletionAnimationHorizontalPositions.SplitTimer;
+            Check.Equal(splitCenter, Capture().CenterX);
+            Check.Equal(bounds, Capture().Bounds);
+
+            settings.Overlay.SplitCompletionAnimationHorizontalPosition = SplitCompletionAnimationHorizontalPositions.MainTimer;
+            settings.Overlay.Columns.Timer.Show = false;
+            float millisecondsCenter = Math.Clamp(timerText.Left + TimerRenderer.MeasureTimerTextGroupWidth(graphics, context, resources, timerText) / 2f,
+                bounds.Left, bounds.Right);
+            Check.Equal(millisecondsCenter, Capture().CenterX); // Milliseconds still form a visible main timer.
+            settings.Overlay.Columns.TimerMilliseconds.Show = false;
+            Check.Equal(splitCenter, Capture().CenterX);
+            settings.Overlay.Columns.Time.Show = false;
+            Check.Equal(splitCenter, Capture().CenterX); // Attached time shares the same column.
+            settings.Overlay.Columns.AttachedTime.Show = false;
+            Check.Equal(bounds.Left + bounds.Width / 2f, Capture().CenterX);
+            settings.Overlay.SplitCompletionAnimationHorizontalPosition = SplitCompletionAnimationHorizontalPositions.SplitTimer;
+            Check.Equal(bounds.Left + bounds.Width / 2f, Capture().CenterX);
+
+            SplitCompletionAnimationGeometry Capture() => SplitCompletionAnimationRenderer.CaptureGeometry(graphics, context, resources);
         }
     }, token);
 

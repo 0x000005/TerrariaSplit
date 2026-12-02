@@ -367,8 +367,8 @@ namespace TerrariaSplit.MemoryBridge.Payload
 
                 Assembly terraria = AppDomain.CurrentDomain.GetAssemblies()
                     .FirstOrDefault(candidate => string.Equals(candidate.GetName().Name, "Terraria", StringComparison.Ordinal));
-                if (terraria == null || !TerrariaFeatureCatalog.SupportsRaceBuild(
-                    TerrariaFeature.RaceRandomControl, terraria.GetName().Version, terraria.ManifestModule.ModuleVersionId))
+                if (terraria == null || !TerrariaFeatureCatalog.SupportsRaceVersion(
+                    TerrariaFeature.RaceRandomControl, terraria.GetName().Version))
                 {
                     return 20;
                 }
@@ -448,8 +448,8 @@ namespace TerrariaSplit.MemoryBridge.Payload
                     return 22;
                 }
 
-                if (!HasExpectedBody(dropItemsMethod) || !HasExpectedBody(bossSuppliesMethod) ||
-                    !HasExpectedBody(dropMoneyMethod) || !HasExpectedBody(dropHealsMethod) || !HasExpectedBody(resolveRuleMethod))
+                if (!HasValidHookContract(dropItemsMethod) || !HasValidHookContract(bossSuppliesMethod) ||
+                    !HasValidHookContract(dropMoneyMethod) || !HasValidHookContract(dropHealsMethod) || !HasValidHookContract(resolveRuleMethod))
                 {
                     return 23;
                 }
@@ -716,8 +716,8 @@ namespace TerrariaSplit.MemoryBridge.Payload
                     return 11;
                 }
 
-                if (!TerrariaFeatureCatalog.SupportsRaceBuild(TerrariaFeature.RacePreparation,
-                    terraria.GetName().Version, terraria.ManifestModule.ModuleVersionId))
+                if (!TerrariaFeatureCatalog.SupportsRaceVersion(TerrariaFeature.RacePreparation,
+                    terraria.GetName().Version))
                 {
                     return 12;
                 }
@@ -845,9 +845,9 @@ namespace TerrariaSplit.MemoryBridge.Payload
                     return 14;
                 }
 
-                if (!HasExpectedBody(worldRejectionMethod) || !HasExpectedBody(selectPlayerMethod) ||
-                    !HasExpectedBody(characterListCompareMethod) || !HasExpectedBody(worldListCompareMethod) ||
-                    !HasExpectedBody(characterListDrawMethod) || !HasExpectedBody(worldListDrawMethod))
+                if (!HasValidHookContract(worldRejectionMethod) || !HasValidHookContract(selectPlayerMethod) ||
+                    !HasValidHookContract(characterListCompareMethod) || !HasValidHookContract(worldListCompareMethod) ||
+                    !HasValidHookContract(characterListDrawMethod) || !HasValidHookContract(worldListDrawMethod))
                 {
                     return 15;
                 }
@@ -1364,11 +1364,9 @@ namespace TerrariaSplit.MemoryBridge.Payload
             return patches != null && patches.Transpilers.Any(patch => patch.owner == HarmonyId);
         }
 
-        private static bool HasExpectedBody(MethodInfo method)
+        private static bool HasValidHookContract(MethodInfo method)
         {
-            MethodBody body = method.GetMethodBody();
-            byte[] il = body == null ? null : body.GetILAsByteArray();
-            return TerrariaHookAudit1461.MatchesMethod(method.MetadataToken, method.Module.ModuleVersionId, il);
+            return TerrariaRaceHookContract.HasManagedBody(method);
         }
 
         private static string Hash(byte[] data)

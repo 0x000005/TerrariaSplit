@@ -62,8 +62,8 @@ namespace TerrariaSplit.MemoryBridge.Payload
                 }
             }
 
-            if (terraria == null || !TerrariaSplit.Compatibility.TerrariaFeatureCatalog.SupportsRaceBuild(
-                TerrariaSplit.Compatibility.TerrariaFeature.RacePreparation, terraria.GetName().Version, terraria.ManifestModule.ModuleVersionId))
+            if (terraria == null || !TerrariaSplit.Compatibility.TerrariaFeatureCatalog.SupportsRaceVersion(
+                TerrariaSplit.Compatibility.TerrariaFeature.RacePreparation, terraria.GetName().Version))
             {
                 return new PayloadCommandResult(41, "The Terraria player creator is not compatible with this client.", false);
             }

@@ -12,7 +12,7 @@ internal static class CompatibilityFlowTests
     {
         yield return TestCase.Sync("version capabilities classify groups and select one implementation for every feature", TestSuite.Core, MappingJourney);
         yield return TestCase.Sync("version capabilities dispatch foreground and server targets independently without unknown-version fallback", TestSuite.Core, DispatchJourney);
-        yield return TestCase.Sync("version capabilities restrict Race to 1461 while preserving ordinary legacy features", TestSuite.Core, StrictFeaturesJourney);
+        yield return TestCase.Sync("version capabilities allow every 146x Race patch without admitting 147 or older families", TestSuite.Core, StrictFeaturesJourney);
         yield return TestCase.Async("version capabilities isolate unavailable menu and item data from working Split detection", TestSuite.Core, RuntimeIsolationJourney);
     }
 
@@ -53,7 +53,7 @@ internal static class CompatibilityFlowTests
                 Check.True(match.Rule.IsImplemented);
                 Check.True((match.Rule.VersionGroups & group) != 0);
                 int matchingRules = TerrariaFeatureCatalog.Rules.Count(rule => rule.Feature == feature &&
-                    (rule.VersionGroups & group) != 0 && (rule.ExactBuild is null || rule.ExactBuild.Version == match.Version));
+                    (rule.VersionGroups & group) != 0);
                 Check.Equal(1, matchingRules);
             }
         }
@@ -115,22 +115,25 @@ internal static class CompatibilityFlowTests
         foreach (TerrariaFeature feature in Enum.GetValues<TerrariaFeature>().Where(feature =>
                      TerrariaFeatureCatalog.GetCategory(feature) == TerrariaFeatureCategory.Race))
         {
-            Check.True(TerrariaFeatureCatalog.SupportsRaceBuild(feature, new Version(1, 4, 6, 1), TerrariaBuilds.Race1461.ModuleVersionId));
-            Check.False(TerrariaFeatureCatalog.SupportsRaceBuild(feature, new Version(1, 4, 6, 1), Guid.Empty));
-            foreach (string version in new[] { "1.4.4.9", "1.4.5.7", "1.4.5.8", "1.4.5.9", "1.4.6", "1.4.6.2" })
+            foreach (string version in new[] { "1.4.6", "1.4.6.1", "1.4.6.2", "1.4.6.99" })
+            {
+                Check.True(TerrariaFeatureCatalog.SupportsRaceVersion(feature, new Version(version)));
+                Check.Equal(TerrariaImplementation.Race146, TerrariaFeatureCatalog.Resolve(feature, version).Implementation);
+            }
+            foreach (string version in new[] { "1.4.4.9", "1.4.5.7", "1.4.5.8", "1.4.5.9", "1.4.7", "1.5.0" })
             {
                 Check.False(TerrariaFeatureCatalog.Resolve(feature, version).CanAttempt);
-                Check.False(TerrariaFeatureCatalog.SupportsRaceBuild(feature, new Version(version), TerrariaBuilds.Race1461.ModuleVersionId));
+                Check.False(TerrariaFeatureCatalog.SupportsRaceVersion(feature, new Version(version)));
             }
         }
         Check.True(RaceTerrariaCompatibility.IsSupportedVersion(" v1.4.6.1 "));
-        Check.False(RaceTerrariaCompatibility.IsSupportedVersion("1.4.6"));
+        Check.True(RaceTerrariaCompatibility.IsSupportedVersion("1.4.6"));
         Check.Equal(329, RaceTerrariaCompatibility.WorldFileVersion);
-        Check.Equal(TerrariaBuilds.Race1461.CompatibilityId, RaceTerrariaCompatibility.Id);
+        Check.Equal(TerrariaBuilds.RaceCompatibilityId, RaceTerrariaCompatibility.Id);
         Check.False(TerrariaFeatureCatalog.Resolve(TerrariaFeature.UiScale, "1.4.4.9").CanAttempt);
-        Check.Equal(TerrariaImplementation.UiScale145, TerrariaFeatureCatalog.Resolve(TerrariaFeature.UiScale, "1.4.5.8").Implementation);
+        Check.Equal(TerrariaImplementation.UiScaleIl, TerrariaFeatureCatalog.Resolve(TerrariaFeature.UiScale, "1.4.5.8").Implementation);
         TerrariaFeatureMatch futurePatch = TerrariaFeatureCatalog.Resolve(TerrariaFeature.UiScale, "1.4.6.1");
-        Check.Equal(TerrariaImplementation.UiScale146, futurePatch.Implementation);
+        Check.Equal(TerrariaImplementation.UiScaleIl, futurePatch.Implementation);
         Check.Equal(TerrariaFeatureSupport.Supported, futurePatch.Support);
         Check.True(futurePatch.CanAttempt);
         Check.Equal(TerrariaFeatureSupport.Unsupported, TerrariaFeatureCatalog.Resolve(TerrariaFeature.RacePreparation, "1.4.5.8").Support);

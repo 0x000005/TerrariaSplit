@@ -534,8 +534,16 @@ internal static class SplitCompletionAnimationRenderer
             return geometry.CenterX;
         }
 
-        if (!context.Settings.Overlay.Columns.Timer.Show && !context.Settings.Overlay.Columns.TimerMilliseconds.Show)
+        bool useMainTimer = SplitCompletionAnimationHorizontalPositions.Normalize(
+                context.Settings.Overlay.SplitCompletionAnimationHorizontalPosition) == SplitCompletionAnimationHorizontalPositions.MainTimer &&
+            (context.Settings.Overlay.Columns.Timer.Show || context.Settings.Overlay.Columns.TimerMilliseconds.Show);
+        if (!useMainTimer)
         {
+            if (SplitListRenderer.GetColumnRects(context.Settings, listBounds).Time is Rectangle timeColumn && timeColumn.Width > 0)
+            {
+                return timeColumn.Left + timeColumn.Width / 2f;
+            }
+
             return listBounds.Left + listBounds.Width / 2f;
         }
 

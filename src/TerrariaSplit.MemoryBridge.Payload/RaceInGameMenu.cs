@@ -241,8 +241,8 @@ namespace TerrariaSplit.MemoryBridge.Payload
                 }
             }
 
-            if (terraria == null || !TerrariaSplit.Compatibility.TerrariaFeatureCatalog.SupportsRaceBuild(
-                TerrariaSplit.Compatibility.TerrariaFeature.RaceInGameUi, terraria.GetName().Version, terraria.ManifestModule.ModuleVersionId))
+            if (terraria == null || !TerrariaSplit.Compatibility.TerrariaFeatureCatalog.SupportsRaceVersion(
+                TerrariaSplit.Compatibility.TerrariaFeature.RaceInGameUi, terraria.GetName().Version))
             {
                 throw new InvalidOperationException("The Terraria Race menu is not compatible with this client.");
             }

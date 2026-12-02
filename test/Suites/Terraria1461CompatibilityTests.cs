@@ -1,9 +1,9 @@
 using System.Collections.Immutable;
+using System.Reflection;
 using System.Reflection.Emit;
 using System.Reflection.Metadata;
 using System.Reflection.Metadata.Ecma335;
 using System.Reflection.PortableExecutable;
-using System.Security.Cryptography;
 using System.Text.Json;
 using TerrariaSplit.Compatibility;
 using TerrariaSplit.MemoryBridge.Payload;
@@ -15,62 +15,53 @@ internal static class Terraria1461CompatibilityTests
 {
     public static IEnumerable<TestCase> All()
     {
-        yield return TestCase.Sync("UI scale profiles preserve 1458 and apply 1461 atomically and idempotently", TestSuite.Core, ScaleProfileJourney);
-        yield return TestCase.Sync("native1461 validates hooks luck call sites menu memory schema and scale against the installed game", TestSuite.Native, NativeCompatibilityJourney);
+        yield return TestCase.Sync("race hook contracts survive token MVID and method body changes while retaining signatures", TestSuite.Core, SemanticHookJourney);
+        yield return TestCase.Sync("native146x validates hook signatures luck call structures menu memory schema and scale against the installed game", TestSuite.Native, NativeCompatibilityJourney);
     }
 
-    private static void ScaleProfileJourney()
+    private static void SemanticHookJourney()
     {
-        (TerrariaImplementation Implementation, string[] Patterns)[] fixtures =
-        [
-            (TerrariaImplementation.UiScale145, ["7E5A0D0004220000003F59220000C03F5B2200000000220000803F28D800000A161428CC010006", "112C220000C03F5A220000003F58805A0D0004", "283F0C0006220000003F220000004028181700067B73110004223333B33E282F16000628410C0006"]),
-            (TerrariaImplementation.UiScale146, ["7E910D0004220000003F59220000C03F5B2200000000220000803F285101000A161428FE010006", "112C220000C03F5A220000003F5880910D0004", "288E0C0006220000003F220000004028761700067BAC110004223333B33E288D16000628900C0006"])
-        ];
-        foreach (var fixture in fixtures)
+        var methods = new List<MethodInfo>();
+        for (int version = 1; version <= 2; version++)
         {
-            byte[][] patterns = fixture.Patterns.Select(Convert.FromHexString).ToArray();
-            byte[] image = patterns.SelectMany(pattern => pattern.Concat(new byte[32])).ToArray();
-            IntPtr baseAddress = new(0x10000000);
-            TerrariaUiScalePatchPlan plan = TerrariaUiScalePatch.CreatePlan(image, baseAddress, fixture.Implementation);
-            Check.True(plan.CanApply);
-            Check.False(plan.AlreadyApplied);
-            Check.Equal(3, plan.Writes.Count);
-            foreach (PatchWrite write in plan.Writes)
+            var assembly = AssemblyBuilder.DefineDynamicAssembly(new AssemblyName("Terraria") { Version = new Version(1, 4, 6, version) }, AssemblyBuilderAccess.RunAndCollect);
+            ModuleBuilder module = assembly.DefineDynamicModule("Terraria");
+            for (int i = 0; i < version; i++)
             {
-                Check.True(write.Address.ToInt64() >= baseAddress.ToInt64());
-                Check.Equal(4, write.Bytes.Length);
+                TypeBuilder dummy = module.DefineType("Padding" + i, TypeAttributes.Public);
+                dummy.DefineMethod("Ignore", MethodAttributes.Public | MethodAttributes.Static, typeof(void), Type.EmptyTypes).GetILGenerator().Emit(OpCodes.Ret);
+                dummy.CreateType();
             }
-            byte[] patched = TerrariaUiScalePatch.ApplyToBufferForTest(image, fixture.Implementation);
-            TerrariaUiScalePatchPlan again = TerrariaUiScalePatch.CreatePlan(patched, IntPtr.Zero, fixture.Implementation);
-            Check.True(again.CanApply);
-            Check.True(again.AlreadyApplied);
-            Check.Equal(0, again.Writes.Count);
-            Check.True(TerrariaUiScalePatch.ApplyToBufferForTest(patched, fixture.Implementation).SequenceEqual(patched));
-            TerrariaImplementation other = fixture.Implementation == TerrariaImplementation.UiScale145
-                ? TerrariaImplementation.UiScale146 : TerrariaImplementation.UiScale145;
-            Check.False(TerrariaUiScalePatch.CreatePlan(image, IntPtr.Zero, other).CanApply);
-            foreach (byte[] invalid in new[] { patterns[0], image.Concat(patterns[0]).ToArray() })
-            {
-                TerrariaUiScalePatchPlan rejected = TerrariaUiScalePatch.CreatePlan(invalid, IntPtr.Zero, fixture.Implementation);
-                Check.False(rejected.CanApply);
-                Check.Equal(0, rejected.Writes.Count);
-            }
+            Type fileData = module.DefineType("Terraria.IO.PlayerFileData", TypeAttributes.Public).CreateType()!;
+            TypeBuilder main = module.DefineType("Terraria.Main", TypeAttributes.Public);
+            MethodBuilder select = main.DefineMethod("SelectPlayer", MethodAttributes.Public | MethodAttributes.Static, typeof(void), [fileData]);
+            ILGenerator il = select.GetILGenerator();
+            for (int i = 0; i < version; i++) il.Emit(OpCodes.Nop);
+            il.Emit(OpCodes.Ret);
+            main.DefineMethod("SelectPlayer", MethodAttributes.Public | MethodAttributes.Static, typeof(void), [typeof(int)]).GetILGenerator().Emit(OpCodes.Ret);
+            Type created = main.CreateType()!;
+            MethodInfo method = created.GetMethod("SelectPlayer", [fileData])!;
+            methods.Add(method);
+            Check.True(TerrariaRaceHookContract.HasManagedBody(method));
+            Check.False(TerrariaRaceHookContract.HasManagedBody(created.GetMethod("SelectPlayer", [typeof(int)])!));
         }
-        Check.False(TerrariaUiScalePatch.CreatePlan([], IntPtr.Zero, TerrariaImplementation.None).CanApply);
+        Check.False(methods[0].MetadataToken == methods[1].MetadataToken);
+        Check.False(methods[0].Module.ModuleVersionId == methods[1].Module.ModuleVersionId);
+        Check.False(methods[0].GetMethodBody()!.GetILAsByteArray()!.SequenceEqual(methods[1].GetMethodBody()!.GetILAsByteArray()!));
+        Check.Equal(TerrariaRaceHookContract.MethodIdentity(methods[0]), TerrariaRaceHookContract.MethodIdentity(methods[1]));
     }
 
     private static void NativeCompatibilityJourney()
     {
         string binary = Environment.GetEnvironmentVariable("TERRARIA_SPLIT_TEST_TERRARIA_EXE") ??
             @"C:\Program Files (x86)\Steam\steamapps\common\Terraria\Terraria.exe";
-        if (!File.Exists(binary)) throw new FileNotFoundException("The native1461 audit requires Terraria 1.4.6.1.", binary);
+        if (!File.Exists(binary)) throw new FileNotFoundException("The native146x audit requires Terraria 1.4.6.x.", binary);
         byte[] image = File.ReadAllBytes(binary);
         using var stream = new MemoryStream(image, writable: false);
         using var pe = new PEReader(stream);
         MetadataReader metadata = pe.GetMetadataReader();
         Guid mvid = metadata.GetGuid(metadata.GetModuleDefinition().Mvid);
-        Check.Equal(TerrariaBuilds.Race1461.Version, metadata.GetAssemblyDefinition().Version);
-        Check.Equal(TerrariaBuilds.Race1461.ModuleVersionId, mvid);
+        Check.True(TerrariaBuilds.IsRaceVersion(metadata.GetAssemblyDefinition().Version));
         Check.Equal(Machine.I386, pe.PEHeaders.CoffHeader.Machine);
         var names = new TypeNames();
         var methods = new Dictionary<string, (int Token, byte[] Body)>(StringComparer.Ordinal);
@@ -95,21 +86,14 @@ internal static class Terraria1461CompatibilityTests
         using JsonDocument manifest = JsonDocument.Parse(File.ReadAllText(Path.Combine(TestDirectory.FindSourceRoot(),
             "src", "TerrariaSplit.MemoryBridge.Payload", "terraria-compatibility.json")));
         JsonElement client = manifest.RootElement.GetProperty("supportedClients")[0];
-        Check.Equal(mvid, Guid.Parse(client.GetProperty("moduleVersionId").GetString()!));
+        Check.Equal(TerrariaBuilds.RaceVersionFamily, client.GetProperty("terrariaVersionFamily").GetString());
         int auditedCount = 0;
-        foreach (JsonProperty entry in client.GetProperty("methods").EnumerateObject())
+        foreach (string requiredMethod in TerrariaRaceHookContract.RequiredMethods)
         {
-            var method = methods[entry.Name];
-            Check.Equal(entry.Value.GetString(), Convert.ToHexString(SHA256.HashData(method.Body)));
-            Check.True(TerrariaHookAudit1461.MatchesMethod(method.Token, mvid, method.Body));
-            Check.False(TerrariaHookAudit1461.MatchesMethod(method.Token, Guid.Empty, method.Body));
-            byte[] changed = (byte[])method.Body.Clone();
-            changed[0] ^= 1;
-            Check.False(TerrariaHookAudit1461.MatchesMethod(method.Token, mvid, changed));
+            Check.True(methods[requiredMethod].Body.Length > 0);
             auditedCount++;
         }
         Check.Equal(50, auditedCount);
-        Check.False(TerrariaHookAudit1461.MatchesMethod(int.MaxValue, mvid, [0x2a]));
         var luckCalls = new List<string>();
         var naturalCalls = new Dictionary<string, int>(StringComparer.Ordinal);
         foreach (var pair in methods)
@@ -120,19 +104,18 @@ internal static class Terraria1461CompatibilityTests
                 int token = BitConverter.ToInt32(pair.Value.Body, instruction.Operand);
                 if (!byToken.TryGetValue(token, out string? target)) continue;
                 if (target.StartsWith("Terraria.GameContent.Luck.Roll", StringComparison.Ordinal))
-                    luckCalls.Add($"{pair.Value.Token:X8}@{instruction.Offset:X4}->{token:X8}");
+                    luckCalls.Add(pair.Key + "->" + target);
                 if (pair.Key == "Terraria.Main.UpdateTime()" &&
                     (target.StartsWith("Terraria.Main.StartRain(") || target.StartsWith("Terraria.Main.StartSlimeRain(") || target.StartsWith("Terraria.NPC.SpawnOnPlayer(")))
                     naturalCalls[target] = naturalCalls.GetValueOrDefault(target) + 1;
             }
         }
-        Check.Sequence(TerrariaHookAudit1461.LuckCallSites, luckCalls.Order(StringComparer.Ordinal));
+        Check.Sequence(TerrariaRaceHookContract.LuckCallSites, luckCalls.Order(StringComparer.Ordinal));
         Check.Equal(10, luckCalls.Count);
         Check.Equal(3, naturalCalls["Terraria.Main.StartRain(System.Boolean,System.Nullable{System.Single},System.Boolean)"]);
         Check.Equal(1, naturalCalls["Terraria.Main.StartSlimeRain(System.Boolean)"]);
         Check.Equal(7, naturalCalls["Terraria.NPC.SpawnOnPlayer(System.Int32,System.Int32,System.Single,System.Single,System.Single,System.Single)"]);
-        // GetShimmered changed its locals in 1.4.6. Validate the actual replacement shape,
-        // not just its fingerprint, before retaining the shared ingredient-local transpiler.
+        // Validate the ingredient-local and RNG call structure used by the shimmer transpiler.
         byte[] shimmerBody = methods["Terraria.WorldItem.GetShimmered()"].Body;
         Instruction[] shimmer = Decode(shimmerBody).ToArray();
         int ingredientStores = 0, alchemyRolls = 0;
@@ -180,19 +163,19 @@ internal static class Terraria1461CompatibilityTests
         RequireFields(fields, "Terraria.GameContent.UI.States.UIWorldCreation", "_seedPlate", "_sizeButtons", "_difficultyButtons", "_evilButtons");
         RequireFields(fields, "Terraria.GameContent.UI.States.UIWorldCreationAdvanced", "_randomButton", "_seedPlate", "_seedButtons", "_backButton");
         RequireFields(fields, "Terraria.GameContent.UI.States.UIVirtualKeyboard", "_textBox", "_submitButton", "_submitButton2", "outerLayer1", "outerLayer2");
-        TerrariaUiScalePatchPlan scale = TerrariaUiScalePatch.CreatePlan(image, IntPtr.Zero, TerrariaImplementation.UiScale146);
+        TerrariaUiScalePatchPlan scale = TerrariaUiScalePatch.CreatePlan(image, IntPtr.Zero);
         Check.True(scale.CanApply);
         Check.Equal(3, scale.Writes.Count);
-        byte[] patchedImage = TerrariaUiScalePatch.ApplyToBufferForTest(image, TerrariaImplementation.UiScale146);
-        Check.True(TerrariaUiScalePatch.CreatePlan(patchedImage, IntPtr.Zero, TerrariaImplementation.UiScale146).AlreadyApplied);
-        Check.False(TerrariaUiScalePatch.CreatePlan(image, IntPtr.Zero, TerrariaImplementation.UiScale145).CanApply);
+        byte[] patchedImage = TerrariaUiScalePatch.ApplyToBufferForTest(image);
+        Check.True(TerrariaUiScalePatch.CreatePlan(patchedImage, IntPtr.Zero).AlreadyApplied);
+        Console.WriteLine($"Race runtime contract verified: version={metadata.GetAssemblyDefinition().Version}, mvid={mvid}, hookSignatures={auditedCount}, luckCalls={luckCalls.Count}, naturalCalls=3/1/7, shimmerRolls={alchemyRolls}.");
     }
 
     private static void RequireFields(Dictionary<string, HashSet<string>> fields, string type, params string[] names)
     {
         foreach (string name in names)
             if (!fields.TryGetValue(type, out var available) || !available.Contains(name))
-                throw new InvalidOperationException("Missing required Terraria 1461 field: " + type + "." + name);
+                throw new InvalidOperationException("Missing required Terraria 146x field: " + type + "." + name);
     }
 
     private sealed record Instruction(int Offset, OpCode Opcode, int Operand);

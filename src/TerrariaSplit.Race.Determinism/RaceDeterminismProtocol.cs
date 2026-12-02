@@ -2,12 +2,12 @@ namespace TerrariaSplit.Race.Determinism
 {
     public static class RaceDeterminismProtocol
     {
-        public const int CurrentVersion = 5;
-        public const int CurrentChancePolicyVersion = 3;
+        public const int CurrentVersion = 6;
+        public const int CurrentChancePolicyVersion = 4;
         public const int EntropySeedLength = 32;
-        public const string TerrariaVersion = Compatibility.TerrariaBuilds.Race1461Version;
+        public const string TerrariaVersionFamily = Compatibility.TerrariaBuilds.RaceVersionFamily;
         public const string TerrariaCompatibilityId =
-            Compatibility.TerrariaBuilds.Race1461CompatibilityId;
+            Compatibility.TerrariaBuilds.RaceCompatibilityId;
 
         public const int WorldLockCapability = 1 << 0;
         public const int NpcDirectDropsCapability = 1 << 1;

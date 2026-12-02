@@ -152,7 +152,7 @@ flowchart BT
 | 层级 | 项目 | TFM | 关键职责与红线 |
 |---|---|---|---|
 | **核心纯层** | `Domain` | `net10.0` | 计时器、分段状态机、条件树、事实快照、物品/NPC/群系目录；**零外部依赖、零 IO/UI/调度**。 |
-| **共享兼容** | `Compatibility` | `net40;net10.0` | 版本组、能力路由表、精确竞速指纹、筛选器版本指纹；**跨框架共享、零平台副作用**。 |
+| **共享兼容** | `Compatibility` | `net40;net10.0` | 版本组、能力路由表、竞速版本族与规则标识、筛选器版本指纹；**跨框架共享、零平台副作用**。 |
 | **共享竞速** | `Race.Determinism` | `net40;net10.0` | HMAC-SHA256 确定性随机源、无偏概率抽取与整数累加器；同时服务于服务端与 `net40` Payload。 |
 | **共享竞速** | `Race.InGame` | `net40;net10.0` | 游戏内竞速菜单二进制快照/动作协议（v4）与 Boss 罚时表编解码；不依赖 WinForms。 |
 | **配置层** | `Configuration` | `net10.0` | `AppSettings` Schema、内嵌默认 JSON、深克隆、归一化、路线分组/覆盖包、世界池签名、中英本地化。 |
@@ -233,11 +233,11 @@ stateDiagram-v2
   - 开局 `OnRunStarted` 将所有分段置为 `initialStateResolved = false`，首帧若发现某段已满足则直接标为 `Skipped`（防旧档误分片），仅当明确观测到 `IsKnownIncomplete` 后才进入可触发状态；
   - 区分主分段与附属分段（`IsAttached`）：附属分段仅在前置主分段全部完成/跳过后开放，且跳过主分段会自动跳过中间未完成的段落。
 
-### 4.2 `Compatibility`：版本组路由与竞速精确指纹
+### 4.2 `Compatibility`：版本组路由与竞速规则兼容
 - **`TerrariaFeatureCatalog`** 将全部能力分为 4 大类（`WorldCreation` / `Race` / `SplitDetection` / `UiScale`）并按版本组（`1.4.4` / `1.4.5` / `1.4.6+`）路由实现：
   - 普通能力（Split 检测、创图、筛选、UI 缩放）对已验证版本返回 `Supported`，对同组未登记小版本返回 `AllowedToTry`（由各模块执行运行时结构/签名校验后尝试运行）；
   - 筛选器映射：`1.4.4` / `1.4.5` → `ResourceJudge1458`（生成指纹 `d5f79871...`），`1.4.6+` → `ResourceJudge1461`（生成指纹 `dd2ea7e3...`），详见 [TerrariaResourceJudgeBuilds.cs](../src/TerrariaSplit.Compatibility/TerrariaResourceJudgeBuilds.cs)；
-  - **竞速能力硬门禁**：必须同时匹配 [TerrariaBuilds.cs](../src/TerrariaSplit.Compatibility/TerrariaBuilds.cs) 登记的版本号 `1.4.6.1`、x86 架构、存档版本 `329` 以及 `Terraria.exe` PE 模块的精确 `ModuleVersionId`（`316ae3ed-ed52-4207-a7cf-8c70fc902a47`）。
+  - **竞速版本范围**：[TerrariaBuilds.cs](../src/TerrariaSplit.Compatibility/TerrariaBuilds.cs) 允许 `1.4.6.*` x86 同房混用，存档版本为 `329`，不扩展到 `1.4.7`。所有小版本共享竞速规则标识 `terraria-1.4.6-win-x86-race-v6`；初始接入以 `1.4.6.1` 为基准，后续小版本在运行时核验成员与关键 IL 结构，不要求登记 MVID。
 
 ### 4.3 `Configuration`：强归一化与隔离签名
 - **`AppSettings`** 划分为 9 个强类型子节（`General`、`Hotkeys`、`Route`、`Comparison`、`Overlay`、`Automation`、`Race`、`PracticeWorlds`、`Advanced`），默认值来自内嵌资源 `settings.default.json` 与 `reference-splits.default.json`。
@@ -290,7 +290,7 @@ sequenceDiagram
     MB->>BS: VirtualAllocEx + WriteProcessMemory + CreateRemoteThread(LoadLibraryW)
     BS->>BS: DllMain 起工作线程 -> 读取 Command 共享内存
     BS->>PL: CLRCreateInstance(v4.0.30319) -> ExecuteInDefaultAppDomain(EntryPoint.Initialize)
-    PL->>PL: TerrariaHookAudit1461 校验版本/MVID + 安装 Harmony Hooks
+    PL->>PL: 校验 1.4.6.x 成员契约与关键 IL 结构 + 安装 Harmony Hooks
     PL->>PL: 启动 PayloadCommandServer (NamedPipe + 20s 租约看门狗)
     PL-->>BS: 返回初始化码 (0=成功)
     BS->>MB: 写入 Result 共享内存 + SetEvent(Completed) -> FreeLibraryAndExitThread
@@ -306,9 +306,14 @@ sequenceDiagram
   - `AdvancedDeterminismHooks.cs` & `RaceRuntimeRuleHooks.cs`：接管掉落、炼金、幸运、世界事件、星尘/城镇与世纪之花花苞计划（`TerrariaPlanteraBulbPlan`），使用 `Race.Determinism` 派生一致随机序列；
   - `RaceBossPenaltyHooks.cs`：监听 8 个目标 Boss 的脱战事件并按剩余血量计算罚时上报（玩家死亡仅记录现场与候选遭遇状态，不直接结算；玩家未死亡时 Boss 脱战同样触发结算）；
   - `RaceInGameMenu.cs`：Hook Terraria 菜单 UI 渲染竞速大厅/配置页面，将用户交互回传给外部 `RaceShell`。
+  - `TerrariaRaceHookContract.cs`：统一 Hook 成员签名与幸运值调用关系，不保存固定 Token 或完整方法 IL 哈希。自然事件调用计数、微光材料局部变量及 RNG 调用仍执行结构检查；补丁集安装失败会撤销该组补丁。幸运值事件使用稳定操作名称构造标识，确定性协议为 `6`、概率策略为 `4`，旧规则客户端与服务端不混用。
 
 ### 6.4 界面缩放增强补丁（`TerrariaUiScalePatch`）
-独立于 `MemoryBridge`，由主程序按 `TerrariaFeature.UiScale`（支持 `1.4.5` 与 `1.4.6+` 两组独立 IL 字节特征）扫描 `Terraria.exe` 主模块内存，将鼠标滑块显示/赋值范围与手柄滑块上限的浮点常量由 `2.0f`（200%）原地改写为 `3.0f`（300%）。
+独立于 `MemoryBridge`，由主程序按 `TerrariaFeature.UiScale` 路由，对 `Terraria.exe` 主模块内存中的 IL 常量原地修改，将缩放上限从 200% 提高至 300%。
+
+- `1.4.5` 与 `1.4.6+` 统一选择 `UiScaleIl`，共用 `TerrariaUiScaleIlPatchPlanner`，不保留旧字节特征或按版本分支。`1.4.4` 不支持缩放增强。
+- 识别器通过 PE 元数据定位 `IngameOptions.Draw` 与 `UILinksInitializer.HandleOptionsSpecials`，核对字段、静态方法签名和 IL 运算结构，不固定元数据 Token 或局部变量编号；`1.4.5.8` 与 `1.4.6.1` 共用该结构。鼠标显示与赋值的范围常量从 `1.5f` 改为 `2.5f`（保留 `0.5f` 起点），手柄上限从 `2f` 改为 `3f`。
+- 三处目标必须各自唯一匹配后才生成写入计划；缺失、歧义或结构不符时不写入。支持识别已经修改的常量及补齐部分已应用的状态，写入失败沿用回滚机制。生产按已加载 PE 的 RVA 定位；离线测试同时检查文件布局与已加载布局。
 
 ---
 
