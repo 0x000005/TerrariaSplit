@@ -36,7 +36,7 @@
   - Compare recent runs, history, personal bests, and reference times side by side.
 - **⚡ Practice & World-Rolling Automation**
   - One-click world creation (including special & secret seeds), quick practice save loading, and Zenith auto star catch.
-  - Filter seeds by pyramids, dungeon-side Crimson, Finch Staff / Starfury chests, and jungle depth/resources, with an optional background world pool for instant starts.
+  - Filter seeds by pyramid loot, depth and gold coin piles; dungeon type and dungeon-side Crimson distance; spawn trees, Hellevator gems, Starfury / Finch Staff distance, and jungle depth/resources, with an optional background world pool for instant starts.
 - **🏆 Multiplayer Race Mode**
   - Host a room sharing the same world, route, and reference times with live progress tracking, a floating leaderboard, an in-game Race menu, and optional voice announcements.
   - Supports fair RNG control and configurable boss failure time penalties.
