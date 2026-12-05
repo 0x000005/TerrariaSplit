@@ -38,6 +38,8 @@ internal static class CheatFilterIndicator
                 AutoCreatePyramidCoinPileMinimum.Normalize(settings.PyramidFilterCoinPileMinimum) > 0) ||
             (settings.RequireCrimsonBetweenDungeonAndSpawn && AutoCreateAdvancedFilterEligibility.IsCrimsonEligible(settings.WorldEvil)) ||
             (settings.EnablePyramidFilter && settings.PyramidMaximumDepth > 0) ||
+            AutoCreateDungeonEntrance.EffectiveMask(settings.DungeonEntranceMask) != 0 || settings.TreeScoreMinimum > 0 ||
+            AutoCreateHookGem.NormalizeMask(settings.HookGemMask) != 0 ||
             AutoCreateJungleRouteDepth.Normalize(settings.JungleRouteDepth) != AutoCreateJungleRouteDepth.None)
         {
             return CheatFilterIndicatorLevel.Terrain;
@@ -67,6 +69,8 @@ internal static class CheatFilterIndicator
                 AutoCreatePyramidCoinPileMinimum.Normalize(settings.PyramidCoinPileMinimum) > 0) ||
             settings.CrimsonEnabled ||
             (settings.PyramidEnabled && settings.PyramidMaximumDepth > 0) ||
+            AutoCreateDungeonEntrance.EffectiveMask(settings.DungeonEntranceMask) != 0 || settings.TreeScoreMinimum > 0 ||
+            AutoCreateHookGem.NormalizeMask(settings.HookGemMask) != 0 ||
             AutoCreateJungleRouteDepth.Normalize(settings.JungleRouteDepth) != AutoCreateJungleRouteDepth.None)
         {
             return CheatFilterIndicatorLevel.Terrain;

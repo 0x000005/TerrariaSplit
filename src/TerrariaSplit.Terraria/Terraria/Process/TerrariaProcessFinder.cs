@@ -1,49 +1,22 @@
 using System.ComponentModel;
 using System.Diagnostics;
-using Process = System.Diagnostics.Process;
 
 namespace TerrariaSplit.Terraria.Processes;
 
 internal static class TerrariaProcessFinder
 {
-    private const string ProcessName = "Terraria";
+    public static Process? FindCurrent() => FindCurrent(out _);
 
-    public static Process? FindNewest()
+    public static Process? FindCurrent(out TerrariaGameSession? session)
     {
-        Process[] processes = Process.GetProcessesByName(ProcessName);
-        if (processes.Length == 0)
+        session = TerrariaSessionManager.Shared.GetCurrent();
+        if (session is null) return null;
+        try { return session.OpenProcess(); }
+        catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or ArgumentException or OperationCanceledException)
         {
+            TerrariaSessionManager.Shared.Invalidate(session.Identity);
+            AppLog.ForSource().LogDebug(ex, "The selected Terraria session ended before it could be opened.");
             return null;
-        }
-
-        Process selected = processes
-            .OrderByDescending(ProcessStartTimeOrMinValue)
-            .First();
-
-        foreach (Process process in processes)
-        {
-            if (!ReferenceEquals(process, selected))
-            {
-                process.Dispose();
-            }
-        }
-
-        return selected;
-    }
-
-    private static DateTime ProcessStartTimeOrMinValue(Process process)
-    {
-        try
-        {
-            return process.StartTime;
-        }
-        catch (Win32Exception)
-        {
-            return DateTime.MinValue;
-        }
-        catch (InvalidOperationException)
-        {
-            return DateTime.MinValue;
         }
     }
 }

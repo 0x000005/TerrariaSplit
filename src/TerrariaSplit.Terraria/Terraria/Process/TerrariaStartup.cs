@@ -6,7 +6,7 @@ namespace TerrariaSplit.Terraria.Processes;
 
 internal static class TerrariaStartup
 {
-    public static async Task WaitAsync(TerrariaProcessIdentity identity, RuntimeStartupLayoutDto startup)
+    public static async Task WaitAsync(TerrariaProcessIdentity identity, RuntimeStartupLayoutDto startup, CancellationToken token)
     {
         if (startup.ShowSplashAddress == 0 || startup.EngineLoadedAddress == 0)
             throw new InvalidOperationException("Terraria startup flag addresses are unavailable.");
@@ -17,10 +17,11 @@ internal static class TerrariaStartup
         AppLog.ForSource().LogInformation($"Waiting for Terraria loading to finish; pid={identity.ProcessId}; no complete runtime layout has been cached.");
         while (!process.HasExited)
         {
+            token.ThrowIfCancellationRequested();
             if (!TryReadReadiness(memory, startup, out bool ready))
                 throw new InvalidOperationException("Terraria startup flags became unreadable.");
             if (ready) return;
-            await Task.Delay(TimeSpan.FromMilliseconds(250)).ConfigureAwait(false);
+            await Task.Delay(TimeSpan.FromMilliseconds(250), token).ConfigureAwait(false);
         }
         throw new InvalidOperationException("Terraria exited while waiting for startup.");
     }

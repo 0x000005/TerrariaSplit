@@ -16,6 +16,8 @@ internal sealed class EnterWorldWorkflow : IDisposable
     public async Task<AutomationResult> RunAsync(AppSettings settings, PracticeWorldSlot slot, CancellationToken cancellationToken = default)
     {
         automation.BeginRun();
+        using var sessionCancellation = automation.LinkSessionCancellation(cancellationToken);
+        cancellationToken = sessionCancellation.Token;
         try
         {
             ApplyTiming(settings.Automation.AutoCreate);
@@ -35,7 +37,7 @@ internal sealed class EnterWorldWorkflow : IDisposable
                 return AutomationResult.Failure(activation.UserMessage, activation.DiagnosticMessage);
             }
 
-            TerrariaMenuProfile menuProfile = TerrariaMenuProfile.ResolveRunningProcess();
+            TerrariaMenuProfile menuProfile = await automation.ResolveMenuProfileAsync(cancellationToken);
             if (menuProfile.Kind == TerrariaMenuProfileKind.Modern1458)
                 await automation.ConfigureModernMenuAsync(cancellationToken);
             TerrariaMenuGeometry geometry = TerrariaMenuGeometry.From(activation.ClientSize, menuProfile);

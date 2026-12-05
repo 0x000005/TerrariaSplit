@@ -18,6 +18,7 @@ internal sealed class TerrariaClrMemoryResolver
     private TerrariaRuntimeMemoryLayout? runtimeLayout;
     private TerrariaRuntimeMemoryLayout? invalidatedLayout;
     private Task<TerrariaRuntimeMemoryLayout>? pendingResolution;
+    private CancellationTokenSource? resolutionCancellation;
     private int resolveAttempts;
     private DateTime? lastAttemptUtc;
     private DateTime? lastSuccessUtc;
@@ -70,7 +71,7 @@ internal sealed class TerrariaClrMemoryResolver
     {
         runtimeLayout = null;
         invalidatedLayout = null;
-        pendingResolution = null;
+        DiscardPending();
         nextResolveAttemptUtc = DateTime.MinValue;
         resolveAttempts = 0;
         lastAttemptUtc = null;
@@ -82,8 +83,9 @@ internal sealed class TerrariaClrMemoryResolver
     public void ResetLayout()
     {
         invalidatedLayout = runtimeLayout ?? invalidatedLayout;
+        if (processIdentity is { } identity) layoutCache.InvalidateCore(identity, invalidatedLayout);
         runtimeLayout = null;
-        pendingResolution = null;
+        DiscardPending();
         nextResolveAttemptUtc = DateTime.MinValue;
     }
 
@@ -113,14 +115,18 @@ internal sealed class TerrariaClrMemoryResolver
         long started = Stopwatch.GetTimestamp();
         try
         {
-            pendingResolution ??= layoutCache.GetAsync(identity, invalidatedLayout, CancellationToken.None);
+            if (pendingResolution is null)
+            {
+                resolutionCancellation = new CancellationTokenSource();
+                pendingResolution = layoutCache.GetAsync(identity, invalidatedLayout, resolutionCancellation.Token);
+            }
             if (!pendingResolution.IsCompleted)
             {
                 lastError = "Waiting for Terraria loading and shared runtime initialization.";
                 return false;
             }
             TerrariaRuntimeMemoryLayout resolvedLayout = pendingResolution.GetAwaiter().GetResult();
-            pendingResolution = null;
+            DiscardPending();
             runtimeLayout = resolvedLayout;
             invalidatedLayout = null;
             lastSuccessUtc = DateTime.UtcNow;
@@ -130,15 +136,24 @@ internal sealed class TerrariaClrMemoryResolver
             AppLog.ForSource().LogInformation($"Terraria shared runtime layout ready; pid={identity.ProcessId}; elapsedMs={Stopwatch.GetElapsedTime(started).TotalMilliseconds:F0}.");
             return true;
         }
-        catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or System.ComponentModel.Win32Exception)
+        catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or System.ComponentModel.Win32Exception or OperationCanceledException)
         {
-            pendingResolution = null;
+            DiscardPending();
             lastError = ex.Message;
             lastExitCode = null;
             AppLog.ForSource().LogInformation($"Terraria shared runtime layout unavailable; pid={identity.ProcessId}; error={lastError}.");
         }
 
         return false;
+    }
+
+    private void DiscardPending()
+    {
+        resolutionCancellation?.Cancel();
+        MemoryTaskLifetime.Observe(pendingResolution);
+        pendingResolution = null;
+        resolutionCancellation?.Dispose();
+        resolutionCancellation = null;
     }
 
     public bool TryPredictRandomSeedBatch(

@@ -22,11 +22,18 @@ internal sealed class TerrariaAutomationContext
 
     public TerrariaWindowController Window { get; } = new();
     public ModernMenuAutomation? ModernMenu { get; private set; }
+    public TerrariaGameSession? Session { get; private set; }
+
+    public Task<TerrariaMenuProfile> ResolveMenuProfileAsync(CancellationToken token) =>
+        TerrariaMenuProfile.ResolveSessionAsync(Session ?? throw new InvalidOperationException("Terraria is not running."), token);
+
+    public CancellationTokenSource LinkSessionCancellation(CancellationToken token) =>
+        CancellationTokenSource.CreateLinkedTokenSource(token, Session?.Lifetime ?? CancellationToken.None);
 
     public async Task ConfigureModernMenuAsync(CancellationToken token)
     {
         ModernMenu?.Dispose();
-        ModernMenu = new ModernMenuAutomation(new TerrariaMenuObserver(), new ModernMenuWindowInput(Window), DelayAsync);
+        ModernMenu = new ModernMenuAutomation(new TerrariaMenuObserver(Session), new ModernMenuWindowInput(Window), DelayAsync);
         Window.WindowActivationDelayMilliseconds = 0;
         await ModernMenu.InitializeAsync(token);
     }
@@ -45,6 +52,8 @@ internal sealed class TerrariaAutomationContext
     public void BeginRun()
     {
         EndModernMenu();
+        Session = TerrariaSessionManager.Shared.GetCurrent();
+        Window.BindSession(Session);
         escapeCancellationLogged = false;
         LastFailureDiagnostic = string.Empty;
         LastFailureStage = null;

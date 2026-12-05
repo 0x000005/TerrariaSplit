@@ -33,6 +33,8 @@ internal static class Program
         }
         finally
         {
+            TerrariaSplit.Terraria.Processes.TerrariaSessionManager.Shared.Dispose();
+            TerrariaSplit.Terraria.Memory.TerrariaRuntimeLayoutCache.Shared.Dispose();
             StartupDiagnostics.FlushTrace();
             AppLog.Provider.Dispose();
         }

@@ -22,6 +22,9 @@ public static class SettingsSectionNormalizer
         autoCreate.JungleRouteDepth = AutoCreateJungleRouteDepth.Normalize(autoCreate.JungleRouteDepth);
         autoCreate.StarfuryMaximumDistance = AutoCreateItemDistance.NormalizeStarfury(autoCreate.StarfuryMaximumDistance);
         autoCreate.FinchStaffMaximumDistance = AutoCreateItemDistance.NormalizeFinchStaff(autoCreate.FinchStaffMaximumDistance);
+        autoCreate.DungeonEntranceMask = AutoCreateDungeonEntrance.NormalizeMask(autoCreate.DungeonEntranceMask);
+        autoCreate.TreeScoreMinimum = AutoCreateSpawnTree.NormalizeMinimum(autoCreate.TreeScoreMinimum);
+        autoCreate.HookGemMask = AutoCreateHookGem.NormalizeMask(autoCreate.HookGemMask);
         autoCreate.ResourceFilterItemMask = AutoCreateResourceFilterItem.NormalizeMask(autoCreate.ResourceFilterItemMask);
         autoCreate.ResourceFilterLifeCrystalMinimum = AutoCreateResourceMinimum.NormalizeLifeCrystals(autoCreate.ResourceFilterLifeCrystalMinimum);
         autoCreate.ResourceFilterSpelunkerPotionMinimum = AutoCreateResourceMinimum.NormalizePotions(autoCreate.ResourceFilterSpelunkerPotionMinimum);
@@ -155,6 +158,9 @@ public static class SettingsSectionNormalizer
         setup.JungleRouteDepth = AutoCreateJungleRouteDepth.Normalize(setup.JungleRouteDepth);
         setup.StarfuryMaximumDistance = AutoCreateItemDistance.NormalizeStarfury(setup.StarfuryMaximumDistance);
         setup.FinchStaffMaximumDistance = AutoCreateItemDistance.NormalizeFinchStaff(setup.FinchStaffMaximumDistance);
+        setup.DungeonEntranceMask = AutoCreateDungeonEntrance.NormalizeMask(setup.DungeonEntranceMask);
+        setup.TreeScoreMinimum = AutoCreateSpawnTree.NormalizeMinimum(setup.TreeScoreMinimum);
+        setup.HookGemMask = AutoCreateHookGem.NormalizeMask(setup.HookGemMask);
         setup.ResourceItemMask = AutoCreateResourceFilterItem.NormalizeMask(setup.ResourceItemMask);
         setup.LifeCrystalMinimum = AutoCreateResourceMinimum.NormalizeLifeCrystals(setup.LifeCrystalMinimum);
         setup.SpelunkerPotionMinimum = AutoCreateResourceMinimum.NormalizePotions(setup.SpelunkerPotionMinimum);

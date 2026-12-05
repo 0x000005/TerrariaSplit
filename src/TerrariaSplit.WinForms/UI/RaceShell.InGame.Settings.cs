@@ -38,7 +38,10 @@ internal sealed partial class RaceShell
             setup.PyramidCoinPileMinimum,
             advancedFiltersEligible && setup.PyramidEnabled ? setup.PyramidMaximumDepth : 0,
             advancedFiltersEligible ? setup.StarfuryMaximumDistance : 0,
-            advancedFiltersEligible ? setup.FinchStaffMaximumDistance : 0);
+            advancedFiltersEligible ? setup.FinchStaffMaximumDistance : 0,
+            advancedFiltersEligible ? setup.DungeonEntranceMask : 0,
+            advancedFiltersEligible ? setup.TreeScoreMinimum : 0,
+            advancedFiltersEligible ? setup.HookGemMask : 0);
         int worldDifficultyCode =
             TerrariaWorldSeedOptions.CopiedDifficultyCode(setup.WorldDifficulty);
         return new RaceWorldSettings(
@@ -138,6 +141,9 @@ internal sealed partial class RaceShell
         setup.JungleRouteDepth = AutoCreateJungleRouteDepth.Normalize(setup.JungleRouteDepth);
         setup.StarfuryMaximumDistance = AutoCreateItemDistance.NormalizeStarfury(setup.StarfuryMaximumDistance);
         setup.FinchStaffMaximumDistance = AutoCreateItemDistance.NormalizeFinchStaff(setup.FinchStaffMaximumDistance);
+        setup.DungeonEntranceMask = AutoCreateDungeonEntrance.NormalizeMask(setup.DungeonEntranceMask);
+        setup.TreeScoreMinimum = AutoCreateSpawnTree.NormalizeMinimum(setup.TreeScoreMinimum);
+        setup.HookGemMask = AutoCreateHookGem.NormalizeMask(setup.HookGemMask);
         setup.ResourceItemMask = AutoCreateResourceFilterItem.NormalizeMask(setup.ResourceItemMask);
         setup.PyramidMaximumDepth = AutoCreatePyramidFilterDepth.Normalize(setup.PyramidMaximumDepth);
         setup.LifeCrystalMinimum = AutoCreateResourceMinimum.NormalizeLifeCrystals(
@@ -172,6 +178,9 @@ internal sealed partial class RaceShell
             JungleRouteDepth = source.JungleRouteDepth,
             StarfuryMaximumDistance = source.StarfuryMaximumDistance,
             FinchStaffMaximumDistance = source.FinchStaffMaximumDistance,
+            DungeonEntranceMask = source.DungeonEntranceMask,
+            TreeScoreMinimum = source.TreeScoreMinimum,
+            HookGemMask = source.HookGemMask,
             ResourceItemMask = source.ResourceItemMask,
             LifeCrystalMinimum = source.LifeCrystalMinimum,
             SpelunkerPotionMinimum = source.SpelunkerPotionMinimum,

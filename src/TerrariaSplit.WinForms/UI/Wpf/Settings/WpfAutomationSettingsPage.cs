@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using TerrariaSplit.UI.Wpf.Controls;
 using WpfButton = System.Windows.Controls.Button;
 using WpfCheckBox = System.Windows.Controls.CheckBox;
 using WpfComboBox = System.Windows.Controls.ComboBox;
@@ -25,6 +26,7 @@ internal sealed class WpfAutomationSettingsPage : WpfSettingsPageBase
     private WpfTextBox autoCreateFixedSeedBox = null!;
     private WpfCheckBox autoCreateSkipAdvancedSeedMenuBox = null!;
     private WpfCheckBox autoCreateZenithStarCatchBox = null!;
+    private DiscretePillSlider autoCreateZenithStarCatchStageSlider = null!;
     private WpfSlider autoCreateZenithStarCatchSpeedBar = null!;
     private TextBlock autoCreateZenithStarCatchSpeedValueLabel = null!;
     private WpfCheckBox autoCreateCheatsBox = null!;
@@ -34,7 +36,6 @@ internal sealed class WpfAutomationSettingsPage : WpfSettingsPageBase
     private ToggleButton autoCreateJungleRouteDepthBox = null!;
 
     private readonly Dictionary<string, ToggleButton> autoCreateSpecialSeedBoxes = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<string, ToggleButton> autoCreateZenithStarCatchStageBoxes = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, ToggleButton> autoCreatePyramidItemBoxes = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<int, ToggleButton> autoCreatePyramidCoinPileMinimumBoxes = new();
     private readonly Dictionary<int, ToggleButton> autoCreatePyramidDepthBoxes = new();
@@ -46,6 +47,11 @@ internal sealed class WpfAutomationSettingsPage : WpfSettingsPageBase
     private readonly Dictionary<int, ToggleButton> autoCreateLifeCrystalMinimumBoxes = new();
     private readonly Dictionary<int, ToggleButton> autoCreateSpelunkerMinimumBoxes = new();
     private readonly Dictionary<int, ToggleButton> autoCreateFeatherfallMinimumBoxes = new();
+    private readonly Dictionary<int, ToggleButton> autoCreateDungeonEntranceBoxes = new();
+    private readonly Dictionary<int, ToggleButton> autoCreateTreeScoreBoxes = new();
+    private readonly Dictionary<int, ToggleButton> autoCreateHookGemBoxes = new();
+    private ToggleButton autoCreateDungeonEntranceBox = null!;
+    private readonly Dictionary<object, SliderRowBinding> filterSliderBindings = new();
 
     private WpfCheckBox autoCreateWorldPoolBox = null!;
     private WpfTextBox autoCreateWorldPoolTargetBox = null!;
@@ -59,7 +65,6 @@ internal sealed class WpfAutomationSettingsPage : WpfSettingsPageBase
 
     private bool updatingPyramidDepth;
     private int selectedPyramidDepth;
-    private bool updatingZenithStarCatchStageSelection;
     private bool updatingCrimsonDistanceSelection;
     private bool updatingJungleRouteDepthSelection;
     private bool updatingResourceMinimumSelection;
@@ -72,13 +77,17 @@ internal sealed class WpfAutomationSettingsPage : WpfSettingsPageBase
     internal WpfCheckBox AutoCreatePreserveExistingSavesBox => autoCreatePreserveExistingSavesBox;
     internal WpfCheckBox AutoCreateZenithStarCatchBox => autoCreateZenithStarCatchBox;
     internal WpfCheckBox AutoCreateSkipAdvancedSeedMenuBox => autoCreateSkipAdvancedSeedMenuBox;
-    internal IReadOnlyDictionary<string, ToggleButton> AutoCreateZenithStarCatchStageBoxes => autoCreateZenithStarCatchStageBoxes;
+    internal DiscretePillSlider AutoCreateZenithStarCatchStageSlider => autoCreateZenithStarCatchStageSlider;
     internal WpfSlider AutoCreateZenithStarCatchSpeedBar => autoCreateZenithStarCatchSpeedBar;
     internal WpfCheckBox AutoCreateCheatsBox => autoCreateCheatsBox;
     internal ToggleButton AutoCreatePyramidFilterBox => autoCreatePyramidFilterBox;
     internal IReadOnlyDictionary<int, ToggleButton> AutoCreatePyramidDepthBoxes => autoCreatePyramidDepthBoxes;
     internal IReadOnlyDictionary<int, ToggleButton> AutoCreateStarfuryDistanceBoxes => autoCreateStarfuryDistanceBoxes;
     internal IReadOnlyDictionary<int, ToggleButton> AutoCreateFinchStaffDistanceBoxes => autoCreateFinchStaffDistanceBoxes;
+    internal IReadOnlyDictionary<int, ToggleButton> AutoCreateDungeonEntranceBoxes => autoCreateDungeonEntranceBoxes;
+    internal ToggleButton AutoCreateDungeonEntranceBox => autoCreateDungeonEntranceBox;
+    internal IReadOnlyDictionary<int, ToggleButton> AutoCreateTreeScoreBoxes => autoCreateTreeScoreBoxes;
+    internal IReadOnlyDictionary<int, ToggleButton> AutoCreateHookGemBoxes => autoCreateHookGemBoxes;
     internal IReadOnlyDictionary<int, ToggleButton> AutoCreatePyramidCoinPileMinimumBoxes => autoCreatePyramidCoinPileMinimumBoxes;
     internal ToggleButton AutoCreateCrimsonBetweenDungeonAndSpawnBox => autoCreateCrimsonBetweenDungeonAndSpawnBox;
     internal IReadOnlyDictionary<string, ToggleButton> AutoCreateCrimsonDistanceBoxes => autoCreateCrimsonDistanceBoxes;
@@ -131,6 +140,9 @@ internal sealed class WpfAutomationSettingsPage : WpfSettingsPageBase
         settings.Automation.AutoCreate.PyramidMaximumDepth = selectedPyramidDepth;
         settings.Automation.AutoCreate.StarfuryMaximumDistance = GetSelectedMaximum(autoCreateStarfuryDistanceBoxes);
         settings.Automation.AutoCreate.FinchStaffMaximumDistance = GetSelectedMaximum(autoCreateFinchStaffDistanceBoxes);
+        settings.Automation.AutoCreate.DungeonEntranceMask = GetSelectedDungeonEntranceMask();
+        settings.Automation.AutoCreate.TreeScoreMinimum = GetSelectedMinimum(autoCreateTreeScoreBoxes, AutoCreateSpawnTree.Minimums);
+        settings.Automation.AutoCreate.HookGemMask = AutoCreateHookGem.AtOrAbove(GetSelectedMinimum(autoCreateHookGemBoxes, AutoCreateHookGem.Ranks));
         settings.Automation.AutoCreate.PyramidFilterCoinPileMinimum = GetSelectedMinimum(
             autoCreatePyramidCoinPileMinimumBoxes,
             AutoCreatePyramidCoinPileMinimum.All);
@@ -336,25 +348,19 @@ internal sealed class WpfAutomationSettingsPage : WpfSettingsPageBase
         body.Children.Add(WpfSettingsUi.CreateSubHeader(Localize("Seed Filtering")));
         WpfSettingsUi.AddSettingRow(body, Localize("Enabled"), autoCreateCheatsBox);
         body.Children.Add(BuildPyramidItemSelector());
+        body.Children.Add(BuildPyramidDepthSelector());
         body.Children.Add(BuildMinimumSelector(
             AutoCreatePyramidCoinPileMinimum.All,
             AutoCreatePyramidCoinPileMinimum.Normalize(ac.PyramidFilterCoinPileMinimum),
             autoCreatePyramidCoinPileMinimumBoxes,
             "Pyramid gold coin piles"));
-        body.Children.Add(BuildPyramidDepthSelector());
-        body.Children.Add(BuildCrimsonDistanceSelector());
         body.Children.Add(BuildJungleRouteDepthSelector());
-        body.Children.Add(BuildResourceItemSelector());
-        body.Children.Add(BuildItemDistanceSelector(
-            AutoCreateItemDistance.Starfury,
-            AutoCreateItemDistance.StarfuryLabel,
-            AutoCreateItemDistance.NormalizeStarfury(ac.StarfuryMaximumDistance),
-            autoCreateStarfuryDistanceBoxes));
-        body.Children.Add(BuildItemDistanceSelector(
-            AutoCreateItemDistance.FinchStaff,
-            AutoCreateItemDistance.FinchStaffLabel,
-            AutoCreateItemDistance.NormalizeFinchStaff(ac.FinchStaffMaximumDistance),
-            autoCreateFinchStaffDistanceBoxes));
+        body.Children.Add(BuildMinimumSelector(AutoCreateHookGem.Ranks, AutoCreateHookGem.MinimumRank(ac.HookGemMask),
+            autoCreateHookGemBoxes, "Hellevator gems", AutoCreateHookGem.Label));
+        body.Children.Add(BuildCrimsonDistanceSelector());
+        body.Children.Add(BuildMinimumSelector(AutoCreateSpawnTree.Minimums, ac.TreeScoreMinimum,
+            autoCreateTreeScoreBoxes, "Spawn trees", AutoCreateSpawnTree.Label));
+        body.Children.Add(BuildDungeonEntranceSelector());
         body.Children.Add(BuildMinimumSelector(
             AutoCreateResourceMinimum.LifeCrystals,
             AutoCreateResourceMinimum.NormalizeLifeCrystals(ac.ResourceFilterLifeCrystalMinimum),
@@ -370,6 +376,17 @@ internal sealed class WpfAutomationSettingsPage : WpfSettingsPageBase
             AutoCreateResourceMinimum.NormalizePotions(ac.ResourceFilterFeatherfallPotionMinimum),
             autoCreateFeatherfallMinimumBoxes,
             "Featherfall Potion"));
+        body.Children.Add(BuildResourceItemSelector());
+        body.Children.Add(BuildItemDistanceSelector(
+            AutoCreateItemDistance.Starfury,
+            AutoCreateItemDistance.StarfuryLabel,
+            AutoCreateItemDistance.NormalizeStarfury(ac.StarfuryMaximumDistance),
+            autoCreateStarfuryDistanceBoxes));
+        body.Children.Add(BuildItemDistanceSelector(
+            AutoCreateItemDistance.FinchStaff,
+            AutoCreateItemDistance.FinchStaffLabel,
+            AutoCreateItemDistance.NormalizeFinchStaff(ac.FinchStaffMaximumDistance),
+            autoCreateFinchStaffDistanceBoxes));
 
         // Background world pool
         autoCreateWorldPoolBox = WpfSettingsUi.CreateToggleSwitch(ac.EnableWorldPool);
@@ -431,23 +448,15 @@ internal sealed class WpfAutomationSettingsPage : WpfSettingsPageBase
 
     private FrameworkElement BuildZenithStarCatchStageSelector()
     {
-        autoCreateZenithStarCatchStageBoxes.Clear();
         string selectedStopStage = AutoCreateZenithStarCatchStage.Normalize(Draft.Automation.AutoCreate.ZenithStarCatchStopStage);
-        var grid = new UniformGrid { Columns = 3, Margin = new Thickness(0, 0, 0, 4) };
-        foreach (string stage in AutoCreateZenithStarCatchStage.All)
+        autoCreateZenithStarCatchStageSlider = new DiscretePillSlider
         {
-            ToggleButton chip = WpfSettingsUi.CreateChipToggle(
-                Localize(stage),
-                AutoCreateZenithStarCatchStage.Includes(selectedStopStage, stage));
-            chip.Margin = new Thickness(0, 0, 5, 5);
-            chip.Checked += (_, _) => SelectZenithStarCatchStage(stage);
-            chip.Unchecked += (_, _) => SelectZenithStarCatchStage(stage);
-            autoCreateZenithStarCatchStageBoxes[stage] = chip;
-            grid.Children.Add(chip);
-        }
-
-        ApplyZenithStarCatchStageSelection(selectedStopStage);
-        return grid;
+            Labels = AutoCreateZenithStarCatchStage.All.Select(Localize).ToArray(),
+            FillFromStart = true,
+            Margin = new Thickness(0, 0, 0, 4)
+        };
+        autoCreateZenithStarCatchStageSlider.SetSelectedIndexSilently(Array.IndexOf(AutoCreateZenithStarCatchStage.All, selectedStopStage));
+        return autoCreateZenithStarCatchStageSlider;
     }
 
     private FrameworkElement BuildPyramidItemSelector()
@@ -472,7 +481,8 @@ internal sealed class WpfAutomationSettingsPage : WpfSettingsPageBase
         selectedPyramidDepth = AutoCreatePyramidFilterDepth.Normalize(Draft.Automation.AutoCreate.PyramidMaximumDepth);
         autoCreatePyramidDepthBoxes.Clear();
         ToggleButton toggle = null!;
-        var options = new List<ToggleButton>();
+        var sliderValues = new List<int>();
+        var sliderLabels = new List<string>();
 
         foreach (int value in AutoCreatePyramidFilterDepth.All)
         {
@@ -504,6 +514,7 @@ internal sealed class WpfAutomationSettingsPage : WpfSettingsPageBase
                     updatingPyramidDepth = false;
                 }
 
+                SyncFilterSlider(autoCreatePyramidDepthBoxes, sliderValues.IndexOf(selectedPyramidDepth));
                 UpdatePostGenerationFilterAvailability();
             }
 
@@ -516,18 +527,30 @@ internal sealed class WpfAutomationSettingsPage : WpfSettingsPageBase
             }
             else
             {
-                options.Add(chip);
+                sliderValues.Add(value);
+                sliderLabels.Add(Localize(AutoCreatePyramidFilterDepth.Label(value)));
             }
         }
 
-        return CreateFilterRow(toggle, options);
+        return CreateSliderFilterRow(
+            autoCreatePyramidDepthBoxes,
+            toggle,
+            sliderLabels,
+            Math.Max(0, sliderValues.IndexOf(selectedPyramidDepth)),
+            index =>
+            {
+                int value = sliderValues[index];
+                if (autoCreatePyramidDepthBoxes.TryGetValue(value, out ToggleButton? box))
+                {
+                    box.IsChecked = !(box.IsChecked == true);
+                }
+            });
     }
 
     private FrameworkElement BuildCrimsonDistanceSelector()
     {
         autoCreateCrimsonDistanceBoxes.Clear();
         string selectedDistance = AutoCreateCrimsonDistance.Normalize(Draft.Automation.AutoCreate.CrimsonDistance);
-        var options = new List<ToggleButton>();
         foreach (string distance in AutoCreateCrimsonDistance.All)
         {
             ToggleButton chip = WpfSettingsUi.CreateChipToggle(
@@ -536,18 +559,25 @@ internal sealed class WpfAutomationSettingsPage : WpfSettingsPageBase
             chip.Checked += (_, _) => SelectCrimsonDistance(distance);
             chip.Unchecked += (_, _) => SelectCrimsonDistance(distance);
             autoCreateCrimsonDistanceBoxes[distance] = chip;
-            options.Add(chip);
         }
 
+        // Order left -> right from permissive (Far) to strict (Near)
+        string[] orderedDistances = AutoCreateCrimsonDistance.All.Reverse().ToArray();
+        string[] labels = orderedDistances.Select(Localize).ToArray();
+        FrameworkElement row = CreateSliderFilterRow(
+            autoCreateCrimsonDistanceBoxes,
+            autoCreateCrimsonBetweenDungeonAndSpawnBox,
+            labels,
+            Math.Max(0, Array.FindIndex(orderedDistances, d => string.Equals(d, selectedDistance, StringComparison.OrdinalIgnoreCase))),
+            index => SelectCrimsonDistance(orderedDistances[index]));
         ApplyCrimsonDistanceSelection(selectedDistance);
-        return CreateFilterRow(autoCreateCrimsonBetweenDungeonAndSpawnBox, options);
+        return row;
     }
 
     private FrameworkElement BuildJungleRouteDepthSelector()
     {
         autoCreateJungleRouteDepthBoxes.Clear();
         string selectedDepth = AutoCreateJungleRouteDepth.Normalize(Draft.Automation.AutoCreate.JungleRouteDepth);
-        var options = new List<ToggleButton>();
         foreach (string depth in AutoCreateJungleRouteDepth.All)
         {
             ToggleButton chip = WpfSettingsUi.CreateChipToggle(
@@ -556,11 +586,18 @@ internal sealed class WpfAutomationSettingsPage : WpfSettingsPageBase
             chip.Checked += (_, _) => SelectJungleRouteDepth(depth, true);
             chip.Unchecked += (_, _) => SelectJungleRouteDepth(depth, false);
             autoCreateJungleRouteDepthBoxes[depth] = chip;
-            options.Add(chip);
         }
 
+        string[] orderedDepths = AutoCreateJungleRouteDepth.All;
+        string[] labels = orderedDepths.Select(Localize).ToArray();
+        FrameworkElement row = CreateSliderFilterRow(
+            autoCreateJungleRouteDepthBoxes,
+            autoCreateJungleRouteDepthBox,
+            labels,
+            Math.Max(0, Array.FindIndex(orderedDepths, d => string.Equals(d, selectedDepth, StringComparison.OrdinalIgnoreCase))),
+            index => SelectJungleRouteDepth(orderedDepths[index], true));
         ApplyJungleRouteDepthSelection(selectedDepth);
-        return CreateFilterRow(autoCreateJungleRouteDepthBox, options);
+        return row;
     }
 
     private FrameworkElement BuildResourceItemSelector()
@@ -592,7 +629,9 @@ internal sealed class WpfAutomationSettingsPage : WpfSettingsPageBase
         bool updating = false;
         boxes.Clear();
         ToggleButton toggle = null!;
-        var options = new List<ToggleButton>();
+        // Order left -> right from permissive (largest distance) to strict (smallest distance)
+        int[] orderedValues = values.Where(v => v > 0).Reverse().ToArray();
+        string[] sliderLabels = orderedValues.Select(v => Localize(label(v))).ToArray();
 
         foreach (int value in values)
         {
@@ -624,6 +663,7 @@ internal sealed class WpfAutomationSettingsPage : WpfSettingsPageBase
                     updating = false;
                 }
 
+                SyncFilterSlider(boxes, Array.IndexOf(orderedValues, selected));
                 UpdatePostGenerationFilterAvailability();
             }
 
@@ -634,31 +674,67 @@ internal sealed class WpfAutomationSettingsPage : WpfSettingsPageBase
             {
                 toggle = chip;
             }
-            else
-            {
-                options.Add(chip);
-            }
         }
 
-        return CreateFilterRow(toggle, options);
+        return CreateSliderFilterRow(
+            boxes,
+            toggle,
+            sliderLabels,
+            Math.Max(0, Array.IndexOf(orderedValues, selected)),
+            index =>
+            {
+                int value = orderedValues[index];
+                if (boxes.TryGetValue(value, out ToggleButton? box))
+                {
+                    box.IsChecked = !(box.IsChecked == true);
+                }
+            });
     }
+
+    private FrameworkElement BuildDungeonEntranceSelector()
+    {
+        int mask = AutoCreateDungeonEntrance.NormalizeMask(Draft.Automation.AutoCreate.DungeonEntranceMask);
+        autoCreateDungeonEntranceBoxes.Clear();
+        autoCreateDungeonEntranceBox = WpfSettingsUi.CreateChipToggle(Localize("Dungeon type"), mask != 0);
+        autoCreateDungeonEntranceBox.Checked += (_, _) => UpdatePostGenerationFilterAvailability();
+        autoCreateDungeonEntranceBox.Unchecked += (_, _) => UpdatePostGenerationFilterAvailability();
+        foreach (int bit in AutoCreateDungeonEntrance.Bits)
+        {
+            ToggleButton chip = WpfSettingsUi.CreateChipToggle(Localize(AutoCreateDungeonEntrance.Label(bit)),
+                mask == 0 || (mask & bit) != 0);
+            chip.Checked += (_, _) => UpdatePostGenerationFilterAvailability();
+            chip.Unchecked += (_, _) => UpdatePostGenerationFilterAvailability();
+            autoCreateDungeonEntranceBoxes[bit] = chip;
+        }
+        return CreateFilterRow(autoCreateDungeonEntranceBox, autoCreateDungeonEntranceBoxes.Values.ToArray());
+    }
+
+    private int GetSelectedDungeonEntranceMask() => autoCreateDungeonEntranceBox.IsChecked == true
+        ? autoCreateDungeonEntranceBoxes.Where(pair => pair.Value.IsChecked == true).Aggregate(0, (mask, pair) => mask | pair.Key)
+        : 0;
 
     private FrameworkElement BuildMinimumSelector(
         IReadOnlyList<int> values,
         int selectedMinimum,
         Dictionary<int, ToggleButton> boxes,
-        string nameKey)
+        string nameKey,
+        Func<int, string>? label = null)
     {
         boxes.Clear();
         ToggleButton toggle = null!;
-        var options = new List<ToggleButton>();
+        int[] orderedValues = values.Where(v => v > 0).ToArray();
+        string[] sliderLabels = orderedValues
+            .Select((value, index) => label is not null
+                ? Localize(label(value))
+                : value.ToString(CultureInfo.InvariantCulture) + (index == orderedValues.Length - 1 ? "+" : string.Empty))
+            .ToArray();
 
         for (int i = 0; i < values.Count; i++)
         {
             int value = values[i];
             string text = value == 0
                 ? Localize(nameKey)
-                : i == values.Count - 1
+                : label is not null ? Localize(label(value)) : i == values.Count - 1
                     ? $"{value.ToString(CultureInfo.InvariantCulture)}+"
                     : value.ToString(CultureInfo.InvariantCulture);
             ToggleButton chip = WpfSettingsUi.CreateChipToggle(
@@ -673,14 +749,69 @@ internal sealed class WpfAutomationSettingsPage : WpfSettingsPageBase
             {
                 toggle = chip;
             }
-            else
-            {
-                options.Add(chip);
-            }
         }
 
+        FrameworkElement row = CreateSliderFilterRow(
+            boxes,
+            toggle,
+            sliderLabels,
+            Math.Max(0, Array.IndexOf(orderedValues, selectedMinimum)),
+            index => SelectMinimum(orderedValues[index], true, values, boxes));
         ApplyMinimumSelection(selectedMinimum, boxes);
-        return CreateFilterRow(toggle, options);
+        return row;
+    }
+
+    private Grid CreateSliderFilterRow(
+        object bindingKey,
+        ToggleButton primaryToggle,
+        IReadOnlyList<string> labels,
+        int initialIndex,
+        Action<int> onIndexSelected)
+    {
+        Grid grid = WpfSettingsUi.CreateColumnGrid(
+            new GridLength(162),
+            new GridLength(14),
+            new GridLength(1, GridUnitType.Star));
+        grid.Margin = new Thickness(0, 4, 0, 2);
+
+        Grid.SetColumn(primaryToggle, 0);
+        grid.Children.Add(primaryToggle);
+
+        var slider = new DiscretePillSlider
+        {
+            Labels = labels,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        slider.SetSelectedIndexSilently(initialIndex);
+        slider.SelectedIndexChanged += onIndexSelected;
+
+        filterSliderBindings[bindingKey] = new SliderRowBinding(slider, labels);
+
+        Grid.SetColumn(slider, 2);
+        grid.Children.Add(slider);
+
+        return grid;
+    }
+
+    private void SyncFilterSlider(object bindingKey, int index)
+    {
+        if (!filterSliderBindings.TryGetValue(bindingKey, out SliderRowBinding? binding) || binding.Labels.Count == 0)
+        {
+            return;
+        }
+
+        int clamped = Math.Clamp(index, 0, binding.Labels.Count - 1);
+        binding.Slider.SetSelectedIndexSilently(clamped);
+    }
+
+    private void SetFilterSliderEnabled(object bindingKey, bool enabled)
+    {
+        if (!filterSliderBindings.TryGetValue(bindingKey, out SliderRowBinding? binding))
+        {
+            return;
+        }
+
+        binding.Slider.IsEnabled = enabled;
     }
 
     private static Grid CreateFilterRow(ToggleButton primaryToggle, IReadOnlyList<ToggleButton> optionButtons)
@@ -914,12 +1045,21 @@ internal sealed class WpfAutomationSettingsPage : WpfSettingsPageBase
                 button.IsEnabled = crimsonDistEnabled;
             }
 
+            SetFilterSliderEnabled(autoCreateCrimsonDistanceBoxes, crimsonDistEnabled);
+
             autoCreateJungleRouteDepthBox.IsEnabled = supportsAdvanced;
             bool jungleEnabled = supportsAdvanced && autoCreateJungleRouteDepthBox.IsChecked == true;
             foreach (ToggleButton button in autoCreateJungleRouteDepthBoxes.Values)
             {
                 button.IsEnabled = jungleEnabled;
             }
+
+            SetFilterSliderEnabled(autoCreateJungleRouteDepthBoxes, jungleEnabled);
+            autoCreateDungeonEntranceBox.IsEnabled = supportsAdvanced;
+            foreach (ToggleButton button in autoCreateDungeonEntranceBoxes.Values)
+                button.IsEnabled = supportsAdvanced && autoCreateDungeonEntranceBox.IsChecked == true;
+            UpdateMinimumAvailability(autoCreateTreeScoreBoxes, supportsAdvanced);
+            UpdateMinimumAvailability(autoCreateHookGemBoxes, supportsAdvanced);
 
             foreach (ToggleButton button in autoCreateResourceItemBoxes.Values)
             {
@@ -940,13 +1080,15 @@ internal sealed class WpfAutomationSettingsPage : WpfSettingsPageBase
         }
     }
 
-    private static void UpdateMinimumAvailability(IReadOnlyDictionary<int, ToggleButton> boxes, bool supported)
+    private void UpdateMinimumAvailability(IReadOnlyDictionary<int, ToggleButton> boxes, bool supported)
     {
         bool enabled = supported && boxes.TryGetValue(0, out ToggleButton? toggle) && toggle.IsChecked == true;
         foreach ((int value, ToggleButton button) in boxes)
         {
             button.IsEnabled = supported && (value == 0 || enabled);
         }
+
+        SetFilterSliderEnabled(boxes, enabled);
     }
 
     private void UpdateSkipAdvancedSeedMenuAvailability()
@@ -965,6 +1107,9 @@ internal sealed class WpfAutomationSettingsPage : WpfSettingsPageBase
             ResourceFilterItemMask = AutoCreateResourceFilterItem.ToMask(autoCreateResourceItemBoxes.Where(pair => pair.Value.IsChecked == true).Select(pair => pair.Key)),
             StarfuryMaximumDistance = GetSelectedMaximum(autoCreateStarfuryDistanceBoxes),
             FinchStaffMaximumDistance = GetSelectedMaximum(autoCreateFinchStaffDistanceBoxes),
+            DungeonEntranceMask = GetSelectedDungeonEntranceMask(),
+            TreeScoreMinimum = GetSelectedMinimum(autoCreateTreeScoreBoxes, AutoCreateSpawnTree.Minimums),
+            HookGemMask = AutoCreateHookGem.AtOrAbove(GetSelectedMinimum(autoCreateHookGemBoxes, AutoCreateHookGem.Ranks)),
             ResourceFilterLifeCrystalMinimum = GetSelectedMinimum(autoCreateLifeCrystalMinimumBoxes, AutoCreateResourceMinimum.LifeCrystals),
             ResourceFilterSpelunkerPotionMinimum = GetSelectedMinimum(autoCreateSpelunkerMinimumBoxes, AutoCreateResourceMinimum.Potions),
             ResourceFilterFeatherfallPotionMinimum = GetSelectedMinimum(autoCreateFeatherfallMinimumBoxes, AutoCreateResourceMinimum.Potions)
@@ -995,6 +1140,12 @@ internal sealed class WpfAutomationSettingsPage : WpfSettingsPageBase
             foreach ((int value, ToggleButton button) in boxes)
             {
                 button.IsChecked = enabled && (value == 0 || value >= selectedMinimum);
+            }
+
+            int[] orderedValues = boxes.Keys.Where(v => v > 0).OrderBy(v => v).ToArray();
+            if (selectedMinimum > 0)
+            {
+                SyncFilterSlider(boxes, Array.IndexOf(orderedValues, selectedMinimum));
             }
         }
         finally
@@ -1043,6 +1194,11 @@ internal sealed class WpfAutomationSettingsPage : WpfSettingsPageBase
             {
                 button.IsChecked = AutoCreateCrimsonDistance.Includes(selectedDistance, distance);
             }
+
+            string[] orderedDistances = AutoCreateCrimsonDistance.All.Reverse().ToArray();
+            SyncFilterSlider(
+                autoCreateCrimsonDistanceBoxes,
+                Array.FindIndex(orderedDistances, d => string.Equals(d, selectedDistance, StringComparison.OrdinalIgnoreCase)));
         }
         finally
         {
@@ -1090,6 +1246,13 @@ internal sealed class WpfAutomationSettingsPage : WpfSettingsPageBase
             {
                 button.IsChecked = enabled && AutoCreateJungleRouteDepth.Includes(normalized, depth);
             }
+
+            if (enabled)
+            {
+                SyncFilterSlider(
+                    autoCreateJungleRouteDepthBoxes,
+                    Array.FindIndex(AutoCreateJungleRouteDepth.All, d => string.Equals(d, normalized, StringComparison.OrdinalIgnoreCase)));
+            }
         }
         finally
         {
@@ -1115,45 +1278,8 @@ internal sealed class WpfAutomationSettingsPage : WpfSettingsPageBase
         return AutoCreateJungleRouteDepth.None;
     }
 
-    private void SelectZenithStarCatchStage(string selectedStopStage)
-    {
-        if (updatingZenithStarCatchStageSelection)
-        {
-            return;
-        }
-
-        ApplyZenithStarCatchStageSelection(selectedStopStage);
-    }
-
-    private void ApplyZenithStarCatchStageSelection(string selectedStopStage)
-    {
-        updatingZenithStarCatchStageSelection = true;
-        try
-        {
-            foreach ((string stage, ToggleButton button) in autoCreateZenithStarCatchStageBoxes)
-            {
-                button.IsChecked = AutoCreateZenithStarCatchStage.Includes(selectedStopStage, stage);
-            }
-        }
-        finally
-        {
-            updatingZenithStarCatchStageSelection = false;
-        }
-    }
-
-    private string GetSelectedZenithStarCatchStopStage()
-    {
-        for (int i = AutoCreateZenithStarCatchStage.All.Length - 1; i >= 0; i--)
-        {
-            string stage = AutoCreateZenithStarCatchStage.All[i];
-            if (autoCreateZenithStarCatchStageBoxes.TryGetValue(stage, out ToggleButton? button) && button.IsChecked == true)
-            {
-                return stage;
-            }
-        }
-
-        return AutoCreateZenithStarCatchStage.Default;
-    }
+    private string GetSelectedZenithStarCatchStopStage() =>
+        AutoCreateZenithStarCatchStage.All[autoCreateZenithStarCatchStageSlider.SelectedIndex];
 
     private void UpdateZenithStarCatchAvailability()
     {
@@ -1162,10 +1288,7 @@ internal sealed class WpfAutomationSettingsPage : WpfSettingsPageBase
 
         autoCreateZenithStarCatchBox.IsEnabled = zenithSelected;
         bool enabled = zenithSelected && autoCreateZenithStarCatchBox.IsChecked == true;
-        foreach (ToggleButton button in autoCreateZenithStarCatchStageBoxes.Values)
-        {
-            button.IsEnabled = enabled;
-        }
+        autoCreateZenithStarCatchStageSlider.IsEnabled = enabled;
 
         autoCreateZenithStarCatchSpeedBar.IsEnabled = enabled;
         autoCreateZenithStarCatchSpeedValueLabel.Opacity = enabled ? 1d : 0.45d;
@@ -1215,6 +1338,10 @@ internal sealed class WpfAutomationSettingsPage : WpfSettingsPageBase
         WpfTextBox NameBox,
         WpfTextBox PlayerFilePathBox,
         WpfTextBox WorldFilePathBox);
+
+    private sealed record SliderRowBinding(
+        DiscretePillSlider Slider,
+        IReadOnlyList<string> Labels);
 
     private sealed record LocalizedOption(string Value, string DisplayName)
     {

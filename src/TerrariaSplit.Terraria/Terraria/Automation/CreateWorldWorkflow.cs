@@ -33,12 +33,14 @@ internal sealed class CreateWorldWorkflow : IDisposable
     public async Task<AutomationResult> RunAsync(AppSettings settings, CancellationToken cancellationToken = default)
     {
         automation.BeginRun();
+        using var sessionCancellation = automation.LinkSessionCancellation(cancellationToken);
+        cancellationToken = sessionCancellation.Token;
         menuDriver.ClearFailure();
         try
         {
             AutoCreateWorldSettings autoCreate = settings.Automation.AutoCreate;
             ApplyTiming(autoCreate);
-            TerrariaMenuProfile menuProfile = TerrariaMenuProfile.ResolveRunningProcess();
+            TerrariaMenuProfile menuProfile = await automation.ResolveMenuProfileAsync(cancellationToken);
             bool modernMenus = menuProfile.Kind == TerrariaMenuProfileKind.Modern1458;
             if (modernMenus) automation.Window.WindowActivationDelayMilliseconds = 0;
             CreateWorldActivationStep activation = await ActivateTerrariaAsync(cancellationToken);

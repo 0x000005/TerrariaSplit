@@ -72,6 +72,7 @@ internal static class ModernMenuTests
         options.ResourceFilterFeatherfallPotionMinimum = 0;
         options.StarfuryMaximumDistance = 0;
         options.FinchStaffMaximumDistance = 0;
+        options.HookGemMask = 0;
         Check.True(AutoCreateSeedMenuPolicy.CanSkip(options));
         foreach (Action<AutoCreateWorldSettings> set in new Action<AutoCreateWorldSettings>[]
         {
@@ -83,7 +84,8 @@ internal static class ModernMenuTests
             value => value.ResourceFilterSpelunkerPotionMinimum = 1,
             value => value.ResourceFilterFeatherfallPotionMinimum = 1,
             value => value.StarfuryMaximumDistance = 100,
-            value => value.FinchStaffMaximumDistance = 300
+            value => value.FinchStaffMaximumDistance = 300,
+            value => value.HookGemMask = 63
         })
         {
             AutoCreateWorldSettings changed = AppSettingsCloner.CloneAutoCreateWorldSettings(options);
@@ -526,7 +528,7 @@ internal static class ModernMenuTests
     private static async Task LayoutCacheJourney(CancellationToken token)
     {
         var probes = new List<TaskCompletionSource<TerrariaRuntimeMemoryLayout>>();
-        var cache = new TerrariaRuntimeLayoutCache(_ =>
+        var cache = new TerrariaRuntimeLayoutCache((_, _) =>
         {
             var pending = new TaskCompletionSource<TerrariaRuntimeMemoryLayout>(TaskCreationOptions.RunContinuationsAsynchronously);
             probes.Add(pending);
@@ -561,7 +563,7 @@ internal static class ModernMenuTests
         Task<TerrariaRuntimeMemoryLayout> restarted = cache.GetAsync(restartedGame, null, token);
         Check.Equal(4, probes.Count);
         probes[2].SetResult(Layout(3000));
-        _ = await oldRefresh;
+        await Check.ThrowsAsync<OperationCanceledException>(async () => { _ = await oldRefresh; });
         TerrariaRuntimeMemoryLayout fresh = Layout(4000);
         probes[3].SetResult(fresh);
         Check.True(ReferenceEquals(fresh, await restarted));
@@ -576,7 +578,7 @@ internal static class ModernMenuTests
     {
         int calls = 0;
         TerrariaRuntimeMemoryLayout expected = Layout(1000);
-        var cache = new TerrariaRuntimeLayoutCache(_ => ++calls == 1
+        var cache = new TerrariaRuntimeLayoutCache((_, _) => ++calls == 1
             ? Task.FromException<TerrariaRuntimeMemoryLayout>(new InvalidOperationException("probe failed"))
             : Task.FromResult(expected));
         var game = new TerrariaProcessIdentity(42, 100);
@@ -605,8 +607,8 @@ internal static class ModernMenuTests
         var startup = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         int probes = 0, waits = 0;
         TerrariaRuntimeMemoryLayout ready = Layout(2000);
-        var cache = new TerrariaRuntimeLayoutCache(_ => Task.FromResult(++probes == 1 ? cold : probes == 2 ? ready : Layout(3000)),
-            (_, _) => { waits++; return startup.Task; });
+        var cache = new TerrariaRuntimeLayoutCache((_, _) => Task.FromResult(++probes == 1 ? cold : probes == 2 ? ready : Layout(3000)),
+            (_, _, _) => { waits++; return startup.Task; });
         using var cancelled = CancellationTokenSource.CreateLinkedTokenSource(token);
         Task<TerrariaRuntimeMemoryLayout> first = cache.GetAsync(game, null, cancelled.Token);
         Task<TerrariaRuntimeMemoryLayout> shared = cache.GetAsync(game, null, token);
@@ -633,7 +635,7 @@ internal static class ModernMenuTests
             else if (defect == "ReferenceList._items") incomplete.MenuAutomation!.Fields[defect] = -1;
             else incomplete.MenuAutomation!.Statics[defect] = 0;
             int attempts = 0;
-            var recovering = new TerrariaRuntimeLayoutCache(_ => Task.FromResult(++attempts == 1 ? incomplete : Layout(5000)));
+            var recovering = new TerrariaRuntimeLayoutCache((_, _) => Task.FromResult(++attempts == 1 ? incomplete : Layout(5000)));
             await Check.ThrowsAsync<InvalidOperationException>(async () => { _ = await recovering.GetAsync(game, null, token,
                 TerrariaSplit.Compatibility.TerrariaFeature.ForegroundWorldCreation); });
             Check.False(recovering.TryGet(game, out _, TerrariaSplit.Compatibility.TerrariaFeature.ForegroundWorldCreation));
@@ -649,7 +651,7 @@ internal static class ModernMenuTests
     private static void SharedResolverJourney()
     {
         int probes = 0;
-        var cache = new TerrariaRuntimeLayoutCache(_ => Task.FromResult(Layout(++probes)));
+        var cache = new TerrariaRuntimeLayoutCache((_, _) => Task.FromResult(Layout(++probes)));
         using var process = System.Diagnostics.Process.GetCurrentProcess();
         var first = new TerrariaClrMemoryResolver(layoutCache: cache);
         var second = new TerrariaClrMemoryResolver(layoutCache: cache);

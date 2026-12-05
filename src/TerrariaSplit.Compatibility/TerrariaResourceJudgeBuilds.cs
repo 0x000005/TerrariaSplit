@@ -15,7 +15,7 @@ namespace TerrariaSplit.Compatibility
         {
             Version = version;
             TerrariaVersion = terrariaVersion;
-            CompatibilityId = "terraria-" + terrariaVersion + "-resource-judge-filter-v7-sizes-pass97";
+            CompatibilityId = "terraria-" + terrariaVersion + "-resource-judge-filter-v8-dungeon-tree-hook-v2-resource-union";
             GenerationCompatibilityId = generationCompatibilityId;
         }
 

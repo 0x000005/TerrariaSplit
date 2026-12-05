@@ -1,6 +1,7 @@
 {
   "schemaVersion": 2,
   "hookProtocolVersion": 1,
+  "runtimeLayoutProtocolVersion": 1,
   "harmonyVersion": "2.4.2",
   "supportedClients": [
     {

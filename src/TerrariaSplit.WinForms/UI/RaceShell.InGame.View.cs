@@ -351,6 +351,14 @@ internal sealed partial class RaceShell
                 pyramidGroup);
         }
 
+        foreach (int depth in AutoCreatePyramidFilterDepth.All)
+        {
+            AddToggle(controls, "pyramid-depth:" + depth.ToString(CultureInfo.InvariantCulture),
+                Localize(AutoCreatePyramidFilterDepth.Label(depth)),
+                setup.PyramidMaximumDepth > 0 && (depth == 0 || depth <= setup.PyramidMaximumDepth),
+                !busy && advancedFiltersEligible && setup.PyramidEnabled && (depth == 0 || setup.PyramidMaximumDepth > 0), "primary-choice:pyramid-depth");
+        }
+
         int pyramidCoinPileMinimum = AutoCreatePyramidCoinPileMinimum.Normalize(
             setup.PyramidCoinPileMinimum);
         AddToggle(
@@ -373,23 +381,6 @@ internal sealed partial class RaceShell
                 pyramidCoinPileGroup);
         }
 
-        AddToggle(
-            controls,
-            "crimson",
-            Localize("Dungeon-side Crimson"),
-            setup.CrimsonEnabled,
-            !busy && crimsonEligible,
-            crimsonGroup);
-        AddChoiceControls(
-            controls,
-            "crimson-distance:",
-            AutoCreateCrimsonDistance.All,
-            setup.CrimsonDistance,
-            !busy && crimsonEligible && setup.CrimsonEnabled,
-            crimsonGroup,
-            isSelected: value =>
-                setup.CrimsonEnabled &&
-                AutoCreateCrimsonDistance.Includes(setup.CrimsonDistance, value));
         bool jungleEnabled =
             AutoCreateJungleRouteDepth.Normalize(setup.JungleRouteDepth) !=
             AutoCreateJungleRouteDepth.None;
@@ -410,6 +401,37 @@ internal sealed partial class RaceShell
             isSelected: value =>
                 jungleEnabled &&
                 AutoCreateJungleRouteDepth.Includes(setup.JungleRouteDepth, value));
+        int hookRank = AutoCreateHookGem.MinimumRank(setup.HookGemMask);
+        foreach (int rank in AutoCreateHookGem.Ranks)
+            AddToggle(controls, "hook-gem:" + rank.ToString(CultureInfo.InvariantCulture),
+                Localize(AutoCreateHookGem.Label(rank)), hookRank > 0 && (rank == 0 || rank >= hookRank),
+                !busy && advancedFiltersEligible && (rank == 0 || hookRank > 0), "primary-choice:hook-gem");
+        AddToggle(
+            controls,
+            "crimson",
+            Localize("Dungeon-side Crimson"),
+            setup.CrimsonEnabled,
+            !busy && crimsonEligible,
+            crimsonGroup);
+        AddChoiceControls(
+            controls,
+            "crimson-distance:",
+            AutoCreateCrimsonDistance.All,
+            setup.CrimsonDistance,
+            !busy && crimsonEligible && setup.CrimsonEnabled,
+            crimsonGroup,
+            isSelected: value =>
+                setup.CrimsonEnabled &&
+                AutoCreateCrimsonDistance.Includes(setup.CrimsonDistance, value));
+        foreach (int minimum in AutoCreateSpawnTree.Minimums)
+            AddToggle(controls, "tree-score:" + minimum.ToString(CultureInfo.InvariantCulture),
+                Localize(AutoCreateSpawnTree.Label(minimum)),
+                setup.TreeScoreMinimum > 0 && (minimum == 0 || minimum >= setup.TreeScoreMinimum),
+                !busy && advancedFiltersEligible && (minimum == 0 || setup.TreeScoreMinimum > 0), "primary-choice:tree-score");
+        foreach (int bit in AutoCreateDungeonEntrance.Bits)
+            AddToggle(controls, "dungeon-entrance:" + bit.ToString(CultureInfo.InvariantCulture),
+                Localize(AutoCreateDungeonEntrance.Label(bit)), (setup.DungeonEntranceMask & bit) != 0,
+                !busy && advancedFiltersEligible, "primary-choice:dungeon-entrance");
         int lifeCrystalMinimum = AutoCreateResourceMinimum.NormalizeLifeCrystals(
             setup.LifeCrystalMinimum);
         AddToggle(
@@ -432,21 +454,6 @@ internal sealed partial class RaceShell
                 lifeCrystalGroup);
         }
 
-        foreach (int depth in AutoCreatePyramidFilterDepth.All)
-        {
-            AddToggle(controls, "pyramid-depth:" + depth.ToString(CultureInfo.InvariantCulture),
-                Localize(AutoCreatePyramidFilterDepth.Label(depth)),
-                setup.PyramidMaximumDepth > 0 && (depth == 0 || depth <= setup.PyramidMaximumDepth),
-                !busy && advancedFiltersEligible && setup.PyramidEnabled && (depth == 0 || setup.PyramidMaximumDepth > 0), "primary-choice:pyramid-depth");
-        }
-        foreach (string item in AutoCreateResourceFilterItem.All)
-            AddToggle(controls, "resource-item:" + item, Localize(item),
-                (setup.ResourceItemMask & AutoCreateResourceFilterItem.Mask(item)) != 0,
-                !busy && advancedFiltersEligible, "primary-choice:resource-" + AutoCreateResourceFilterItem.Mask(item));
-        AddItemDistanceControls(controls, "starfury-distance:", AutoCreateItemDistance.Starfury,
-            AutoCreateItemDistance.StarfuryLabel, setup.StarfuryMaximumDistance, !busy && advancedFiltersEligible);
-        AddItemDistanceControls(controls, "finch-staff-distance:", AutoCreateItemDistance.FinchStaff,
-            AutoCreateItemDistance.FinchStaffLabel, setup.FinchStaffMaximumDistance, !busy && advancedFiltersEligible);
         foreach ((string id, string label, int selected) in new[]
         {
             ("spelunker", "Spelunker Potion", setup.SpelunkerPotionMinimum),
@@ -459,6 +466,14 @@ internal sealed partial class RaceShell
                     selected > 0 && (minimum == 0 || minimum >= selected),
                     !busy && advancedFiltersEligible && (minimum == 0 || selected > 0), "primary-choice:" + id);
         }
+        foreach (string item in AutoCreateResourceFilterItem.All)
+            AddToggle(controls, "resource-item:" + item, Localize(item),
+                (setup.ResourceItemMask & AutoCreateResourceFilterItem.Mask(item)) != 0,
+                !busy && advancedFiltersEligible, "primary-choice:resource-" + AutoCreateResourceFilterItem.Mask(item));
+        AddItemDistanceControls(controls, "starfury-distance:", AutoCreateItemDistance.Starfury,
+            AutoCreateItemDistance.StarfuryLabel, setup.StarfuryMaximumDistance, !busy && advancedFiltersEligible);
+        AddItemDistanceControls(controls, "finch-staff-distance:", AutoCreateItemDistance.FinchStaff,
+            AutoCreateItemDistance.FinchStaffLabel, setup.FinchStaffMaximumDistance, !busy && advancedFiltersEligible);
         AddButton(controls, "nav-host-world", Localize("Back"), !busy, "footer");
         AddButton(controls, "host-generate", Localize("Generate and upload"), !busy, "footer");
     }

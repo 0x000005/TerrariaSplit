@@ -1,5 +1,10 @@
 namespace TerrariaSplit.MemoryBridge.Protocol;
 
+internal static class MemoryBridgeProtocol
+{
+    public const int Version = 1;
+}
+
 internal static class MemoryBridgeCommands
 {
     public const string Inject = "inject";
@@ -7,7 +12,13 @@ internal static class MemoryBridgeCommands
     public const string RandomSeedBatch = "random-seed-batch";
 }
 
-internal sealed record RuntimeLayoutResponse(bool Success, string? Error, RuntimeLayoutDto? Layout);
+internal sealed record RuntimeLayoutResponse(bool Success, string? Error, RuntimeLayoutDto? Layout,
+    int ProtocolVersion = 0, string? ErrorStage = null, int? NativeErrorCode = null, string? BridgeVersion = null, int TargetProcessId = 0)
+{
+    public string? ProtocolError(int expectedProcessId) => ProtocolVersion != MemoryBridgeProtocol.Version
+        ? $"MemoryBridge protocol mismatch: expected {MemoryBridgeProtocol.Version}, received {ProtocolVersion}; bridge={BridgeVersion}. Reinstall the matching MemoryBridge component."
+        : TargetProcessId != expectedProcessId ? $"MemoryBridge target mismatch: expected PID {expectedProcessId}, received {TargetProcessId}." : null;
+}
 
 internal sealed record RandomSeedBatchResponse(
     bool Success,

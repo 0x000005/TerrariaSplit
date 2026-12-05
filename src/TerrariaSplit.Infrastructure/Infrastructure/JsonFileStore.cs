@@ -62,7 +62,8 @@ public static class JsonFileStore
         }
     }
 
-    private static void WriteTextAtomically(string path, string value)
+    internal static void WriteTextAtomically(string path, string value,
+        Action<string, string>? commit = null, Action<TimeSpan>? delay = null)
     {
         string fullPath = Path.GetFullPath(path);
         string directory = Path.GetDirectoryName(fullPath) ?? Directory.GetCurrentDirectory();
@@ -79,13 +80,39 @@ public static class JsonFileStore
                 stream.Flush(flushToDisk: true);
             }
 
-            ReplaceOrMove(tempPath, fullPath);
+            CommitWithRetry(tempPath, fullPath, commit ?? ReplaceOrMove, delay ?? Thread.Sleep);
         }
         finally
         {
             TryDeleteTempFile(tempPath);
         }
     }
+
+    private static void CommitWithRetry(string tempPath, string targetPath,
+        Action<string, string> commit, Action<TimeSpan> delay)
+    {
+        const int maximumAttempts = 4;
+        for (int attempt = 1; ; attempt++)
+        {
+            try
+            {
+                commit(tempPath, targetPath);
+                return;
+            }
+            catch (IOException ex) when (attempt < maximumAttempts && IsTransientCommitFailure(ex) && File.Exists(tempPath))
+            {
+                TimeSpan retryDelay = TimeSpan.FromMilliseconds(50 * (1 << (attempt - 1)));
+                AppLog.Debug("storage.commit.retry", new { path = targetPath, attempt, nativeError = ex.HResult & 0xffff,
+                    delayMs = retryDelay.TotalMilliseconds });
+                delay(retryDelay);
+            }
+        }
+    }
+
+    private static bool IsTransientCommitFailure(IOException exception) => exception.HResult is
+        unchecked((int)0x80070020) or // Sharing violation.
+        unchecked((int)0x80070021) or // Lock violation.
+        unchecked((int)0x80070497);   // ReplaceFile could not remove the original; both names remain intact.
 
     private static void ReplaceOrMove(string tempPath, string targetPath)
     {

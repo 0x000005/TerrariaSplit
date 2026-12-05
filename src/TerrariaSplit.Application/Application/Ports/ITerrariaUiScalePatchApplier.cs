@@ -2,5 +2,5 @@ namespace TerrariaSplit.Application.Ports;
 
 public interface ITerrariaUiScalePatchApplier
 {
-    TerrariaUiScalePatchResult TryApply();
+    TerrariaUiScalePatchResult TryApply(CancellationToken cancellationToken);
 }

@@ -4,8 +4,8 @@ public sealed class TerrariaUiScalePatchApplierAdapter : ITerrariaUiScalePatchAp
 {
     private readonly TerrariaUiScalePatch patch = new();
 
-    public TerrariaUiScalePatchResult TryApply()
+    public TerrariaUiScalePatchResult TryApply(CancellationToken cancellationToken)
     {
-        return patch.TryApply();
+        return patch.TryApply(cancellationToken);
     }
 }

@@ -221,7 +221,7 @@ internal sealed class WorldSeedFilterEvaluator : IDisposable
         return new ResourceJudgeRequirements(
             PyramidItemMask: pyramid ? AutoCreatePyramidFilterItem.NormalizeMaskOrAll(settings.PyramidFilterItemMask) : 0,
             PyramidGoldMinimum: pyramid ? AutoCreatePyramidCoinPileMinimum.Normalize(settings.PyramidFilterCoinPileMinimum) : 0,
-            PyramidMaximumDepth: pyramid ? AutoCreatePyramidFilterDepth.Normalize(settings.PyramidMaximumDepth) : 0,
+            PyramidMaximumDepth: pyramid ? AutoCreatePyramidFilterDepth.NativeMaximum(settings.PyramidMaximumDepth) : 0,
             CrimsonMaximumDistance: settings.RequireCrimsonBetweenDungeonAndSpawn && AutoCreateAdvancedFilterEligibility.IsCrimsonEligible(settings.WorldEvil) ? AutoCreateCrimsonDistance.MaximumDistanceTiles(worldWidth, settings.CrimsonDistance) : 0,
             JungleMinimumY: AutoCreateJungleRouteDepth.MinimumY(settings.JungleRouteDepth, worldHeight),
             JungleItemMask: AutoCreateResourceFilterItem.NormalizeMask(settings.ResourceFilterItemMask),
@@ -237,7 +237,10 @@ internal sealed class WorldSeedFilterEvaluator : IDisposable
                 AutoCreateWorldEvil.Corruption => TerrariaWorldSeedOptions.CorruptionEvilCode,
                 _ => throw new InvalidOperationException("Random world evil must be resolved before seed evaluation.")
             },
-            TerrariaVersion: TerrariaResourceJudgeBuilds.ForVersion(judgeVersion).Version);
+            TerrariaVersion: TerrariaResourceJudgeBuilds.ForVersion(judgeVersion).Version,
+            DungeonEntranceMask: AutoCreateDungeonEntrance.EffectiveMask(settings.DungeonEntranceMask),
+            TreeScoreMinimum: AutoCreateSpawnTree.NormalizeMinimum(settings.TreeScoreMinimum),
+            HookGemMask: AutoCreateHookGem.NormalizeMask(settings.HookGemMask));
     }
 
     private static string? UnsupportedJudgeScope(AutoCreateWorldSettings settings)

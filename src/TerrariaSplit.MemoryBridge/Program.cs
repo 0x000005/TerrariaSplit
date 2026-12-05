@@ -1,7 +1,9 @@
 using Microsoft.Diagnostics.Runtime;
 using System.ComponentModel;
+using System.Collections.Immutable;
 using System.Diagnostics;
 using System.Globalization;
+using System.Reflection.Metadata;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using TerrariaSplit.Compatibility;
@@ -11,6 +13,8 @@ namespace TerrariaSplit.MemoryBridge;
 
 internal static class Program
 {
+    private static string runtimeLayoutStage = "Arguments";
+    private static int runtimeLayoutProcessId;
     private const int X86ArrayLengthOffset = 0x4;
     private const int X86ArrayFirstElementFallbackOffset = 0x8;
     private const int X86InstanceFieldOffsetBias = 0x4;
@@ -66,6 +70,7 @@ internal static class Program
             return 2;
         }
 
+        runtimeLayoutProcessId = processId;
         if (Environment.Is64BitProcess)
         {
             WriteResponse(new RuntimeLayoutResponse(false, "MemoryBridge must run as x86", null));
@@ -100,12 +105,17 @@ internal static class Program
         }
         catch (Win32Exception ex)
         {
-            WriteResponse(new RuntimeLayoutResponse(false, ex.Message, null));
+            WriteResponse(new RuntimeLayoutResponse(false, ex.Message, null, NativeErrorCode: ex.NativeErrorCode));
             return 1;
         }
         catch (ArgumentException ex)
         {
             WriteResponse(new RuntimeLayoutResponse(false, ex.Message, null));
+            return 1;
+        }
+        catch (Exception ex)
+        {
+            WriteResponse(new RuntimeLayoutResponse(false, ex.ToString(), null));
             return 1;
         }
     }
@@ -353,27 +363,36 @@ internal static class Program
     private static bool TryResolveRuntimeLayout(int targetProcessId, out RuntimeLayoutDto? layout)
     {
         layout = null;
-
+        runtimeLayoutStage = "Process";
         using Process process = Process.GetProcessById(targetProcessId);
-        string? version = process.MainModule?.FileVersionInfo.FileVersion;
-        if (!TerrariaFeatureCatalog.Resolve(TerrariaFeature.GameStateDetection, version).CanAttempt) return false;
+        string? version = null;
+        try { version = process.MainModule?.FileVersionInfo.FileVersion; }
+        catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or UnauthorizedAccessException)
+        { Console.Error.WriteLine($"Game file metadata unavailable; pid={targetProcessId}; error={ex}"); }
         long startTime = process.StartTime.ToUniversalTime().Ticks;
+        runtimeLayoutStage = "ClrRuntime";
         using DataTarget target = DataTarget.CreateSnapshotAndAttach(targetProcessId);
         ClrInfo? clrInfo = target.ClrVersions.FirstOrDefault();
         if (clrInfo is null)
         {
-            return false;
+            throw new InvalidOperationException($"No CLR runtime is available in Terraria PID {targetProcessId}.");
         }
 
         using ClrRuntime runtime = clrInfo.CreateRuntime();
+        runtimeLayoutStage = "MainType";
         ClrType? mainType = FindType(runtime, "Terraria.Main");
         ClrType? npcType = FindType(runtime, "Terraria.NPC");
         ClrAppDomain? domain = FindDomain(runtime, mainType);
         if (mainType is null || domain is null)
         {
-            return false;
+            throw new InvalidOperationException($"Terraria.Main or its application domain is unavailable in PID {targetProcessId}.");
         }
-
+        runtimeLayoutStage = "Version";
+        if (!TerrariaFeatureCatalog.TryParseVersion(version, out _))
+            version = ReadAssemblyVersion(target, mainType.Module);
+        TerrariaFeatureMatch coreCapability = TerrariaFeatureCatalog.Resolve(TerrariaFeature.GameStateDetection, version);
+        if (!coreCapability.CanAttempt) throw new InvalidOperationException(coreCapability.Diagnostic);
+        runtimeLayoutStage = "CoreLayout";
         CoreLayoutDto core = ResolveCoreLayout(mainType, domain);
         TerrariaFeatureMatch menuCapability = TerrariaFeatureCatalog.Resolve(TerrariaFeature.ForegroundWorldCreation, version);
         bool modernMenu = menuCapability.CanAttempt && menuCapability.Implementation == TerrariaImplementation.StateDrivenMenu;
@@ -394,6 +413,7 @@ internal static class Program
                 return core.GameMenuStaticFieldAddress != 0;
             }
         }
+        runtimeLayoutStage = "CapabilityLayouts";
         var capabilityErrors = new Dictionary<string, string>(StringComparer.Ordinal);
         T? ResolveOptional<T>(TerrariaFeature feature, Func<T?> resolve) where T : class
         {
@@ -876,6 +896,29 @@ internal static class Program
     private static int CountPresentOffsets(params int[] offsets)
     {
         return offsets.Count(offset => offset >= 0);
+    }
+
+    private static string ReadAssemblyVersion(DataTarget target, ClrModule module)
+    {
+        const ulong maximumMetadataLength = 64 * 1024 * 1024;
+        if (module.MetadataAddress == 0 || module.MetadataLength == 0 || module.MetadataLength > maximumMetadataLength)
+            throw new InvalidOperationException("The Terraria CLR assembly metadata is unavailable or invalid.");
+        byte[] metadata = new byte[checked((int)module.MetadataLength)];
+        if (target.DataReader.Read(module.MetadataAddress, metadata) != metadata.Length)
+            throw new InvalidOperationException("The Terraria CLR assembly metadata could not be read completely.");
+        using MetadataReaderProvider provider = MetadataReaderProvider.FromMetadataImage(ImmutableArray.CreateRange(metadata));
+        return provider.GetMetadataReader().GetAssemblyDefinition().Version.ToString();
+    }
+
+    private static void WriteResponse(RuntimeLayoutResponse response)
+    {
+        WriteResponse<RuntimeLayoutResponse>(response with
+        {
+            ProtocolVersion = MemoryBridgeProtocol.Version,
+            TargetProcessId = runtimeLayoutProcessId,
+            ErrorStage = response.Success ? null : runtimeLayoutStage,
+            BridgeVersion = typeof(Program).Assembly.GetName().Version?.ToString()
+        });
     }
 
     private static void WriteResponse<T>(T response)

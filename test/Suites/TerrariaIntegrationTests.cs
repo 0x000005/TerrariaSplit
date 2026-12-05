@@ -24,9 +24,9 @@ internal static class TerrariaIntegrationTests
         yield return TestCase.Sync("diagnostic world scanner measures the opening-side surface distance", TestSuite.Core, PyramidWorldScannerDepth);
         yield return TestCase.Async("native jungle seed judge preserves protocol and returns seed-only analysis", TestSuite.Native, JungleSeedJudgeNativeJourney, timeoutSeconds: 90);
         yield return TestCase.Async("native pyramid filters distinguish sandstorm bottle from flying carpet", TestSuite.Native, PyramidItemIdentity, timeoutSeconds: 90);
-        yield return TestCase.Sync("resource judge ABI7 rejects legacy and incomplete protocol payloads", TestSuite.Core, ResourceJudgeProtocolV2);
+        yield return TestCase.Sync("resource judge ABI8 rejects legacy and incomplete protocol payloads", TestSuite.Core, ResourceJudgeProtocolV2);
         yield return TestCase.Sync("resource judge scales world-size thresholds and disables Crimson in Corruption", TestSuite.Core, ResourceJudgeWorldSizes);
-        yield return TestCase.Async("native resource judge ABI7 accepts every world size and evil", TestSuite.Native, ResourceJudgeNativeWorldSizes, timeoutSeconds: 180);
+        yield return TestCase.Async("native resource judge ABI8 accepts every world size and evil", TestSuite.Native, ResourceJudgeNativeWorldSizes, timeoutSeconds: 180);
         yield return TestCase.Sync("resource judge validates early reject metadata", TestSuite.Core, ResourceJudgeSkyProtocol);
         yield return TestCase.Sync("resource judge sizes single-world budgets by available physical cores", TestSuite.Core, ResourceJudgePhysicalCoreBudget);
         yield return TestCase.Async("resource judge forwards its reserved thread budget", TestSuite.Core, ResourceJudgeForwardsBudget);
@@ -508,14 +508,14 @@ internal static class TerrariaIntegrationTests
     private static void ResourceJudgeWorldSizes()
     {
         foreach (var (size, code, ys, stars, finches, crimson) in new[] {
-            (AutoCreateWorldSize.Small, 1, new[] {550,650,750}, new[] {100,200,300}, new[] {300,500,800}, new[] {525,945,2100}),
-            (AutoCreateWorldSize.Medium, 2, new[] {825,975,1125}, new[] {152,304,457}, new[] {457,761,1219}, new[] {800,1440,3200}),
-            (AutoCreateWorldSize.Large, 3, new[] {1100,1300,1500}, new[] {200,400,600}, new[] {600,1000,1600}, new[] {1050,1890,4200}) })
+            (AutoCreateWorldSize.Small, 1, new[] {550,650,750}, new[] {100,200,300}, new[] {300,500,800}, new[] {525,945,1500}),
+            (AutoCreateWorldSize.Medium, 2, new[] {825,975,1125}, new[] {152,304,457}, new[] {457,761,1219}, new[] {800,1440,2285}),
+            (AutoCreateWorldSize.Large, 3, new[] {1100,1300,1500}, new[] {200,400,600}, new[] {600,1000,1600}, new[] {1050,1890,3000}) })
         foreach (string evil in new[] { AutoCreateWorldEvil.Crimson, AutoCreateWorldEvil.Corruption })
         for (int tier=0; tier<3; tier++)
         {
             var settings = new AutoCreateWorldSettings { WorldSize=size, WorldEvil=evil, EnableCheats=true,
-                EnablePyramidFilter=true, PyramidFilterItemMask=3, PyramidFilterCoinPileMinimum=2, PyramidMaximumDepth=15,
+                EnablePyramidFilter=true, PyramidFilterItemMask=3, PyramidFilterCoinPileMinimum=2, PyramidMaximumDepth=15, HookGemMask=0,
                 RequireCrimsonBetweenDungeonAndSpawn=true, CrimsonDistance=AutoCreateCrimsonDistance.All[tier],
                 JungleRouteDepth=AutoCreateJungleRouteDepth.All[tier],
                 StarfuryMaximumDistance=AutoCreateItemDistance.Starfury[tier+1],
@@ -527,7 +527,7 @@ internal static class TerrariaIntegrationTests
             Check.Equal(ys[tier],q.JungleMinimumY);Check.Equal(stars[tier],q.StarfuryMaximumDistance);
             Check.Equal(finches[tier],q.FinchStaffMaximumDistance);
             Check.Equal(evil==AutoCreateWorldEvil.Crimson?crimson[tier]:0,q.CrimsonMaximumDistance);
-            Check.Equal(15,q.PyramidMaximumDepth);Check.Equal(2,q.PyramidGoldMinimum);Check.Equal(3,q.LifeCrystalMinimum);
+            Check.Equal(20,q.PyramidMaximumDepth);Check.Equal(2,q.PyramidGoldMinimum);Check.Equal(3,q.LifeCrystalMinimum);
             Check.Equal(97,q.EndPass);
             settings.EnablePyramidFilter=false;settings.JungleRouteDepth=AutoCreateJungleRouteDepth.None;
             settings.StarfuryMaximumDistance=0;settings.FinchStaffMaximumDistance=0;settings.ResourceFilterLifeCrystalMinimum=0;
@@ -556,8 +556,8 @@ internal static class TerrariaIntegrationTests
         Check.True(JungleSeedJudgeProtocolSerializer.DeserializeResponse(json, "protocol").Complete);
         foreach (string invalid in new[]
         {
-            json.Replace("\"protocolVersion\":7", "\"protocolVersion\":6", StringComparison.Ordinal),
-            json.Replace("filter-v7-sizes-pass97", "filter-v6-sizes-pass97", StringComparison.Ordinal),
+            json.Replace("\"protocolVersion\":8", "\"protocolVersion\":7", StringComparison.Ordinal),
+            json.Replace(expected.CompatibilityId, "stale-resource-filter", StringComparison.Ordinal),
             json.Replace("\"decision\":\"Accepted\"", "\"decision\":null", StringComparison.Ordinal),
             json[..^1] + ",\"metrics\":{}}"
         })
@@ -679,7 +679,7 @@ internal static class TerrariaIntegrationTests
             WorldSize = AutoCreateWorldSize.Small, WorldEvil = AutoCreateWorldEvil.Crimson,
             RequireCrimsonBetweenDungeonAndSpawn = true, PyramidFilterItemMask = 1,
             PyramidFilterCoinPileMinimum = 2, PyramidMaximumDepth = 30,
-            JungleRouteDepth = AutoCreateJungleRouteDepth.Medium
+            JungleRouteDepth = AutoCreateJungleRouteDepth.Medium, HookGemMask = 0
         };
         settings.SpecialSeeds = AutoCreateSpecialWorldSeed.Zenith;
         settings.SecretSeeds = "abandoned manors";
@@ -715,6 +715,8 @@ internal static class TerrariaIntegrationTests
         Check.Equal(0, WorldSeedFilterEvaluator.RequestedRequirements(settings).PyramidMaximumDepth);
         settings.EnablePyramidFilter = true;
         Check.Equal(53, WorldSeedFilterEvaluator.RequestedRequirements(settings).EndPass);
+        Check.Equal(-1, WorldSeedFilterEvaluator.RequestedRequirements(settings).PyramidMaximumDepth);
+        Check.False(WorldSeedFilterEvaluator.RequestedRequirements(settings).PyramidFastEligible);
         settings.WorldSize = AutoCreateWorldSize.Large;
         Check.True(WorldSeedFilterEvaluator.IsEnabledFor(settings));
     }
@@ -766,7 +768,7 @@ internal static class TerrariaIntegrationTests
         var settings = new AutoCreateWorldSettings
         {
             WorldEvil = AutoCreateWorldEvil.Random, EnableCheats = true, EnablePyramidFilter = true,
-            PyramidFilterItemMask = 7, PyramidMaximumDepth = 15, PyramidFilterCoinPileMinimum = 2,
+            PyramidFilterItemMask = 7, PyramidMaximumDepth = 15, PyramidFilterCoinPileMinimum = 2, HookGemMask = 0,
             RequireCrimsonBetweenDungeonAndSpawn = true, ResourceFilterLifeCrystalMinimum = 3,
             StarfuryMaximumDistance = 200, FinchStaffMaximumDistance = 500
         };
@@ -783,7 +785,7 @@ internal static class TerrariaIntegrationTests
             var requirements = WorldSeedFilterEvaluator.RequestedRequirements(resolved);
             requirements.Validate();
             Check.Equal(evilCode, requirements.Evil); Check.Equal(0, requirements.CrimsonMaximumDistance);
-            Check.Equal(7, requirements.PyramidItemMask); Check.Equal(15, requirements.PyramidMaximumDepth);
+            Check.Equal(7, requirements.PyramidItemMask); Check.Equal(20, requirements.PyramidMaximumDepth);
             Check.Equal(2, requirements.PyramidGoldMinimum); Check.Equal(3, requirements.LifeCrystalMinimum);
             Check.Equal(200, requirements.StarfuryMaximumDistance); Check.Equal(500, requirements.FinchStaffMaximumDistance);
             TerrariaCopiedSeed world = TerrariaCopiedSeedBuilder.Create(resolved, "123", requirements.Evil);
@@ -849,7 +851,7 @@ internal static class TerrariaIntegrationTests
         var settings = new AutoCreateWorldSettings
         {
             EnablePyramidFilter = false, RequireCrimsonBetweenDungeonAndSpawn = false,
-            JungleRouteDepth = AutoCreateJungleRouteDepth.None
+            JungleRouteDepth = AutoCreateJungleRouteDepth.None, HookGemMask = 0
         };
         Check.False(WorldSeedFilterEvaluator.IsEnabledFor(settings));
         foreach (bool starfury in new[] { true, false })
@@ -1414,14 +1416,22 @@ internal static class TerrariaIntegrationTests
 
     private static void PyramidRequirementThresholds()
     {
-        foreach (int maximum in new[] { 30, 15, 2 })
+        foreach (int maximum in new[] { 30, 20, 10 })
         {
             Check.True(AutoCreatePyramidFilterDepth.Matches(maximum, maximum));
             Check.False(AutoCreatePyramidFilterDepth.Matches(maximum + 1, maximum));
             Check.False(AutoCreatePyramidFilterDepth.Matches(-1, maximum));
         }
+        Check.True(AutoCreatePyramidFilterDepth.Matches(0, AutoCreatePyramidFilterDepth.OpenAir));
+        Check.False(AutoCreatePyramidFilterDepth.Matches(1, AutoCreatePyramidFilterDepth.OpenAir));
+        Check.False(AutoCreatePyramidFilterDepth.Matches(2, AutoCreatePyramidFilterDepth.OpenAir));
+        Check.False(AutoCreatePyramidFilterDepth.Matches(-1, AutoCreatePyramidFilterDepth.OpenAir));
+        Check.Equal(-1, AutoCreatePyramidFilterDepth.NativeMaximum(AutoCreatePyramidFilterDepth.OpenAir));
+        Check.Equal(0, AutoCreatePyramidFilterDepth.NativeMaximum(0));
         Check.True(AutoCreatePyramidCoinPileMinimum.Matches(3, 3));
         Check.False(AutoCreatePyramidCoinPileMinimum.Matches(2, 3));
+        Check.True(AutoCreatePyramidCoinPileMinimum.Matches(4, 4));
+        Check.False(AutoCreatePyramidCoinPileMinimum.Matches(3, 4));
 
         PyramidChest itemOnly = CreateChest(
             30,

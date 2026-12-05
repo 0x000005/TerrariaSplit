@@ -23,6 +23,8 @@ internal sealed class EnglishStrings : ILocalizedStringProvider
         { "Jungle main route", "Jungle main route" },
         { "Deep", "Deep" },
         { "Very deep", "Very deep" },
+        { "Extremely deep", "Extremely deep" },
+        { "Very shallow", "Very shallow" },
         { "Enable RNG control", "Enable RNG control" },
         { "Not enabled", "Not enabled" },
         { "Journey player difficulty and Journey world difficulty must be selected together.", "Journey player difficulty and Journey world difficulty must be selected together." },

@@ -31,7 +31,7 @@ flowchart TB
     end
 
     subgraph Native["原生筛选与无头建图"]
-        DLL["TerrariaSplit.WorldFilter.dll<br/>(x64 C++ ABI7 / 双版本 1458 & 1461)"]
+        DLL["TerrariaSplit.WorldFilter.dll<br/>(x64 C++ ABI8 / 双版本 1458 & 1461)"]
         TSRV["TerrariaServer.exe<br/>(后台世界池 & 竞速无头创图)"]
     end
 
@@ -53,7 +53,7 @@ flowchart TB
     PL -->|"Harmony Hooks"| GSTATE
     TERR <-->|"NamedPipe IPC (20s 租约)"| PL
     TERR -->|"ReadProcessMemory 高频直读"| GSTATE
-    TERR -->|"P/Invoke (60B ABI7)"| DLL
+    TERR -->|"P/Invoke (72B ABI8)"| DLL
     TERR -->|"无头子进程 (私有 Scratch)"| TSRV
     RC <-->|"SignalR / HTTP"| HUB
     INFRA -->|"RTSS Shared Memory"| RTSS
@@ -67,7 +67,7 @@ flowchart TB
 | `TerrariaSplit.MemoryBridge.exe` | x86 / `net10.0-windows`（单文件自包含） | 一次性短进程 | 解决 x64 主程序无法直接通过 CLRMD 探测/注入 32 位 Terraria CLR 的位数约束；不驻留、不持有业务状态。 |
 | `MemoryBridge.Bootstrap.dll` | x86 / Native C++ | 注入后拉起 CLR 即卸载 | 在 `Terraria.exe` 内读取共享内存指令，宿主 `v4.0.30319` CLR 并调用 `EntryPoint.Initialize`，随后自卸载。 |
 | `MemoryBridge.Payload.dll` | AnyCPU / `net40` | 竞速期间驻留游戏内 | 挂载 Harmony Hook（世界锁、确定性 RNG、Boss 罚时、游戏内竞速菜单），运行 NamedPipe 命令服务与 20 秒租约看门狗。 |
-| `TerrariaSplit.WorldFilter.dll` | x64 / Native C++（GCC 严格 Release） | 进程内按需加载 | 外部 `TerrariaResourceJudge` 构建产物；执行 ABI7 双版本（1458/1461）原生种子筛选与早拒判定。 |
+| `TerrariaSplit.WorldFilter.dll` | x64 / Native C++（GCC 严格 Release） | 进程内按需加载 | 外部 `TerrariaResourceJudge` 构建产物；执行 ABI8 双版本（1458/1461）原生种子筛选与早拒判定。 |
 | `TerrariaServer.exe` | 游戏自带 | 后台按需启停 | 供 `HeadlessWorldGenerator` 在私有临时目录中无头生成 `.wld`，服务于后台世界池与竞速开房创图。 |
 | `TerrariaSplit.Race.Server` | x64 / `net10.0`（Win/Linux） | 独立部署服务 | SignalR 房间状态机、进度/死亡/完成广播、`.wld` 校验与分发、战绩落盘与过期房间清理。 |
 
@@ -160,7 +160,7 @@ flowchart BT
 | **Windows 设施** | `Infrastructure.Windows` | `net10.0-windows` | `LayeredWindowRenderTarget`、`HighPrecisionScheduler`、`RtssOsdWriter`、`ProcessCpuTopology`、Win32 P/Invoke。 |
 | **应用编排** | `Application` | `net10.0` | `AppCommand`/`SystemEvent`/`ApplicationEffect` 编排、`TerrariaMonitorCoordinator`、`RunFinalizer`；**只表达意图，不执行副作用**。 |
 | **持久与统计** | `Storage` / `Statistics` | `net10.0` | 配置多档案持久化、参考/PB/历史记录存储、`WorldPoolStore`、统计对比表构建；不持有计时状态机。 |
-| **游戏集成** | `Terraria` | `net10.0-windows` | 内存直读、UI 缩放补丁、菜单/存档/世界池自动化、原生 ABI7 筛选客户端、竞速世界锁服务；不依赖 WinForms。 |
+| **游戏集成** | `Terraria` | `net10.0-windows` | 内存直读、UI 缩放补丁、菜单/存档/世界池自动化、原生 ABI8 筛选客户端、竞速世界锁服务；不依赖 WinForms。 |
 | **联机协议栈** | `Race.Contracts` / `Client` / `Server` | `net10.0` | 联机 DTO 与 `.wld` 校验、SignalR 客户端会话与重连、ASP.NET Core 竞速服务端；客户端不依赖 UI。 |
 | **内存控制** | `MemoryBridge` / `Bootstrap` / `Payload` | `x86` / C++ / `net40` | 统一承载 32 位 CLRMD 探测、种子预测与进程内 Harmony 注入；线协议源码通过链接共享。 |
 | **表现组合根** | `WinForms` | `net10.0-windows`（WinForms + WPF） | `MainShellCompositionRoot`、双窗 WinForms 透明 Overlay、渲染管线，以及基于 WPF Fluent 2 的 10 页设置、竞速、统计、练习世界面板与模态对话框；热键、语音、自动更新。 |
@@ -236,7 +236,7 @@ stateDiagram-v2
 ### 4.2 `Compatibility`：版本组路由与竞速规则兼容
 - **`TerrariaFeatureCatalog`** 将全部能力分为 4 大类（`WorldCreation` / `Race` / `SplitDetection` / `UiScale`）并按版本组（`1.4.4` / `1.4.5` / `1.4.6+`）路由实现：
   - 普通能力（Split 检测、创图、筛选、UI 缩放）对已验证版本返回 `Supported`，对同组未登记小版本返回 `AllowedToTry`（由各模块执行运行时结构/签名校验后尝试运行）；
-  - 筛选器映射：`1.4.4` / `1.4.5` → `ResourceJudge1458`（生成指纹 `d5f79871...`），`1.4.6+` → `ResourceJudge1461`（生成指纹 `dd2ea7e3...`），详见 [TerrariaResourceJudgeBuilds.cs](../src/TerrariaSplit.Compatibility/TerrariaResourceJudgeBuilds.cs)；
+  - 筛选器映射：`1.4.4` / `1.4.5` → `ResourceJudge1458`（生成指纹 `d5f79871...`），`1.4.6+`（当前支持版本 `1.4.6.2`）→ `ResourceJudge1461`（生成指纹 `dd2ea7e3...`）。`1461` 是 DLL 的后端版本代码，仍对应 `1.4.6.1` 生成指纹，详见 [TerrariaResourceJudgeBuilds.cs](../src/TerrariaSplit.Compatibility/TerrariaResourceJudgeBuilds.cs)；
   - **竞速版本范围**：[TerrariaBuilds.cs](../src/TerrariaSplit.Compatibility/TerrariaBuilds.cs) 允许 `1.4.6.*` x86 同房混用，存档版本为 `329`，不扩展到 `1.4.7`。所有小版本共享竞速规则标识 `terraria-1.4.6-win-x86-race-v6`；初始接入以 `1.4.6.1` 为基准，后续小版本在运行时核验成员与关键 IL 结构，不要求登记 MVID。
 
 ### 4.3 `Configuration`：强归一化与隔离签名
@@ -270,11 +270,14 @@ stateDiagram-v2
 主程序为 x64 以获得大内存筛选与现代运行库优势，但官方 Windows 版 `Terraria.exe` 为 32 位 `.NET Framework 4.0`。CLRMD（`Microsoft.Diagnostics.Runtime`）读取托管堆/静态字段以及 `CreateRemoteThread(LoadLibraryW)` 注入原生 DLL 均要求**控制进程与目标进程同位数**，因此项目抽出单一 `win-x86` 可执行程序 `TerrariaSplit.MemoryBridge.exe` 集中承载所有跨位数操作。线协议定义于 [MemoryBridgeProtocol.cs](../src/TerrariaSplit.MemoryBridge/Protocol/MemoryBridgeProtocol.cs)，由消费方直接源码链接共享。
 
 ### 6.2 只读监控链路（普通模式 & 竞速共用）
-1. **一次性布局探测**：附着到 `Terraria.exe` 后，`TerrariaClrMemoryResolver` 调用 `TerrariaSplit.MemoryBridge.exe runtime-layout <pid>`。
-2. **CLRMD 快照解析**：`MemoryBridge` 调用 `DataTarget.CreateSnapshotAndAttach(pid)`，在单次快照中解析 9 组布局与进程启动时间 `ProcessStartTimeUtcTicks`：
+1. **统一游戏会话**：`TerrariaSessionManager` 按 PID 与进程启动时间选定一个游戏会话。监控、菜单自动化、窗口控制、种子读取、UI 缩放与竞速使用同一身份；游戏存活期间不因出现另一个游戏进程而切换。路径、文件版本与位数按会话读取，布局探测得到的版本补充到同一会话。各消费方持有自己的 `Process` 句柄，不单独决定目标。
+2. **共享布局探测**：`TerrariaRuntimeLayoutCache` 为同一会话合并并发请求，通过 `TerrariaSplit.MemoryBridge.exe runtime-layout <pid>` 解析布局。消费方取消仅终止自己的等待；游戏会话结束或布局缓存释放时取消共享探测。丢弃的任务仍观察异常，旧会话结果不会发布到新会话。
+3. **CLRMD 快照解析**：`MemoryBridge` 调用 `DataTarget.CreateSnapshotAndAttach(pid)`，在单次快照中解析 9 组布局与进程启动时间 `ProcessStartTimeUtcTicks`：
    - `Core`（`Main.gameMenu`、`statusText`、`MenuUI`）、`Boss`（17 个 `NPC.downed*` 及 `Main.hardMode` 静态地址）、`Item`（本地玩家装备/背包/4 组银行/鼠标与垃圾桶偏移）、`Npc`（城镇 NPC 数组与入住偏移）、`Biome`（`Player.zone1~zone5` 偏移）、`SeedUi`（创图界面种子文本扫描布局）、`WorldGeneration`（进度与当前 Pass 名称）、`MenuAutomation`（1.4.5+/1.4.6+ 菜单 UI 静态地址、字段偏移、类型指针及键盘位偏移）与 `Startup`（`showSplash` / `EngineLoaded`）。
-3. **高频无侵入直读**：`TerrariaRuntimeLayoutCache` 缓存布局，后续每 `5ms` 轮询完全在 x64 主进程内由 `ProcessMemoryReader`（`ReadProcessMemory`）按 `TerrariaFactReadPlan` 按需读取，不再启动 `MemoryBridge`；若 `Main.gameMenu` 地址失效或进程重启则自动重置并重新探测。
-4. **种子序列预测**：前台创图预筛可调用 `MemoryBridge random-seed-batch <pid> <count>`，从 UI 线程的 `[ThreadStatic] Terraria.Main.rand` 读取 `UnifiedRandom` 内部状态，预测接下来 1~256 个随机种子。
+4. **分层就绪与刷新**：核心地址、引擎加载与菜单布局分别表示就绪状态；具体页面和按钮是否可操作仍由菜单观察器确认。冷启动先读取 `showSplash` / `IsEngineLoaded`，等待完成后再做完整解析；竞速复用此引擎就绪检查，版本解析与引擎等待共用 20 秒上限。会话结束返回可恢复的竞速连接失败，用户取消继续向上传播。同一进程重新建立会话时替换已取消的缓存条目。可选菜单类型刷新期间继续提供有效旧布局，刷新失败保留旧值；核心地址失效才显式清除核心缓存。
+5. **高频无侵入直读**：后续每 `5ms` 轮询完全在 x64 主进程内由 `ProcessMemoryReader`（`ReadProcessMemory`）按 `TerrariaFactReadPlan` 按需读取，不再启动 `MemoryBridge`；若 `Main.gameMenu` 地址失效或进程重启则重新探测。
+6. **桥接契约与诊断**：`runtime-layout` 响应协议版本为 `1`，包含目标 PID、桥接器版本、失败阶段与可用的原生错误码；布局另带进程启动时间。主程序拒绝协议或目标身份不符的响应。发布从程序根目录加载桥接器，开发构建从约定的 `TerrariaSplit.MemoryBridge/` 子目录加载，不搜索其他构建目录。文件版本不可读时从 CLR 快照的程序集元数据读取版本。
+7. **种子序列诊断**：保留 `random-seed-batch` 一次性只读命令。生产前台筛选读取实际显示的种子，不依赖会被菜单动画推进的 `Main.rand` 预测序列。
 
 ### 6.3 进程内注入控制链路（仅联机竞速模式）
 
@@ -312,8 +315,9 @@ sequenceDiagram
 独立于 `MemoryBridge`，由主程序按 `TerrariaFeature.UiScale` 路由，对 `Terraria.exe` 主模块内存中的 IL 常量原地修改，将缩放上限从 200% 提高至 300%。
 
 - `1.4.5` 与 `1.4.6+` 统一选择 `UiScaleIl`，共用 `TerrariaUiScaleIlPatchPlanner`，不保留旧字节特征或按版本分支。`1.4.4` 不支持缩放增强。
-- 识别器通过 PE 元数据定位 `IngameOptions.Draw` 与 `UILinksInitializer.HandleOptionsSpecials`，核对字段、静态方法签名和 IL 运算结构，不固定元数据 Token 或局部变量编号；`1.4.5.8` 与 `1.4.6.1` 共用该结构。鼠标显示与赋值的范围常量从 `1.5f` 改为 `2.5f`（保留 `0.5f` 起点），手柄上限从 `2f` 改为 `3f`。
+- 识别器通过 PE 元数据定位 `IngameOptions.Draw` 与 `UILinksInitializer.HandleOptionsSpecials`，核对字段、静态方法签名和 IL 运算结构，不固定元数据 Token 或局部变量编号；`1.4.5.8` 与 `1.4.6.2` 共用该结构。鼠标显示与赋值的范围常量从 `1.5f` 改为 `2.5f`（保留 `0.5f` 起点），手柄上限从 `2f` 改为 `3f`。
 - 三处目标必须各自唯一匹配后才生成写入计划；缺失、歧义或结构不符时不写入。支持识别已经修改的常量及补齐部分已应用的状态，写入失败沿用回滚机制。生产按已加载 PE 的 RVA 定位；离线测试同时检查文件布局与已加载布局。
+- 缩放调度按 PID 与启动时间记录应用结果，重置或关闭功能后忽略旧任务回调；写入前再次核对游戏会话与取消状态。普通监控与菜单读取保持只读，缩放补丁仅在对应功能启用时写入，Harmony 注入仍仅供竞速使用。
 
 ---
 
@@ -322,7 +326,7 @@ sequenceDiagram
 ### 7.1 双代菜单自动化与一键创图流程
 - **双代菜单适配**：`TerrariaMenuProfile` 按运行中游戏版本选择菜单驱动：
   - `1.4.4.9` 沿用固定延时与几何坐标点击（`LegacyMenu`）；
-  - `1.4.5.8` / `1.4.6.1` 使用 `ModernMenuAutomation`，通过 `MemoryBridge` 解析的 `MenuAutomationLayoutDto` 实时观测 `Main.menuMode`、`MenuUI._currentState` 及按钮真实矩形坐标，实现状态驱动点击与文本输入。
+  - `1.4.5.8` / `1.4.6.2` 使用 `ModernMenuAutomation`，通过 `MemoryBridge` 解析的 `MenuAutomationLayoutDto` 实时观测 `Main.menuMode`、`MenuUI._currentState` 及按钮真实矩形坐标，实现状态驱动点击与文本输入。
 - **`CreateWorldWorkflow` 执行顺序（关键不变式）**：
   1. 确认窗口位于前台并配置现代菜单观测：已在前台时不重复请求激活，否则请求一次并每 100ms 检查，最多等待 2000ms；取得前台后保留独立的窗口坐标稳定检查，失败报告保留窗口与等待诊断；
   2. **先执行存档准备**：将非收藏存档移至备份目录（或 `PreserveExistingSaves` 模式下仅采集清点快照）——**必须在世界池安装与建人之前执行**，避免误删刚安装的池中世界；
@@ -332,17 +336,22 @@ sequenceDiagram
 - **高级种子菜单跳过**：`AutoCreateSeedMenuPolicy` 统一控制 UI 可用性与运行时检查；`SkipAdvancedSeedMenu` 默认关闭，仅无特殊／秘密／固定种子且没有生效筛选时可用。置灰保留偏好，不清理子选项；仅改变前台菜单流程，不改变世界池签名和竞速生成。
 - **文本输入与辅助隔离**：现代菜单下的人物名、世界名与种子通过 Unicode 键盘输入并回读内存确认；人物外观模板粘贴与旧版菜单（`1.4.4.9`）文本输入经 `ClipboardBackupScope` 无损备份恢复剪贴板；所有步骤包装于 `AutomationRunner`，支持随时取消与结构化故障报告。
 
-### 7.2 原生 ABI7 种子筛选与线程预算
+### 7.2 原生 ABI8 种子筛选与线程预算
+
+P97生命水晶和洞穴探险/羽落药水取丛林路线与直通车可达集合的并集。筛选语义指纹为`filter-v8-dungeon-tree-hook-v2-resource-union`，世界池签名含`resourceCountModel=jungle-shaft-v1`，不复用仅统计丛林的旧结果。ABI8结构仍为72字节。
+
+新增地牢入口mask、最低树分数、钩爪宝石mask跟随设置克隆、保存、竞速参数和世界池签名。地牢入口在P1早拒、P32确认；树与宝石在P93确认，多条件共用一次生成并取最晚终点。签名版本为`resourceFilterV8`。金字塔深度使用P53的`sky2x3-up-floor-v2`规则，露天调用参数为-1，严格要求深度0。
+
 - **托管评估与尺寸换算（`WorldSeedFilterEvaluator`）**：
   - 仅提取完整复制种子中最后一个 `|` 之后的数字种子提交分析（不限制特殊/秘密种子选择，实际创图保留完整串）；随机邪恶在每个候选评估前先解析为具体猩红或腐化；
-  - 将设置中存储的小世界基准档位换算为中/大世界实际格数后填充 60 字节 ABI7 请求结构（偏移 56 写入 `1458` 或 `1461`），DLL 不做二次缩放；
+  - 将设置中存储的小世界基准档位换算为中/大世界实际格数后填充 72 字节 ABI8 请求结构（偏移 56 为版本，60 为地牢入口 mask，64 为最低树分数，68 为钩爪宝石 mask），DLL 不做二次缩放；
   - 连续 3 次候选模拟异常（超时/错误，不含普通未命中）即中止筛选并输出诊断；缺失或不兼容原生组件采取 **fail-closed** 策略。
 - **并发与物理核预算（`JungleSeedJudgeNativeClient` + `WorldFilterThreadPolicy` + `ProcessCpuTopology`）**：
   - `ProcessCpuTopology` 调用 Windows CPU Sets API 统计当前进程亲和性与处理器组内的去重物理核心数；
   - 单世界自动线程数：$\max(1, \min(6, \lfloor 3 \times \text{availablePhysicalCores} / 4 \rfloor))$；多候选并发（后台世界池、竞速筛选）每世界固定 `1` 线程；
   - 托管层通过 `SingleWorldGate`、`BudgetReservationGate` 与全局 `NativeCallGate`（总量上限 `80%` 逻辑处理器数）严格串行预留预算，并将**实际预留线程数**直接传入 DLL；
   - **超时晚释放（`native.late-release`）**：单次调用默认 5 秒超时，超时后立即向调用方抛错，但线程预算租约挂在 `nativeCall.ContinueWith` 上，直到原生调用真正返回才释放，防止僵尸并发压垮 CPU。
-- **托管模拟器定位**：`Terraria/WorldGeneration/Simulation/` 中的 C# 复刻实现仅服务于诊断工具与历史回归测试；生产筛选路径统一调用原生 ABI7 DLL。
+- **托管模拟器定位**：`Terraria/WorldGeneration/Simulation/` 中的 C# 复刻实现仅服务于诊断工具与历史回归测试；生产筛选路径统一调用原生 ABI8 DLL。
 
 ### 7.3 后台世界池流水线（`WorldPoolFillService`）
 - 发现本机 `TerrariaServer.exe`（`TerrariaServerLocator`）且启用世界池、池内余量低于 `WorldPoolTargetCount` 时运行；
@@ -414,7 +423,7 @@ sequenceDiagram
   - `Data/routes/`：带稳定 ID 的共享路线定义（`RoutePresetRepository`）；`Data/route-data/<Id>/`：路线的选择状态、参考、累计 PB、单段最佳和历史（`RouteDataRepository` / 路线范围的 `SplitTimeSetRepository` / `RunStatsRepository`）；
   - `Worlds/`（及世界池子目录）：练习存档、世界池索引 `world-pool.json` 与预生成 `.wld`、私有 `scratch/` 临时目录；
   - `terrariasplit.log`（客户端）与 `terrariasplit-race-server.log`（服务端）：UTF-8 JSON Lines 滚动日志（程序目录不可写时自动回退至 `%LOCALAPPDATA%\TerrariaSplit`）。
-- **持久化可靠性**：`JsonFileStore` 统一处理序列化与安全读写；`AppSettingsRepository` 启动时会验证候选配置文件合法性并在损坏时回退默认配置；保存失败一律通过 `OperationResult` 回传应用层并弹窗提示，不静默吞错。
+- **持久化可靠性**：`JsonFileStore` 统一处理序列化与安全读写；临时文件落盘关闭后再提交，遇到 Windows 共享冲突（32）、锁冲突（33）或无法移除被替换文件（1175）时，使用同一临时文件最多尝试 4 次，等待间隔为 50/100/200ms。其他错误直接报告，不以删除原文件的方式回退。`AppSettingsRepository` 启动时会验证候选配置文件合法性并在损坏时回退默认配置；保存失败一律通过 `OperationResult` 回传应用层并弹窗提示，不静默吞错。多文件保存仍按顺序执行，不视为跨文件原子事务。
 - **路线与配置分离**：配置保存 `Route.ActiveRouteId` 和名称，路线定义与参考／PB 选择和内容在写配置文件时移除；路线库及其 `RouteComparisonData` 通过 `[JsonIgnore]` 提供给草稿和运行快照。路线定义及成绩分别按加载会话的内容指纹检测真实修改与竞争写入；未修改的数据不重写，草稿的实际数据编辑按原始值合并到最新 PB 快照。计时结构只用于判断是否重建本局及清理局部失效成绩，不参与存储分区。
 - **统计聚合**：`StatisticsTableBuilder` 将当前路线配置、选定参考时间集、选定运行记录及累计/单段 PB 投影为不可变 `StatisticsTableRow` 列表供 `StatisticsWindow` 展示。
 - **跨路线历史查看**：`RunHistoryRecord` 以原有名称／累计数据为基础，附带独立 `RunHistoryRoute` 快照；统计窗口汇总普通路线历史，以记录对象而非名称识别选择，切换到该记录所属路线的私有统计上下文。普通路线使用当前路线数据，已移除路线可使用归档快照；全程不提交路线切换命令或写回参考选择，已有竞速历史不列出。
@@ -427,7 +436,7 @@ sequenceDiagram
 - **集中 Artifacts 布局**：[Directory.Build.props](../Directory.Build.props) 启用 `UseArtifactsOutput=true`（输出统一落在 `.build/{bin,obj,publish}/`），并将 `TerrariaSplitProductVersion` 作为全解决方案唯一版本真源。
 - **MSBuild 扩展目标（`src/TerrariaSplit.WinForms/Build/`）**：
   - [MemoryBridge.targets](../src/TerrariaSplit.WinForms/Build/MemoryBridge.targets)：增量调用 `build-native.ps1` 编译 C++ x86 `Bootstrap.dll`，构建/发布时输出根目录单文件 `TerrariaSplit.MemoryBridge.exe` 并将 `Payload.dll`、`0Harmony.dll`、3 个 `net40` 共享库、`terraria-compatibility.json` 及 `Bootstrap.dll` 归集至 `Runtime/MemoryBridge/`（日常快速开发可用 `-p:TerrariaSplitSkipMemoryBridge=true` 跳过）；
-  - [WorldFilter.targets](../src/TerrariaSplit.WinForms/Build/WorldFilter.targets)：从 `../TerrariaResourceJudge/out/resourcejudge-release/current/TerrariaSplit.WorldFilter.dll` 复制 ABI7 DLL（Release 模式强制存在）；
+  - [WorldFilter.targets](../src/TerrariaSplit.WinForms/Build/WorldFilter.targets)：从 `../TerrariaResourceJudge/out/resourcejudge-release/abi8-current/TerrariaSplit.WorldFilter.dll` 复制 ABI8 DLL（Release 模式强制存在）；
   - `ReleaseLayout.targets`：规范最终目录结构。
 
 ### 11.2 多产物发布与自动更新

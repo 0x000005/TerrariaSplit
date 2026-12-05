@@ -3,7 +3,8 @@ namespace TerrariaSplit.Application;
 public readonly record struct TerrariaUiScalePatchResult(
     TerrariaUiScalePatchStatus Status,
     int? ProcessId,
-    string Message)
+    string Message,
+    long? ProcessStartTimeUtcTicks = null)
 {
     public bool IsSuccess => Status is TerrariaUiScalePatchStatus.Applied or TerrariaUiScalePatchStatus.AlreadyApplied;
 

@@ -8,7 +8,7 @@
 
 <p>
   <img src="https://img.shields.io/badge/Platform-Windows%20x64-0078D6?style=flat-square" alt="Windows x64">
-  <img src="https://img.shields.io/badge/Terraria-1.4.6.1%20%7C%201.4.5.8%20%7C%201.4.4.9-369684?style=flat-square" alt="Terraria Versions">
+  <img src="https://img.shields.io/badge/Terraria-1.4.6.2%20%7C%201.4.5.8%20%7C%201.4.4.9-369684?style=flat-square" alt="Terraria Versions">
   <img src="https://img.shields.io/badge/License-MIT-blue?style=flat-square" alt="MIT License">
 </p>
 
@@ -59,7 +59,7 @@
 
 ## 🎮 Terraria Version Support
 
-| Feature | 1.4.4.9 | 1.4.5.8 | 1.4.6.1 |
+| Feature | 1.4.4.9 | 1.4.5.8 | 1.4.6.2 |
 |---|---|---|---|
 | Core automatic splitting | ✅ Supported | ✅ Supported | ✅ Supported |
 | One-click world creation | Legacy delay-based | ✅ State-driven | ✅ State-driven |

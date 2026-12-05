@@ -169,7 +169,10 @@ public sealed record RaceCheatSettings(
     int PyramidCoinPileMinimum = 1,
     int PyramidMaximumDepth = 30,
     int StarfuryMaximumDistance = 0,
-    int FinchStaffMaximumDistance = 0)
+    int FinchStaffMaximumDistance = 0,
+    int DungeonEntranceMask = 0,
+    int TreeScoreMinimum = 0,
+    int HookGemMask = 0)
 {
     public static RaceCheatSettings Disabled { get; } = new(
         false,

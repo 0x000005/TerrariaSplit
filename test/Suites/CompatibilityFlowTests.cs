@@ -146,7 +146,7 @@ internal static class CompatibilityFlowTests
             null, null, null, null, new(IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, -1, -1, -1, -1, -1, -1, -1, -1), 2,
             CapabilityErrors: new Dictionary<string, string> { [nameof(TerrariaFeature.ItemDetection)] = "Missing CLR field Terraria.Player.inventory." });
         int probes = 0;
-        var cache = new TerrariaRuntimeLayoutCache(_ => { probes++; return Task.FromResult(layout); });
+        var cache = new TerrariaRuntimeLayoutCache((_, _) => { probes++; return Task.FromResult(layout); });
         var identity = new TerrariaProcessIdentity(42, 100);
         Check.True(ReferenceEquals(layout, await cache.GetAsync(identity, null, token)));
         Check.True(layout.ValidationError(TerrariaFeature.BossAndEventDetection) is null);

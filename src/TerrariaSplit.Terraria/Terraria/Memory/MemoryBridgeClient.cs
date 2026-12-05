@@ -11,7 +11,7 @@ internal sealed class MemoryBridgeClient
         string command, TimeSpan timeout, params string[] arguments)
     {
         var clock = Stopwatch.StartNew();
-        AppLog.Debug("memory.command.start", new { command, arguments, timeoutMs = timeout.TotalMilliseconds });
+        AppLog.Debug("memory.command.start", new { command, arguments, timeoutMs = timeout.TotalMilliseconds, executable = FindExecutable(), protocolVersion = MemoryBridge.Protocol.MemoryBridgeProtocol.Version });
         MemoryBridgeCommandResult result = ExecuteCore(command, timeout, arguments);
         LogResult(command, result, clock.Elapsed);
         return result;
@@ -62,7 +62,7 @@ internal sealed class MemoryBridgeClient
         string command, TimeSpan timeout, CancellationToken cancellationToken, params string[] arguments)
     {
         var clock = Stopwatch.StartNew();
-        AppLog.Debug("memory.command.start", new { command, arguments, timeoutMs = timeout.TotalMilliseconds });
+        AppLog.Debug("memory.command.start", new { command, arguments, timeoutMs = timeout.TotalMilliseconds, executable = FindExecutable(), protocolVersion = MemoryBridge.Protocol.MemoryBridgeProtocol.Version });
         try
         {
             MemoryBridgeCommandResult result = await ExecuteCoreAsync(command, timeout, cancellationToken, arguments).ConfigureAwait(false);
@@ -128,9 +128,13 @@ internal sealed class MemoryBridgeClient
         }
     }
 
-    internal string? FindExecutable()
+    internal string? FindExecutable(string? baseDirectory = null)
     {
-        return EnumerateCandidatePaths().FirstOrDefault(File.Exists);
+        baseDirectory ??= AppContext.BaseDirectory;
+        string publishedPath = Path.Combine(baseDirectory, ExecutableName);
+        if (File.Exists(publishedPath)) return publishedPath;
+        string buildPath = Path.Combine(baseDirectory, "TerrariaSplit.MemoryBridge", ExecutableName);
+        return File.Exists(buildPath) ? buildPath : null;
     }
 
     private static ProcessStartInfo CreateStartInfo(
@@ -152,56 +156,6 @@ internal sealed class MemoryBridgeClient
         }
 
         return startInfo;
-    }
-
-    private static IEnumerable<string> EnumerateCandidatePaths()
-    {
-        string baseDirectory = AppContext.BaseDirectory;
-        yield return Path.Combine(baseDirectory, ExecutableName);
-        yield return Path.Combine(baseDirectory, "TerrariaSplit.MemoryBridge", ExecutableName);
-
-        DirectoryInfo? directory = new(baseDirectory);
-        for (int depth = 0; directory is not null && depth < 8; depth++, directory = directory.Parent)
-        {
-            foreach (string configuration in new[] { "Debug", "Release" })
-            {
-                foreach (string projectRoot in new[]
-                {
-                    Path.Combine(directory.FullName, "TerrariaSplit.MemoryBridge"),
-                    Path.Combine(directory.FullName, "src", "TerrariaSplit.MemoryBridge")
-                })
-                {
-                    yield return Path.Combine(
-                        projectRoot,
-                        "bin",
-                        configuration,
-                        "net10.0-windows",
-                        "win-x86",
-                        ExecutableName);
-                    yield return Path.Combine(
-                        projectRoot,
-                        "bin",
-                        configuration,
-                        "net10.0-windows",
-                        ExecutableName);
-                    yield return Path.Combine(
-                        projectRoot,
-                        ".codex-build",
-                        "bin",
-                        configuration,
-                        "net10.0-windows",
-                        "win-x86",
-                        ExecutableName);
-                    yield return Path.Combine(
-                        projectRoot,
-                        ".codex-build",
-                        "bin",
-                        configuration,
-                        "net10.0-windows",
-                        ExecutableName);
-                }
-            }
-        }
     }
 
     private static int ToTimeoutMilliseconds(TimeSpan timeout)

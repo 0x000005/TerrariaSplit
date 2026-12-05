@@ -5,6 +5,15 @@ internal sealed class ChineseStrings : ILocalizedStringProvider
     private static readonly Dictionary<string, string> Values = new(StringComparer.OrdinalIgnoreCase)
     {
 
+        { "Dungeon type", "地牢类型" },
+        { "Legacy", "旧式" },
+        { "Dome", "圆顶" },
+        { "Tower", "塔楼" },
+        { "Spawn trees", "出生点树木" },
+        { "High", "高" },
+        { "Very high", "很高" },
+        { "Hellevator gems", "直通车宝石" },
+
         { "Initializing...", "正在初始化…" },
         { "Startup failed", "启动失败" },
         { "TerrariaSplit could not finish initialization and must close.", "TerrariaSplit 无法完成初始化，程序必须关闭。" },
@@ -762,6 +771,7 @@ internal sealed class ChineseStrings : ILocalizedStringProvider
       , { "Medium", "\u4E2D" }
       , { "Pyramid depth", "金字塔深度" }
       , { "Shallow", "浅" }
+      , { "Very shallow", "很浅" }
       , { "Open-air", "露天" }
       , { "Starfury", "星怒" }
       , { "Finch Staff", "雀杖" }
@@ -769,6 +779,7 @@ internal sealed class ChineseStrings : ILocalizedStringProvider
       , { "Very near", "很近" }
       , { "Deep", "\u6DF1" }
       , { "Very deep", "\u5F88\u6DF1" }
+      , { "Extremely deep", "非常深" }
       , { "Jungle main route", "\u4E1B\u6797\u4E3B\u8DEF" }
       , { "Large", "\u5927" }
       , { "Classic", "\u7ECF\u5178" }

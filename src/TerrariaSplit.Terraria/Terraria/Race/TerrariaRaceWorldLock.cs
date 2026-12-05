@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO.Pipes;
@@ -147,8 +148,8 @@ internal sealed class TerrariaRaceWorldLockService : ITerrariaRaceWorldLockServi
     private static readonly TimeSpan PlayerCreationPipeTimeout = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan HeartbeatInterval = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan StartupReadinessTimeout = TimeSpan.FromSeconds(20);
-    private static readonly TimeSpan StartupReadinessPollInterval = TimeSpan.FromMilliseconds(250);
-    private static readonly TimeSpan StartupWindowStabilityDuration = TimeSpan.FromMilliseconds(500);
+    internal const string SessionEndedMessage = "Terraria process running the Race hook exited or its session ended; waiting to reattach.";
+    internal const string StartupPendingMessage = "Terraria is still starting; the Race hook will retry.";
     private static readonly TimeSpan StartupInjectionRetryInterval = TimeSpan.FromMilliseconds(500);
     private const string BootstrapFileName = "TerrariaSplit.MemoryBridge.Bootstrap.dll";
     private const string PayloadFileName = "TerrariaSplit.MemoryBridge.Payload.dll";
@@ -165,6 +166,7 @@ internal sealed class TerrariaRaceWorldLockService : ITerrariaRaceWorldLockServi
     private string? lastProvisionedLockKey;
     private string? lastProvisionedPlayerPath;
     private int lockedProcessId;
+    private long lockedProcessStartTimeUtcTicks;
     private int menuActive;
     private int worldLockConfigured;
     private int lifecycleState;
@@ -229,6 +231,15 @@ internal sealed class TerrariaRaceWorldLockService : ITerrariaRaceWorldLockServi
             SetState(IsLocked ? TerrariaRaceWorldLockState.Active : TerrariaRaceWorldLockState.Attached);
             StartHeartbeat();
             return TerrariaRaceMenuExchangeResult.Success(processId, actions);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            int processId = Volatile.Read(ref lockedProcessId);
+            if (processId > 0)
+                _ = await FailLockTransitionAsync(processId, SessionEndedMessage).ConfigureAwait(false);
+            else
+                ClearActiveState();
+            return TerrariaRaceMenuExchangeResult.Failure(SessionEndedMessage, processId > 0 ? processId : null);
         }
         catch (Exception ex) when (
             ex is IOException or
@@ -448,25 +459,21 @@ internal sealed class TerrariaRaceWorldLockService : ITerrariaRaceWorldLockServi
             return shutdown;
         }
 
-        using Process? terraria = TerrariaProcessFinder.FindNewest();
-        if (terraria is null)
+        using Process? terraria = TerrariaProcessFinder.FindCurrent(out TerrariaGameSession? session);
+        if (terraria is null || session is null)
         {
             SetState(TerrariaRaceWorldLockState.Inactive);
             return TerrariaRaceWorldLockResult.Failure(
                 "Terraria.exe must be running before the Race menu can open.");
         }
 
-        TerrariaFeatureMatch menuCapability = TerrariaFeatureCatalog.Resolve(TerrariaFeature.RaceInGameUi,
-            terraria.MainModule?.FileVersionInfo.FileVersion);
-        if (!menuCapability.CanAttempt)
-        {
-            SetState(TerrariaRaceWorldLockState.Inactive);
-            return TerrariaRaceWorldLockResult.Failure("The Race menu is unavailable: " + menuCapability.Diagnostic, terraria.Id);
-        }
-
+        CancellationToken callerCancellation = cancellationToken;
+        using var sessionCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, session.Lifetime);
+        cancellationToken = sessionCancellation.Token;
         TerrariaRaceWorldLockResult startupReady = await WaitForTerrariaStartupAsync(
-            terraria,
-            cancellationToken).ConfigureAwait(false);
+            session,
+            [TerrariaFeature.RaceInGameUi],
+            callerCancellation).ConfigureAwait(false);
         if (!startupReady.Succeeded)
         {
             SetState(TerrariaRaceWorldLockState.Inactive);
@@ -508,6 +515,7 @@ internal sealed class TerrariaRaceWorldLockService : ITerrariaRaceWorldLockServi
         }
 
         Volatile.Write(ref lockedProcessId, terraria.Id);
+        Volatile.Write(ref lockedProcessStartTimeUtcTicks, terraria.StartTime.ToUniversalTime().Ticks);
         SetState(TerrariaRaceWorldLockState.Injecting);
         TerrariaRaceWorldLockResult start = await RunInjectorWhenReadyAsync(
             terraria,
@@ -566,6 +574,7 @@ internal sealed class TerrariaRaceWorldLockService : ITerrariaRaceWorldLockServi
         }
 
         await commandGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        CancellationToken callerCancellation = cancellationToken;
         bool transitionStarted = false;
         try
         {
@@ -622,33 +631,25 @@ internal sealed class TerrariaRaceWorldLockService : ITerrariaRaceWorldLockServi
                 return shutdown;
             }
             reportStage?.Invoke(TerrariaRaceWorldLockPreparationStage.WaitForGame);
-            using Process? terraria = TerrariaProcessFinder.FindNewest();
-            if (terraria is null)
+            using Process? terraria = TerrariaProcessFinder.FindCurrent(out TerrariaGameSession? session);
+            if (terraria is null || session is null)
             {
                 SetState(TerrariaRaceWorldLockState.Inactive);
                 return TerrariaRaceWorldLockResult.Failure(
                     "Terraria.exe must be running before the Race package can become ready.");
             }
 
-            string? gameVersion = terraria.MainModule?.FileVersionInfo.FileVersion;
+            using var sessionCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, session.Lifetime);
+            cancellationToken = sessionCancellation.Token;
             var requiredFeatures = new List<TerrariaFeature> { TerrariaFeature.RacePreparation };
             if ((target.Determinism.EnabledCapabilities & ~TerrariaSplit.Race.Determinism.RaceDeterminismProtocol.WorldLockCapability) != 0)
                 requiredFeatures.Add(TerrariaFeature.RaceRandomControl);
             if (target.BossFailurePenaltyEnabled)
                 requiredFeatures.Add(TerrariaFeature.RaceBossPenalty);
-            foreach (TerrariaFeature feature in requiredFeatures)
-            {
-                TerrariaFeatureMatch capability = TerrariaFeatureCatalog.Resolve(feature, gameVersion);
-                if (!capability.CanAttempt)
-                {
-                    SetState(TerrariaRaceWorldLockState.Inactive);
-                    return TerrariaRaceWorldLockResult.Failure("Race preparation is unavailable: " + capability.Diagnostic, terraria.Id);
-                }
-            }
-
             TerrariaRaceWorldLockResult startupReady = await WaitForTerrariaStartupAsync(
-                terraria,
-                cancellationToken).ConfigureAwait(false);
+                session,
+                requiredFeatures,
+                callerCancellation).ConfigureAwait(false);
             if (!startupReady.Succeeded)
             {
                 SetState(TerrariaRaceWorldLockState.Inactive);
@@ -688,6 +689,7 @@ internal sealed class TerrariaRaceWorldLockService : ITerrariaRaceWorldLockServi
                     terraria.Id);
             }
             Volatile.Write(ref lockedProcessId, terraria.Id);
+            Volatile.Write(ref lockedProcessStartTimeUtcTicks, terraria.StartTime.ToUniversalTime().Ticks);
             SetState(TerrariaRaceWorldLockState.Injecting);
             TerrariaRaceWorldLockResult start = await RunInjectorWhenReadyAsync(
                 terraria,
@@ -781,7 +783,7 @@ internal sealed class TerrariaRaceWorldLockService : ITerrariaRaceWorldLockServi
             StartHeartbeat();
             return TerrariaRaceWorldLockResult.Success(terraria.Id, status.Message);
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException)
         {
             int processId = Volatile.Read(ref lockedProcessId);
             if (transitionStarted && processId > 0)
@@ -793,7 +795,8 @@ internal sealed class TerrariaRaceWorldLockService : ITerrariaRaceWorldLockServi
                 ClearActiveState();
             }
 
-            throw;
+            if (callerCancellation.IsCancellationRequested) throw;
+            return TerrariaRaceWorldLockResult.Failure(SessionEndedMessage, processId > 0 ? processId : null);
         }
         catch (Exception ex)
         {
@@ -1385,6 +1388,7 @@ internal sealed class TerrariaRaceWorldLockService : ITerrariaRaceWorldLockServi
         Volatile.Write(ref menuActive, 0);
         Volatile.Write(ref worldLockConfigured, 0);
         Volatile.Write(ref lockedProcessId, 0);
+        Volatile.Write(ref lockedProcessStartTimeUtcTicks, 0);
         SetState(TerrariaRaceWorldLockState.Inactive);
     }
 
@@ -1446,6 +1450,20 @@ internal sealed class TerrariaRaceWorldLockService : ITerrariaRaceWorldLockServi
         CancellationToken cancellationToken,
         TimeSpan? commandTimeout = null)
     {
+        long expectedStartTime = Volatile.Read(ref lockedProcessStartTimeUtcTicks);
+        if (expectedStartTime != 0 && processId == Volatile.Read(ref lockedProcessId))
+        {
+            try
+            {
+                using Process target = Process.GetProcessById(processId);
+                if (target.HasExited || target.StartTime.ToUniversalTime().Ticks != expectedStartTime)
+                    return TerrariaRaceWorldLockResult.Failure(SessionEndedMessage, processId);
+            }
+            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or Win32Exception)
+            {
+                return TerrariaRaceWorldLockResult.Failure(SessionEndedMessage + " " + ex.Message, processId);
+            }
+        }
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(commandTimeout ?? PipeTimeout);
         try
@@ -1623,52 +1641,40 @@ internal sealed class TerrariaRaceWorldLockService : ITerrariaRaceWorldLockServi
             message.Contains("payload=10", StringComparison.OrdinalIgnoreCase);
     }
 
-    private static async Task<TerrariaRaceWorldLockResult> WaitForTerrariaStartupAsync(
-        Process process,
-        CancellationToken cancellationToken)
+    internal static async Task<TerrariaRaceWorldLockResult> WaitForTerrariaStartupAsync(
+        TerrariaGameSession session,
+        IReadOnlyCollection<TerrariaFeature> requiredFeatures,
+        CancellationToken cancellationToken,
+        Func<TerrariaGameSession, CancellationToken, Task<TerrariaMenuProfile>>? resolveProfile = null,
+        Func<TerrariaProcessIdentity, CancellationToken, Task<TerrariaRuntimeMemoryLayout>>? resolveLayout = null,
+        TimeProvider? timeProvider = null)
     {
-        int processId = process.Id;
-        DateTimeOffset deadline = DateTimeOffset.UtcNow + StartupReadinessTimeout;
-        DateTimeOffset? windowReadySince = null;
-        while (DateTimeOffset.UtcNow < deadline)
+        int processId = session.Identity.ProcessId;
+        resolveProfile ??= TerrariaMenuProfile.ResolveSessionAsync;
+        resolveLayout ??= (identity, token) => TerrariaRuntimeLayoutCache.Shared.GetAsync(identity, null, token);
+        using var timeout = new CancellationTokenSource(StartupReadinessTimeout, timeProvider ?? TimeProvider.System);
+        using var waiting = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, session.Lifetime, timeout.Token);
+        try
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            try
+            waiting.Token.ThrowIfCancellationRequested();
+            TerrariaMenuProfile profile = await resolveProfile(session, waiting.Token).ConfigureAwait(false);
+            waiting.Token.ThrowIfCancellationRequested();
+            foreach (TerrariaFeature feature in requiredFeatures)
             {
-                process.Refresh();
-                if (process.HasExited)
-                {
-                    return TerrariaRaceWorldLockResult.Failure(
-                        "Terraria process running the Race hook exited before startup completed.",
-                        processId);
-                }
-
-                if (process.MainWindowHandle != IntPtr.Zero)
-                {
-                    windowReadySince ??= DateTimeOffset.UtcNow;
-                    if (DateTimeOffset.UtcNow - windowReadySince >= StartupWindowStabilityDuration)
-                    {
-                        return TerrariaRaceWorldLockResult.Success(processId);
-                    }
-                }
-                else
-                {
-                    windowReadySince = null;
-                }
+                TerrariaFeatureMatch capability = TerrariaFeatureCatalog.Resolve(feature, profile.GameVersion);
+                if (!capability.CanAttempt)
+                    return TerrariaRaceWorldLockResult.Failure("Race startup is unavailable: " + capability.Diagnostic, processId);
             }
-            catch (InvalidOperationException)
-            {
-                return TerrariaRaceWorldLockResult.Failure(
-                    "Terraria process running the Race hook exited before startup completed.",
-                    processId);
-            }
-
-            await Task.Delay(StartupReadinessPollInterval, cancellationToken).ConfigureAwait(false);
+            TerrariaRuntimeMemoryLayout layout = await resolveLayout(session.Identity, waiting.Token).ConfigureAwait(false);
+            waiting.Token.ThrowIfCancellationRequested();
+            return layout.Readiness.EngineLoaded ? TerrariaRaceWorldLockResult.Success(processId)
+                : TerrariaRaceWorldLockResult.Failure(StartupPendingMessage, processId);
         }
-
-        return TerrariaRaceWorldLockResult.Failure(
-            "Terraria is still starting; the Race hook will retry.",
-            processId);
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return TerrariaRaceWorldLockResult.Failure(session.Lifetime.IsCancellationRequested
+                ? SessionEndedMessage : StartupPendingMessage, processId);
+        }
     }
 
     private static IEnumerable<string> RequiredFiles(string directory)

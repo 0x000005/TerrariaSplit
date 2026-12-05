@@ -1,6 +1,6 @@
 # TerrariaSplit 开发与维护约束
 
-> 架构全景与模块细节见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)；产品语义、UI 与业务规则见 [docs/DESIGN.md](docs/DESIGN.md)；原生筛选器 ABI7 契约见 `../TerrariaResourceJudge/docs/ABI.md`。
+> 架构全景与模块细节见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)；产品语义、UI 与业务规则见 [docs/DESIGN.md](docs/DESIGN.md)；原生筛选器 ABI8 契约见 `../TerrariaResourceJudge/docs/ABI.md`。
 
 ## 常用命令
 
@@ -42,7 +42,7 @@
 - **跨位数统一入口**：所有 32 位 CLRMD 探测与注入统一走 `TerrariaSplit.MemoryBridge`（`win-x86`），不在其他项目另建注入器或探测进程；修改协议、参数或位数时同步更新 `MemoryBridge.targets`、`Payload`/`Bootstrap`、消费方与测试。
 - **版本与竞速门禁**：普通功能按 `1.4.4`/`1.4.5`/`1.4.6+` 版本组路由；竞速允许 `1.4.6.*` x86 同房混用，使用统一规则标识与世界格式 `329`，按成员签名及关键 IL 结构验证，不绑定固定 MVID、Token 或完整方法哈希。范围不包含 `1.4.7`。
 - **原生筛选契约**：
-  - 生产筛选统一调用 `../TerrariaResourceJudge/out/resourcejudge-release/current/TerrariaSplit.WorldFilter.dll`（60 字节 ABI7，`1.4.4`/`1.4.5` 传 `1458`，`1.4.6+` 传 `1461`），仅接受版本与指纹一致的响应；
+  - 生产筛选统一调用 `../TerrariaResourceJudge/out/resourcejudge-release/abi8-current/TerrariaSplit.WorldFilter.dll`（72 字节 ABI8，`1.4.4`/`1.4.5` 传 `1458`，`1.4.6+` 传 `1461`），仅接受版本与指纹一致的响应；
   - 单世界自动预算 `max(1,min(6,floor(3×可用物理核/4)))` 原样传给 DLL，多候选并发固定每世界 1 线程；
   - 物理核识别归 `Infrastructure.Windows`，预算策略归 `Terraria.WorldGeneration`。
 - **日志与故障规范**：

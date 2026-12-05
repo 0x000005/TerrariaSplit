@@ -21,14 +21,17 @@ internal sealed class TerrariaMenuObserver : ITerrariaMenuObserver
     private readonly TerrariaMenuStateReader reader = new();
     private readonly TerrariaMenuButtonReader buttons = new();
     private MenuAutomationLayoutDto? layout;
+    private readonly CancellationToken sessionLifetime;
 
-    public TerrariaMenuObserver()
+    public TerrariaMenuObserver(TerrariaGameSession? session = null)
     {
-        process = TerrariaProcessFinder.FindNewest() ?? throw new InvalidOperationException("Terraria process not found.");
-        string? version = process.MainModule?.FileVersionInfo.FileVersion;
+        session ??= TerrariaSessionManager.Shared.GetCurrent() ?? throw new InvalidOperationException("Terraria process not found.");
+        process = session.OpenProcess();
+        string? version = TerrariaMenuProfile.GetSessionVersion(session);
         if (!IsSupported(version)) { process.Dispose(); throw new InvalidOperationException("No state-driven menu implementation is registered for this Terraria version."); }
         memory = new ProcessMemoryReader(process);
-        identity = TerrariaProcessIdentity.FromProcess(process);
+        identity = session.Identity;
+        sessionLifetime = session.Lifetime;
     }
 
     internal static bool IsSupported(string? version)
@@ -39,7 +42,7 @@ internal sealed class TerrariaMenuObserver : ITerrariaMenuObserver
 
     public TerrariaMenuSnapshot Read()
     {
-        if (process.HasExited) return TerrariaMenuSnapshot.Unknown("Terraria exited.");
+        if (sessionLifetime.IsCancellationRequested || process.HasExited) return TerrariaMenuSnapshot.Unknown("Terraria game session ended.");
         layout = TerrariaRuntimeLayoutCache.Shared.TryGet(identity, out TerrariaRuntimeMemoryLayout? shared, TerrariaFeature.ForegroundWorldCreation)
             ? shared!.MenuAutomation : null;
         return layout is { } current ? reader.Read(memory, current) : TerrariaMenuSnapshot.Unknown("Menu layout not resolved.");

@@ -12,6 +12,8 @@ internal static class WindowsFlowTests
     {
         yield return TestCase.Async("settings window exposes About last, displays the executable version and owns update cancellation", TestSuite.Windows, AboutPageJourney);
         yield return TestCase.Async("settings window opens every page and produces a normalized draft without mutating the source", TestSuite.Windows, SettingsDraftJourney);
+        yield return TestCase.Async("Zenith stop stages share the six-step pill slider and preserve selection across disabling and reload", TestSuite.Windows, ZenithStageSliderJourney);
+        yield return TestCase.Async("seed filter rows follow the requested sixteen-row order", TestSuite.Windows, FilterRowOrderJourney);
         yield return TestCase.Async("all-icons mode exposes per-target optional files and preserves them across mode changes", TestSuite.Windows, AllIconFilesJourney);
         yield return TestCase.Async("split editor preserves advanced validation and conversion warnings without a status strip", TestSuite.Windows, SplitEditorValidationJourney);
         yield return TestCase.Sync("overlay restores a visible multi-monitor position and keeps dense layouts inside composite bounds", TestSuite.Windows, OverlayLayoutJourney);
@@ -27,6 +29,67 @@ internal static class WindowsFlowTests
         yield return TestCase.Async("hotkey restore returns to the main window thread after an external lifecycle event", TestSuite.Windows, HotkeyThreadAffinityJourney);
     }
 
+    private static Task ZenithStageSliderJourney(CancellationToken token) => StaTestHost.RunAsync(() =>
+    {
+        AppSettings settings = AppSettingsDefaults.Create();
+        settings.General.Language = "English";
+        settings.Automation.AutoCreate.SpecialSeeds = AutoCreateSpecialWorldSeed.Zenith;
+        settings.Automation.AutoCreate.EnableZenithStarCatch = true;
+        settings.Automation.AutoCreate.ZenithStarCatchStopStage = AutoCreateZenithStarCatchStage.All[4];
+        using var window = new SettingsWindow(settings);
+        var page = window.PageHost.GetOrCreatePage<WpfAutomationSettingsPage>(SettingsPageId.Automation);
+        var slider = page.AutoCreateZenithStarCatchStageSlider;
+        Check.Equal(6, slider.Labels.Count);
+        Check.Sequence(AutoCreateZenithStarCatchStage.All, slider.Labels);
+        Check.True(slider.FillFromStart);
+        Check.True(slider.IsEnabled);
+        Check.Equal(4, slider.SelectedIndex);
+        for (int index = 0; index < 6; index++)
+        {
+            slider.SelectedIndex = index;
+            Check.Equal(AutoCreateZenithStarCatchStage.All[index],
+                window.PageHost.CreateAppliedSnapshot().Automation.AutoCreate.ZenithStarCatchStopStage);
+        }
+        page.AutoCreateZenithStarCatchBox.IsChecked = false;
+        Check.False(slider.IsEnabled);
+        Check.Equal(5, slider.SelectedIndex);
+        page.AutoCreateZenithStarCatchBox.IsChecked = true;
+        Check.True(slider.IsEnabled);
+        AppSettings saved = window.PageHost.CreateAppliedSnapshot();
+        using var restored = new SettingsWindow(saved);
+        var restoredPage = restored.PageHost.GetOrCreatePage<WpfAutomationSettingsPage>(SettingsPageId.Automation);
+        Check.Equal(5, restoredPage.AutoCreateZenithStarCatchStageSlider.SelectedIndex);
+        Check.False(new TerrariaSplit.UI.Wpf.Controls.DiscretePillSlider().FillFromStart);
+    }, token);
+
+    private static Task FilterRowOrderJourney(CancellationToken token) => StaTestHost.RunAsync(() =>
+    {
+        using var window = new SettingsWindow(AppSettingsDefaults.Create());
+        var page = window.PageHost.GetOrCreatePage<WpfAutomationSettingsPage>(SettingsPageId.Automation);
+        object[] expected =
+        [
+            page.AutoCreatePyramidFilterBox, page.AutoCreatePyramidDepthBoxes[0], page.AutoCreatePyramidCoinPileMinimumBoxes[0],
+            page.AutoCreateJungleRouteDepthBox, page.AutoCreateHookGemBoxes[0], page.AutoCreateCrimsonBetweenDungeonAndSpawnBox,
+            page.AutoCreateTreeScoreBoxes[0], page.AutoCreateDungeonEntranceBox, page.AutoCreateLifeCrystalMinimumBoxes[0],
+            page.AutoCreateSpelunkerMinimumBoxes[0], page.AutoCreateFeatherfallMinimumBoxes[0],
+            page.AutoCreateResourceItemBoxes[AutoCreateResourceFilterItem.FeralClaws],
+            page.AutoCreateResourceItemBoxes[AutoCreateResourceFilterItem.Boomstick],
+            page.AutoCreateResourceItemBoxes[AutoCreateResourceFilterItem.AnkletOfTheWind],
+            page.AutoCreateStarfuryDistanceBoxes[0], page.AutoCreateFinchStaffDistanceBoxes[0]
+        ];
+        var actual = new List<object>();
+        Visit(window.PageHost.Pages.Single(entry => entry.Id == SettingsPageId.Automation).PageElement!);
+        Check.Sequence(expected, actual);
+        Check.Equal(4, page.AutoCreateJungleRouteDepthBoxes.Count);
+
+        void Visit(System.Windows.DependencyObject element)
+        {
+            if (expected.Contains(element)) actual.Add(element);
+            foreach (var child in System.Windows.LogicalTreeHelper.GetChildren(element).OfType<System.Windows.DependencyObject>())
+                Visit(child);
+        }
+    }, token);
+
     private static void CheatFilterIndicatorPriority()
     {
         var settings = new AutoCreateWorldSettings
@@ -34,7 +97,7 @@ internal static class WindowsFlowTests
             EnableCheats = true,
             EnablePyramidFilter = false,
             RequireCrimsonBetweenDungeonAndSpawn = false,
-            JungleRouteDepth = AutoCreateJungleRouteDepth.None,
+            JungleRouteDepth = AutoCreateJungleRouteDepth.None, HookGemMask = 0,
             PyramidFilterCoinPileMinimum = 0,
             PyramidMaximumDepth = 0
         };
@@ -54,6 +117,12 @@ internal static class WindowsFlowTests
             CheatFilterIndicator.GetColor(
                 CheatFilterIndicator.Resolve(settings)).ToArgb());
         settings.PyramidFilterCoinPileMinimum = 0;
+        settings.HookGemMask = 63;
+        Check.Equal(CheatFilterIndicatorLevel.Terrain, CheatFilterIndicator.Resolve(settings));
+        settings.ResourceFilterLifeCrystalMinimum = 1;
+        Check.Equal(CheatFilterIndicatorLevel.Resource, CheatFilterIndicator.Resolve(settings));
+        settings.ResourceFilterLifeCrystalMinimum = 0;
+        settings.HookGemMask = 0;
 
         RaceCheatSettings raceSettings = RaceCheatSettings.Disabled with
         {
@@ -66,6 +135,10 @@ internal static class WindowsFlowTests
             CheatFilterIndicator.GetColor(
                 CheatFilterIndicator.Resolve(raceSettings)).ToArgb());
         raceSettings = raceSettings with { PyramidCoinPileMinimum = 1 };
+        Check.Equal(CheatFilterIndicatorLevel.Terrain,
+            CheatFilterIndicator.Resolve(raceSettings with { PyramidCoinPileMinimum = 0, HookGemMask = 63 }));
+        Check.Equal(CheatFilterIndicatorLevel.Resource,
+            CheatFilterIndicator.Resolve(raceSettings with { HookGemMask = 63, LifeCrystalMinimum = 1 }));
         Check.Equal(
             Color.FromArgb(240, 138, 50).ToArgb(),
             CheatFilterIndicator.GetColor(
@@ -355,6 +428,10 @@ internal static class WindowsFlowTests
         WpfAutomationSettingsPage automation = form.PageHost.GetOrCreatePage<WpfAutomationSettingsPage>(SettingsPageId.Automation);
         Check.Equal(7, automation.AutoCreateLifeCrystalMinimumBoxes.Count);
         Check.Equal("6+", (string)automation.AutoCreateLifeCrystalMinimumBoxes[6].Tag!);
+        Check.Equal(5, automation.AutoCreatePyramidCoinPileMinimumBoxes.Count);
+        Check.Equal("3", (string)automation.AutoCreatePyramidCoinPileMinimumBoxes[3].Tag!);
+        Check.Equal("4+", (string)automation.AutoCreatePyramidCoinPileMinimumBoxes[4].Tag!);
+        Check.True(automation.AutoCreatePyramidDepthBoxes.ContainsKey(10));
         Check.True(automation.AutoCreatePyramidFilterBox.IsEnabled);
         Check.True(automation.AutoCreateCrimsonBetweenDungeonAndSpawnBox.IsEnabled);
         Check.True(automation.AutoCreateCrimsonBetweenDungeonAndSpawnBox.IsChecked == true);
@@ -413,7 +490,20 @@ internal static class WindowsFlowTests
         automation.AutoCreateFinchStaffDistanceBoxes[0].IsChecked = true;
         automation.AutoCreateFinchStaffDistanceBoxes[500].IsChecked = false;
         Check.Equal(500, form.PageHost.CreateAppliedSnapshot().Automation.AutoCreate.FinchStaffMaximumDistance);
+        automation.AutoCreateDungeonEntranceBox.IsChecked = true;
+        automation.AutoCreateDungeonEntranceBoxes[1].IsChecked = false;
+        automation.AutoCreateTreeScoreBoxes[0].IsChecked = true;
+        automation.AutoCreateTreeScoreBoxes[150].IsChecked = false;
+        automation.AutoCreateHookGemBoxes[0].IsChecked = true;
+        automation.AutoCreateHookGemBoxes[8].IsChecked = false;
+        var abi8Settings = form.PageHost.CreateAppliedSnapshot().Automation.AutoCreate;
+        Check.Equal(6, abi8Settings.DungeonEntranceMask);
+        Check.Equal(150, abi8Settings.TreeScoreMinimum);
+        Check.Equal(56, abi8Settings.HookGemMask);
         automation.AutoCreateCheatsBox.IsChecked = false;
+        Check.False(automation.AutoCreateTreeScoreBoxes[0].IsEnabled);
+        Check.False(automation.AutoCreateHookGemBoxes[0].IsEnabled);
+        Check.False(automation.AutoCreateDungeonEntranceBox.IsEnabled);
         Check.False(automation.AutoCreateStarfuryDistanceBoxes[0].IsEnabled);
         Check.False(automation.AutoCreateFinchStaffDistanceBoxes[0].IsEnabled);
         Check.Equal(200, form.PageHost.CreateAppliedSnapshot().Automation.AutoCreate.StarfuryMaximumDistance);
@@ -422,19 +512,19 @@ internal static class WindowsFlowTests
         automation.AutoCreateStarfuryDistanceBoxes[0].IsChecked = false;
         Check.Equal(0, form.PageHost.CreateAppliedSnapshot().Automation.AutoCreate.StarfuryMaximumDistance);
         Check.False(automation.AutoCreateStarfuryDistanceBoxes[100].IsEnabled);
-        automation.AutoCreatePyramidDepthBoxes[15].IsChecked = false;
-        Check.Equal(15, form.PageHost.CreateAppliedSnapshot().Automation.AutoCreate.PyramidMaximumDepth);
+        automation.AutoCreatePyramidDepthBoxes[20].IsChecked = false;
+        Check.Equal(20, form.PageHost.CreateAppliedSnapshot().Automation.AutoCreate.PyramidMaximumDepth);
         automation.AutoCreateCheatsBox.IsChecked = false;
         Check.False(automation.AutoCreatePyramidDepthBoxes[0].IsEnabled);
-        Check.Equal(15, form.PageHost.CreateAppliedSnapshot().Automation.AutoCreate.PyramidMaximumDepth);
+        Check.Equal(20, form.PageHost.CreateAppliedSnapshot().Automation.AutoCreate.PyramidMaximumDepth);
         automation.AutoCreateCheatsBox.IsChecked = true;
-        Check.True(automation.AutoCreatePyramidDepthBoxes[15].IsEnabled);
+        Check.True(automation.AutoCreatePyramidDepthBoxes[20].IsEnabled);
         automation.AutoCreatePyramidFilterBox.IsChecked = false;
         Check.False(automation.AutoCreatePyramidDepthBoxes[0].IsEnabled);
-        Check.False(automation.AutoCreatePyramidDepthBoxes[15].IsEnabled);
-        Check.Equal(15, form.PageHost.CreateAppliedSnapshot().Automation.AutoCreate.PyramidMaximumDepth);
+        Check.False(automation.AutoCreatePyramidDepthBoxes[20].IsEnabled);
+        Check.Equal(20, form.PageHost.CreateAppliedSnapshot().Automation.AutoCreate.PyramidMaximumDepth);
         automation.AutoCreatePyramidFilterBox.IsChecked = true;
-        Check.True(automation.AutoCreatePyramidDepthBoxes[15].IsEnabled);
+        Check.True(automation.AutoCreatePyramidDepthBoxes[20].IsEnabled);
         automation.AutoCreateCrimsonBetweenDungeonAndSpawnBox.IsChecked = true;
         automation.AutoCreateJungleRouteDepthBox.IsChecked = true;
         AppSettings resourceDraft = form.PageHost.CreateAppliedSnapshot();

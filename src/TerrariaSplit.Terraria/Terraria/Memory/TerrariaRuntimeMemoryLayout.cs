@@ -17,6 +17,9 @@ internal sealed record TerrariaRuntimeMemoryLayout(
     IReadOnlyDictionary<string, string>? CapabilityErrors = null)
 {
     public bool HasCore => Core.GameMenuStaticFieldAddress != IntPtr.Zero;
+    public TerrariaLayoutReadiness Readiness => new(CacheValidationError() is null,
+        Startup?.ReadyAtProbe == true || TerrariaFeatureCatalog.Resolve(TerrariaFeature.ForegroundWorldCreation, TerrariaVersion).Implementation == TerrariaImplementation.LegacyMenu,
+        MenuAutomation is not null && MenuValidationError() is null);
 
     public string? CacheValidationError()
     {
@@ -50,6 +53,8 @@ internal sealed record TerrariaRuntimeMemoryLayout(
         return MenuAutomation is null ? "Runtime layout has no menu metadata." : MenuAutomation.ValidationError();
     }
 }
+
+internal readonly record struct TerrariaLayoutReadiness(bool CoreReady, bool EngineLoaded, bool MenuLayoutReady);
 
 internal sealed record TerrariaCoreMemoryLayout(
     IntPtr GameMenuStaticFieldAddress,

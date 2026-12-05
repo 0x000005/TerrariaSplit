@@ -381,6 +381,7 @@ internal sealed class JungleSeedJudgeNativeClient
             JungleMinimumY, JungleItemMask, LifeCrystalMinimum, SpelunkerPotionMinimum, FeatherfallPotionMinimum,
             StarfuryMaximumDistance, FinchStaffMaximumDistance, WorldSize, Evil;
         public readonly int TerrariaVersion;
+        public readonly int DungeonEntranceMask, TreeScoreMinimum, HookGemMask;
         public NativeRequirements(ResourceJudgeRequirements q)
         {
             Size = (uint)Marshal.SizeOf<NativeRequirements>();
@@ -391,6 +392,9 @@ internal sealed class JungleSeedJudgeNativeClient
             FinchStaffMaximumDistance = q.FinchStaffMaximumDistance;
             WorldSize = q.WorldSize; Evil = q.Evil;
             TerrariaVersion = (int)q.TargetBuild.Version;
+            DungeonEntranceMask = q.DungeonEntranceMask;
+            TreeScoreMinimum = q.TreeScoreMinimum;
+            HookGemMask = q.HookGemMask;
         }
     }
 
@@ -458,7 +462,7 @@ internal static class JungleSeedJudgeNativeLibraryLocator
                 "TerrariaResourceJudge",
                 "out",
                 "resourcejudge-release",
-                "current",
+                "abi8-current",
                 LibraryFileName);
             directory = directory.Parent;
         }

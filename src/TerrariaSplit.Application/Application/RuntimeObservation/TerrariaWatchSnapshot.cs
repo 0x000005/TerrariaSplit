@@ -8,4 +8,5 @@ public readonly record struct TerrariaWatchSnapshot(
     TerrariaGameFacts Facts,
     TerrariaWorldGenerationState WorldGeneration,
     bool EnteredWorld,
-    string Status);
+    string Status,
+    long? ProcessStartTimeUtcTicks = null);

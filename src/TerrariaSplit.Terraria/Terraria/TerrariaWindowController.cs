@@ -29,6 +29,15 @@ public sealed class TerrariaWindowController
     private static readonly IntPtr DpiAwarenessContextUnawareGdiScaled = new(-5);
 
     private IntPtr activatedWindowHandle;
+    private TerrariaGameSession? boundSession;
+    private bool sessionBound;
+
+    internal void BindSession(TerrariaGameSession? session)
+    {
+        boundSession = session;
+        sessionBound = true;
+        activatedWindowHandle = IntPtr.Zero;
+    }
 
     public int WindowActivationDelayMilliseconds { get; set; } = AppSettingsDefaults.Automation.AutoCreate.WindowActivationDelayMilliseconds;
     public int ClickFocusDelayMilliseconds { get; set; } = AppSettingsDefaults.Automation.AutoCreate.ClickFocusDelayMilliseconds;
@@ -147,7 +156,8 @@ public sealed class TerrariaWindowController
         return string.IsNullOrEmpty(failureDetail);
     }
 
-    internal bool IsInputForeground => activatedWindowHandle != IntPtr.Zero && GetForegroundWindow() == activatedWindowHandle;
+    internal bool IsInputForeground => activatedWindowHandle != IntPtr.Zero && GetForegroundWindow() == activatedWindowHandle &&
+        TryResolveWindowHandle(out IntPtr handle, preferActivatedWindow: true) && handle == activatedWindowHandle;
     internal bool SetLeftMouse(bool down) => TrySendMouseInput(down ? MouseEventLeftDown : MouseEventLeftUp, out _);
     internal void SetKey(Keys key, bool down) => keybd_event((byte)key, 0, down ? 0u : KeyEventKeyUp, UIntPtr.Zero);
 
@@ -696,16 +706,29 @@ public sealed class TerrariaWindowController
 
     private bool TryResolveWindowHandle(out IntPtr handle, bool preferActivatedWindow)
     {
-        if (preferActivatedWindow && activatedWindowHandle != IntPtr.Zero && IsWindow(activatedWindowHandle))
+        handle = IntPtr.Zero;
+        TerrariaGameSession? session = sessionBound ? boundSession : TerrariaSessionManager.Shared.GetCurrent();
+        if (session is null || session.Lifetime.IsCancellationRequested) return false;
+        try
         {
-            handle = activatedWindowHandle;
-            return true;
+            using Process process = session.OpenProcess();
+            if (preferActivatedWindow && WindowBelongsToProcess(activatedWindowHandle, session.Identity.ProcessId))
+            {
+                handle = activatedWindowHandle;
+                return true;
+            }
+            handle = process.MainWindowHandle;
+            return WindowBelongsToProcess(handle, session.Identity.ProcessId);
         }
-
-        using Process? process = TerrariaProcessFinder.FindNewest();
-        handle = process?.MainWindowHandle ?? IntPtr.Zero;
-        return handle != IntPtr.Zero && IsWindow(handle);
+        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException or ArgumentException or OperationCanceledException)
+        {
+            LastCoordinateDiagnostic = $"Terraria session window unavailable; pid={session.Identity.ProcessId}; error={ex.Message}";
+            return false;
+        }
     }
+
+    private static bool WindowBelongsToProcess(IntPtr handle, int processId) =>
+        handle != IntPtr.Zero && IsWindow(handle) && GetWindowThreadProcessId(handle, out uint owner) != 0 && owner == (uint)processId;
 
     private static bool TryGetClientCoordinateSpace(
         IntPtr handle,
@@ -1096,6 +1119,9 @@ public sealed class TerrariaWindowController
 
     [DllImport("user32.dll")]
     private static extern bool IsWindow(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool SetCursorPos(int x, int y);

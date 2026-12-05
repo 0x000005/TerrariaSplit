@@ -87,8 +87,7 @@ internal static class TerrariaServerLocator
     {
         try
         {
-            using Process? process = TerrariaProcessFinder.FindNewest();
-            string? fileName = process?.MainModule?.FileName;
+            string? fileName = TerrariaSessionManager.Shared.GetCurrent()?.Metadata.ExecutablePath;
             return string.IsNullOrWhiteSpace(fileName) ? null : Path.GetDirectoryName(fileName);
         }
         catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException)

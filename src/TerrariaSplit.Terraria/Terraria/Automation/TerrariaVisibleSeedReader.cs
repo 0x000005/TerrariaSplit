@@ -32,8 +32,8 @@ internal sealed class TerrariaVisibleSeedReader : IPyramidVisibleSeedReader, IDi
         out string detail)
     {
         reader = null;
-        using Process? candidateProcess = TerrariaProcessFinder.FindNewest();
-        if (candidateProcess is null)
+        Process? process = TerrariaProcessFinder.FindCurrent();
+        if (process is null)
         {
             detail = "Terraria.exe was not found.";
             return false;
@@ -41,13 +41,13 @@ internal sealed class TerrariaVisibleSeedReader : IPyramidVisibleSeedReader, IDi
 
         try
         {
-            Process process = Process.GetProcessById(candidateProcess.Id);
             reader = new TerrariaVisibleSeedReader(process, new ProcessMemoryReader(process), delayAsync);
             detail = string.Empty;
             return true;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
+            process.Dispose();
             detail = ex.Message;
             return false;
         }

@@ -53,9 +53,12 @@ public static class WorldPoolSignature
         bool filteringAvailable = TerrariaFeatureCatalog.Resolve(TerrariaFeature.SeedFiltering, normalizedVersion).CanAttempt;
         string generationId = filteringAvailable
             ? TerrariaResourceJudgeBuilds.ForGameVersion(normalizedVersion).GenerationCompatibilityId : "unavailable";
-        string pyramidDepth = "resourceFilterV7;generation=" + generationId + ";pyramidMaxDepth=" + (pyramidEnabled
-            ? AutoCreatePyramidFilterDepth.Normalize(autoCreate.PyramidMaximumDepth)
-            : 0).ToString(CultureInfo.InvariantCulture);
+        int pyramidMaximumDepth = pyramidEnabled
+            ? AutoCreatePyramidFilterDepth.NativeMaximum(autoCreate.PyramidMaximumDepth)
+            : 0;
+        string pyramidDepth = "resourceFilterV8;resourceCountModel=jungle-shaft-v1;generation=" + generationId + ";pyramidMaxDepth=" +
+            pyramidMaximumDepth.ToString(CultureInfo.InvariantCulture) +
+            (pyramidMaximumDepth != 0 ? ";pyramidDepthModel=sky2x3-up-floor-v2" : string.Empty);
         int pyramidCoinPileMinimum = pyramidEnabled
             ? AutoCreatePyramidCoinPileMinimum.Normalize(autoCreate.PyramidFilterCoinPileMinimum)
             : 0;
@@ -64,7 +67,9 @@ public static class WorldPoolSignature
         bool crimsonCorridorEnabled = cheatsEnabled && advancedFiltersEligible &&
             autoCreate.RequireCrimsonBetweenDungeonAndSpawn && AutoCreateAdvancedFilterEligibility.IsCrimsonEligible(autoCreate.WorldEvil);
         string crimsonCorridor = crimsonCorridorEnabled
-            ? "crimsonCorridor=" + AutoCreateCrimsonDistance.Normalize(autoCreate.CrimsonDistance)
+            ? "crimsonCorridor=" + AutoCreateCrimsonDistance.Normalize(autoCreate.CrimsonDistance) +
+                ";maximumDistance=" + AutoCreateCrimsonDistance.MaximumDistanceTiles(
+                    AutoCreateWorldSize.Width(size), autoCreate.CrimsonDistance).ToString(CultureInfo.InvariantCulture)
             : "crimsonCorridor=0";
         bool resourceFilterEnabled = cheatsEnabled && advancedFiltersEligible &&
             AutoCreateResourceFilter.HasRequirements(autoCreate);
@@ -72,6 +77,9 @@ public static class WorldPoolSignature
             ? string.Join(
                 ",",
                 "resource=1",
+                "dungeonEntrance=" + AutoCreateDungeonEntrance.EffectiveMask(autoCreate.DungeonEntranceMask).ToString(CultureInfo.InvariantCulture),
+                "treeScoreMinimum=" + AutoCreateSpawnTree.NormalizeMinimum(autoCreate.TreeScoreMinimum).ToString(CultureInfo.InvariantCulture),
+                "hookGemMask=" + AutoCreateHookGem.NormalizeMask(autoCreate.HookGemMask).ToString(CultureInfo.InvariantCulture),
                 "jungleDepth=" + AutoCreateJungleRouteDepth.Normalize(autoCreate.JungleRouteDepth),
                 "starfuryDistance=" + AutoCreateItemDistance.NormalizeStarfury(autoCreate.StarfuryMaximumDistance).ToString(CultureInfo.InvariantCulture),
                 "finchStaffDistance=" + AutoCreateItemDistance.NormalizeFinchStaff(autoCreate.FinchStaffMaximumDistance).ToString(CultureInfo.InvariantCulture),

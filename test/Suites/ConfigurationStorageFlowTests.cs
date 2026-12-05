@@ -154,6 +154,14 @@ internal static class ConfigurationStorageFlowTests
         Check.True(freshDefaults.Route.SplitRoute.Count > 0);
         Check.Equal(1, freshDefaults.Automation.AutoCreate.PyramidFilterCoinPileMinimum);
         Check.Equal(1, freshDefaults.Race.WorldSetup.PyramidCoinPileMinimum);
+        Check.Equal(63, freshDefaults.Automation.AutoCreate.HookGemMask);
+        Check.Equal(63, freshDefaults.Race.WorldSetup.HookGemMask);
+        Check.Equal(3, freshDefaults.Automation.AutoCreate.PyramidFilterItemMask);
+        Check.Equal(30, freshDefaults.Automation.AutoCreate.PyramidMaximumDepth);
+        Check.Equal(AutoCreateJungleRouteDepth.Medium, freshDefaults.Automation.AutoCreate.JungleRouteDepth);
+        Check.Equal(0, freshDefaults.Automation.AutoCreate.TreeScoreMinimum);
+        Check.Equal(0, freshDefaults.Automation.AutoCreate.DungeonEntranceMask);
+        Check.Equal(0, freshDefaults.Automation.AutoCreate.ResourceFilterLifeCrystalMinimum);
     }
 
     private static void SwitchingRoutesPreservesInactiveReferenceData()

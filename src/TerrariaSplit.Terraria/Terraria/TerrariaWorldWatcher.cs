@@ -14,6 +14,8 @@ public sealed class TerrariaWorldWatcher : ITerrariaWorldWatcher
     private readonly TimeSpan processLookupInterval = TimeSpan.FromSeconds(1);
 
     private Process? process;
+    private TerrariaGameSession? session;
+    private long? processStartTimeUtcTicks;
     private ProcessMemoryReader? memory;
     private bool? previousGameMenu;
     private bool awaitingInitialMenuObservation;
@@ -55,6 +57,7 @@ public sealed class TerrariaWorldWatcher : ITerrariaWorldWatcher
     {
         if (!HasLiveProcess())
         {
+            if (session is not null) TerrariaSessionManager.Shared.Invalidate(session.Identity);
             if (DateTime.UtcNow >= nextProcessLookupUtc)
             {
                 AttachToProcess();
@@ -63,6 +66,7 @@ public sealed class TerrariaWorldWatcher : ITerrariaWorldWatcher
             {
                 process?.Dispose();
                 process = null;
+                session = null;
                 memory = null;
                 resolver.SetProcess(null);
                 resolver.Reset();
@@ -98,7 +102,7 @@ public sealed class TerrariaWorldWatcher : ITerrariaWorldWatcher
                 TerrariaGameFacts.Unknown,
                 TerrariaWorldGenerationState.Unknown,
                 false,
-                status);
+                status, processStartTimeUtcTicks);
         }
 
         if ((!resolver.HasResolvedBossAddresses ||
@@ -125,7 +129,7 @@ public sealed class TerrariaWorldWatcher : ITerrariaWorldWatcher
                 TerrariaGameFacts.Unknown,
                 TerrariaWorldGenerationState.Unknown,
                 false,
-                status);
+                status, processStartTimeUtcTicks);
         }
 
         TerrariaGameFacts facts = resolver.ReadGameFacts(
@@ -154,13 +158,14 @@ public sealed class TerrariaWorldWatcher : ITerrariaWorldWatcher
             facts,
             worldGeneration,
             enteredWorld,
-            status);
+            status, processStartTimeUtcTicks);
     }
 
     public void Dispose()
     {
         resolver.SetProcess(null);
         process?.Dispose();
+        session = null;
     }
 
     public void SetObservedFactKeys(IReadOnlySet<string> factKeys)
@@ -218,6 +223,9 @@ public sealed class TerrariaWorldWatcher : ITerrariaWorldWatcher
     {
         process?.Dispose();
         process = null;
+        session = null;
+        processStartTimeUtcTicks = null;
+        moduleFactsProcessId = null;
         memory = null;
         resolver.SetProcess(null);
         resolver.Reset();
@@ -225,7 +233,7 @@ public sealed class TerrariaWorldWatcher : ITerrariaWorldWatcher
         previousGameMenu = null;
         awaitingInitialMenuObservation = false;
 
-        Process? candidate = TerrariaProcessFinder.FindNewest();
+        Process? candidate = TerrariaProcessFinder.FindCurrent(out TerrariaGameSession? selectedSession);
         if (candidate is null)
         {
             diagnosticStage = "waiting for process";
@@ -238,6 +246,8 @@ public sealed class TerrariaWorldWatcher : ITerrariaWorldWatcher
         {
             memory = new ProcessMemoryReader(candidate);
             process = candidate;
+            session = selectedSession;
+            processStartTimeUtcTicks = selectedSession!.Identity.StartTimeUtcTicks;
             resolver.SetProcess(candidate);
             nextProcessLookupUtc = DateTime.MinValue;
             nextScanUtc = DateTime.MinValue;
@@ -433,6 +443,9 @@ public sealed class TerrariaWorldWatcher : ITerrariaWorldWatcher
             nextModuleFactsAttemptUtc = DateTime.MinValue;
         }
 
+        cachedProcessVersion = session is null ? null : TerrariaMenuProfile.GetSessionVersion(session);
+        cachedProcessPath ??= session?.Metadata.ExecutablePath;
+
         if (moduleFactsCaptured || DateTime.UtcNow < nextModuleFactsAttemptUtc)
         {
             return;
@@ -446,22 +459,9 @@ public sealed class TerrariaWorldWatcher : ITerrariaWorldWatcher
         }
 
         cachedProcessPath = mainModule.FileName;
-        cachedProcessVersion = TryGetFileVersion(mainModule);
         cachedMainModuleBaseAddress = mainModule.BaseAddress;
         cachedMainModuleSize = mainModule.ModuleMemorySize;
         moduleFactsCaptured = true;
-    }
-
-    private static string? TryGetFileVersion(ProcessModule module)
-    {
-        try
-        {
-            return module.FileVersionInfo.FileVersion;
-        }
-        catch (Win32Exception)
-        {
-            return null;
-        }
     }
 
     private ProcessModule? TryGetMainModule()

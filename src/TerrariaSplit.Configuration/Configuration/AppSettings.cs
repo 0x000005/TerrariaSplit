@@ -273,6 +273,9 @@ public sealed class RaceWorldSetupSettings
     public int FinchStaffMaximumDistance { get; set; }
 
     public int ResourceItemMask { get; set; }
+    public int DungeonEntranceMask { get; set; }
+    public int TreeScoreMinimum { get; set; }
+    public int HookGemMask { get; set; } = AutoCreateHookGem.AllMask;
 
     public int LifeCrystalMinimum { get; set; }
 
@@ -497,6 +500,9 @@ public sealed class AutoCreateWorldSettings
     public int StarfuryMaximumDistance { get; set; }
     public int FinchStaffMaximumDistance { get; set; }
     public int ResourceFilterItemMask { get; set; }
+    public int DungeonEntranceMask { get; set; }
+    public int TreeScoreMinimum { get; set; }
+    public int HookGemMask { get; set; } = AutoCreateHookGem.AllMask;
     public int ResourceFilterLifeCrystalMinimum { get; set; }
     public int ResourceFilterSpelunkerPotionMinimum { get; set; }
     public int ResourceFilterFeatherfallPotionMinimum { get; set; }
@@ -636,7 +642,7 @@ public static class AutoCreateCrimsonDistance
         {
             Near => halfWorldWidth / 4,
             Medium => halfWorldWidth * 9 / 20,
-            _ => halfWorldWidth
+            _ => worldWidth * 1500 / 4200
         };
     }
 }
@@ -647,8 +653,9 @@ public static class AutoCreateJungleRouteDepth
     public const string Medium = "Medium";
     public const string Deep = "Deep";
     public const string VeryDeep = "Very deep";
+    public const string ExtremelyDeep = "Extremely deep";
 
-    public static readonly string[] All = [Medium, Deep, VeryDeep];
+    public static readonly string[] All = [Medium, Deep, VeryDeep, ExtremelyDeep];
 
     public static string Normalize(string? value) =>
         All.FirstOrDefault(option => string.Equals(option, value, StringComparison.OrdinalIgnoreCase)) ?? None;
@@ -665,19 +672,32 @@ public static class AutoCreateJungleRouteDepth
         Medium => 550,
         Deep => 650,
         VeryDeep => 750,
+        ExtremelyDeep => 850,
         _ => 0
     }) * worldHeight / 1200;
 }
 
 public static class AutoCreatePyramidFilterDepth
 {
-    public static readonly int[] All = [0, 30, 15, 2];
-    public static int Normalize(int value) => All.Contains(value) ? value : 0;
+    // Persisted option key; Open-air requires an actual depth of exactly zero.
+    public const int OpenAir = 2;
+    public static readonly int[] All = [0, 30, 20, 10, OpenAir];
+    public static int Normalize(int value)
+    {
+        // Keep the existing Shallow selection when loading its former 15-tile value.
+        if (value == 15) return 20;
+        return All.Contains(value) ? value : 0;
+    }
+    public static int NativeMaximum(int value)
+    {
+        int selected = Normalize(value);
+        return selected == OpenAir ? -1 : selected;
+    }
     public static bool Matches(int distance, int maximum) =>
-        maximum == 0 || distance >= 0 && distance <= maximum;
+        maximum == 0 || distance >= 0 && (maximum == OpenAir ? distance == 0 : distance <= Normalize(maximum));
     public static string Label(int value) => value switch
     {
-        30 => "Medium", 15 => "Shallow", 2 => "Open-air", _ => "Pyramid depth"
+        30 => "Medium", 20 => "Shallow", 10 => "Very shallow", OpenAir => "Open-air", _ => "Pyramid depth"
     };
 }
 
@@ -703,7 +723,7 @@ public static class AutoCreateItemDistance
 
 public static class AutoCreatePyramidCoinPileMinimum
 {
-    public static readonly int[] All = [0, 1, 2, 3];
+    public static readonly int[] All = [0, 1, 2, 3, 4];
 
     public static int Normalize(int value) => All.Contains(value) ? value : 0;
 
@@ -721,7 +741,7 @@ public static class AutoCreateResourceFilterItem
     public const int AnkletOfTheWindMask = 8;
     public const int AllMask = BoomstickMask | FeralClawsMask | AnkletOfTheWindMask;
 
-    public static readonly string[] All = [Boomstick, FeralClaws, AnkletOfTheWind];
+    public static readonly string[] All = [FeralClaws, Boomstick, AnkletOfTheWind];
 
     public static int NormalizeMask(int mask) => mask & AllMask;
 
@@ -748,6 +768,9 @@ public static class AutoCreateResourceFilterItem
 public static class AutoCreateResourceFilter
 {
     public static bool HasRequirements(AutoCreateWorldSettings settings) =>
+        AutoCreateDungeonEntrance.EffectiveMask(settings.DungeonEntranceMask) != 0 ||
+        AutoCreateSpawnTree.NormalizeMinimum(settings.TreeScoreMinimum) > 0 ||
+        AutoCreateHookGem.NormalizeMask(settings.HookGemMask) != 0 ||
         AutoCreateItemDistance.NormalizeStarfury(settings.StarfuryMaximumDistance) > 0 ||
         AutoCreateItemDistance.NormalizeFinchStaff(settings.FinchStaffMaximumDistance) > 0 ||
         AutoCreateJungleRouteDepth.Normalize(settings.JungleRouteDepth) != AutoCreateJungleRouteDepth.None ||
@@ -755,6 +778,46 @@ public static class AutoCreateResourceFilter
         AutoCreateResourceMinimum.NormalizeLifeCrystals(settings.ResourceFilterLifeCrystalMinimum) > 0 ||
         AutoCreateResourceMinimum.NormalizePotions(settings.ResourceFilterSpelunkerPotionMinimum) > 0 ||
         AutoCreateResourceMinimum.NormalizePotions(settings.ResourceFilterFeatherfallPotionMinimum) > 0;
+}
+
+public static class AutoCreateDungeonEntrance
+{
+    public const int AllMask = 7;
+    public static readonly int[] Bits = [1, 2, 4];
+    public static int NormalizeMask(int value) => value & AllMask;
+    public static int EffectiveMask(int value)
+    {
+        int mask = NormalizeMask(value);
+        return mask == AllMask ? 0 : mask;
+    }
+    public static string Label(int bit) => bit switch
+    {
+        1 => "Legacy", 2 => "Dome", 4 => "Tower", _ => "Dungeon type"
+    };
+}
+
+public static class AutoCreateSpawnTree
+{
+    public static readonly int[] Minimums = [0, 100, 150, 200];
+    public static int NormalizeMinimum(int value) => Math.Max(0, value);
+    public static string Label(int value) => value switch
+    {
+        100 => "Medium", 150 => "High", 200 => "Very high", _ => "Spawn trees"
+    };
+}
+
+public static class AutoCreateHookGem
+{
+    public const int AllMask = 63;
+    public static readonly int[] Bits = [1, 2, 4, 8, 16, 32];
+    public static readonly int[] Ranks = [0, 1, 2, 4, 8, 16, 32];
+    public static int NormalizeMask(int value) => value & AllMask;
+    public static int AtOrAbove(int bit) => Bits.Contains(bit) ? AllMask & ~(bit - 1) : 0;
+    public static int MinimumRank(int mask) => Bits.FirstOrDefault(bit => (NormalizeMask(mask) & bit) != 0);
+    public static string Label(int bit) => bit switch
+    {
+        1 => "Amethyst", 2 => "Topaz", 4 => "Sapphire", 8 => "Emerald", 16 => "Ruby", 32 => "Diamond", _ => "Hellevator gems"
+    };
 }
 
 public static class AutoCreateResourceMinimum

@@ -84,7 +84,6 @@ internal static class MainShellCompositionRoot
             new TerrariaWorldWatcher(),
             new TerrariaUiScalePatchApplierAdapter(),
             dispatch,
-            ProcessLivenessProbe.IsRunning,
             logger,
             shouldYieldDispatch: UiInputMessageProbe.HasPendingInputMessage);
     }

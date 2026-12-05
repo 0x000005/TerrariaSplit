@@ -12,16 +12,20 @@ internal sealed class TerrariaUiScalePatch
     private static readonly UIntPtr MemoryBasicInformationSize =
         (UIntPtr)Marshal.SizeOf<MemoryBasicInformation>();
 
-    public TerrariaUiScalePatchResult TryApply()
+    public TerrariaUiScalePatchResult TryApply(CancellationToken cancellationToken)
     {
-        using Process? process = TerrariaProcessFinder.FindNewest();
-        if (process is null)
+        cancellationToken.ThrowIfCancellationRequested();
+        using Process? process = TerrariaProcessFinder.FindCurrent(out TerrariaGameSession? session);
+        if (process is null || session is null)
         {
             return TerrariaUiScalePatchResult.NoProcess();
         }
 
         try
         {
+            using var sessionCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, session.Lifetime);
+            cancellationToken = sessionCancellation.Token;
+            cancellationToken.ThrowIfCancellationRequested();
             using ProcessPatchHandle handle = ProcessPatchHandle.Open(process.Id);
             if (Is64BitProcess(handle.Value))
             {
@@ -34,7 +38,7 @@ internal sealed class TerrariaUiScalePatch
                 return TerrariaUiScalePatchResult.Failed(process.Id, "Terraria main module is unavailable.");
             }
 
-            TerrariaFeatureMatch capability = TerrariaFeatureCatalog.Resolve(TerrariaFeature.UiScale, mainModule.FileVersionInfo.FileVersion);
+            TerrariaFeatureMatch capability = TerrariaFeatureCatalog.Resolve(TerrariaFeature.UiScale, TerrariaMenuProfile.GetSessionVersion(session));
             if (!capability.CanAttempt)
             {
                 return TerrariaUiScalePatchResult.Unsupported(
@@ -55,12 +59,15 @@ internal sealed class TerrariaUiScalePatch
 
             if (plan.AlreadyApplied)
             {
-                return TerrariaUiScalePatchResult.AlreadyApplied(process.Id, plan.Message);
+                return TerrariaUiScalePatchResult.AlreadyApplied(process.Id, plan.Message) with { ProcessStartTimeUtcTicks = process.StartTime.ToUniversalTime().Ticks };
             }
 
+            cancellationToken.ThrowIfCancellationRequested();
+            if (TerrariaSessionManager.Shared.GetCurrent()?.Identity != TerrariaProcessIdentity.FromProcess(process))
+                return TerrariaUiScalePatchResult.Failed(process.Id, "Terraria session changed before the UI scale patch could be applied.");
             ApplyWrites(handle.Value, plan.Writes);
 
-            return TerrariaUiScalePatchResult.Applied(process.Id, plan.Message);
+            return TerrariaUiScalePatchResult.Applied(process.Id, plan.Message) with { ProcessStartTimeUtcTicks = process.StartTime.ToUniversalTime().Ticks };
         }
         catch (Win32Exception ex)
         {

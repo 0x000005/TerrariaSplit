@@ -622,6 +622,28 @@ internal sealed partial class RaceShell
             }
             PersistInGameWorldSetup();
         }
+        else if (id.StartsWith("dungeon-entrance:", StringComparison.Ordinal) &&
+            int.TryParse(id["dungeon-entrance:".Length..], out int entranceBit) && AutoCreateDungeonEntrance.Bits.Contains(entranceBit))
+        {
+            if (AutoCreateAdvancedFilterEligibility.IsEligible(EnsureInGameWorldSetup()))
+                ToggleMask(entranceBit, static s => s.DungeonEntranceMask, static (s, value) => s.DungeonEntranceMask = value);
+        }
+        else if (id.StartsWith("tree-score:", StringComparison.Ordinal) &&
+            int.TryParse(id["tree-score:".Length..], out int score) && AutoCreateSpawnTree.Minimums.Contains(score))
+        {
+            RaceWorldSetupSettings setup = EnsureInGameWorldSetup();
+            if (AutoCreateAdvancedFilterEligibility.IsEligible(setup))
+                setup.TreeScoreMinimum = score == 0 ? setup.TreeScoreMinimum > 0 ? 0 : 100 : score;
+            PersistInGameWorldSetup();
+        }
+        else if (id.StartsWith("hook-gem:", StringComparison.Ordinal) &&
+            int.TryParse(id["hook-gem:".Length..], out int rank) && AutoCreateHookGem.Ranks.Contains(rank))
+        {
+            RaceWorldSetupSettings setup = EnsureInGameWorldSetup();
+            if (AutoCreateAdvancedFilterEligibility.IsEligible(setup))
+                setup.HookGemMask = rank == 0 ? setup.HookGemMask != 0 ? 0 : 63 : AutoCreateHookGem.AtOrAbove(rank);
+            PersistInGameWorldSetup();
+        }
         else if (id.StartsWith("resource-item:", StringComparison.Ordinal))
         {
             if (AutoCreateAdvancedFilterEligibility.IsEligible(EnsureInGameWorldSetup()))

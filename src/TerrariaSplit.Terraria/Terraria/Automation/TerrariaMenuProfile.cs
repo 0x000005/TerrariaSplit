@@ -1,8 +1,6 @@
-using System.ComponentModel;
-using System.Diagnostics;
 using System.Text.Json;
 using TerrariaSplit.Compatibility;
-using Process = System.Diagnostics.Process;
+using TerrariaSplit.Terraria.Memory;
 
 namespace TerrariaSplit.Terraria.Automation;
 
@@ -63,31 +61,26 @@ public readonly record struct TerrariaMenuProfile(
         return profile with { GameVersion = match.Version.ToString() };
     }
 
-    internal static TerrariaMenuProfile ResolveRunningProcess()
+    internal static async Task<TerrariaMenuProfile> ResolveSessionAsync(TerrariaGameSession session, CancellationToken token)
     {
-        return FromVersion(TryGetRunningTerrariaFileVersion());
+        session.Lifetime.ThrowIfCancellationRequested();
+        string? version = GetSessionVersion(session);
+        if (!TerrariaFeatureCatalog.TryParseVersion(version, out _))
+            version = (await TerrariaRuntimeLayoutCache.Shared.GetAsync(session.Identity, null, token).ConfigureAwait(false)).TerrariaVersion;
+        if (string.IsNullOrWhiteSpace(version))
+            throw new InvalidOperationException($"Terraria version unavailable; pid={session.Identity.ProcessId}; path={session.Metadata.ExecutablePath}; metadataError={session.Metadata.ReadError}");
+        return FromVersion(version);
     }
 
     internal static string? TryGetRunningTerrariaFileVersion()
     {
-        try
-        {
-            using Process? process = TerrariaProcessFinder.FindNewest();
-            return process?.MainModule?.FileVersionInfo.FileVersion;
-        }
-        catch (Win32Exception)
-        {
-            return null;
-        }
-        catch (InvalidOperationException)
-        {
-            return null;
-        }
-        catch (UnauthorizedAccessException)
-        {
-            return null;
-        }
+        TerrariaGameSession? session = TerrariaSessionManager.Shared.GetCurrent();
+        return session is null ? null : GetSessionVersion(session);
     }
+
+    internal static string? GetSessionVersion(TerrariaGameSession session, TerrariaRuntimeLayoutCache? cache = null) =>
+        (cache ?? TerrariaRuntimeLayoutCache.Shared).TryGet(session.Identity, out TerrariaRuntimeMemoryLayout? layout)
+            ? layout!.TerrariaVersion : session.Metadata.Version;
 
     internal static bool IsMainMenuUpscaleDisabled()
     {

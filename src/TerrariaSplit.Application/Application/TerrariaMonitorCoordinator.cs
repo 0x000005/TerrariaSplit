@@ -28,7 +28,6 @@ public sealed class TerrariaMonitorCoordinator : IDisposable
         ITerrariaWorldWatcher watcher,
         ITerrariaUiScalePatchApplier uiScalePatchApplier,
         Action<Action> dispatch,
-        Func<int, bool> isProcessStillRunning,
         ILogger? logger = null,
         Action<string>? logInfo = null,
         Action<Exception, string>? logError = null,
@@ -51,7 +50,6 @@ public sealed class TerrariaMonitorCoordinator : IDisposable
             uiScalePatchApplier,
             dispatch,
             nowProvider,
-            isProcessStillRunning,
             infoLogger,
             UiScalePatchRetryInterval);
         watcherLoop = new WatcherLoop(

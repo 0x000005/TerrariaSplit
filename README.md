@@ -11,7 +11,7 @@
 
 <p>
   <img src="https://img.shields.io/badge/Platform-Windows%20x64-0078D6?style=flat-square" alt="Windows x64">
-  <img src="https://img.shields.io/badge/Terraria-1.4.6.1%20%7C%201.4.5.8%20%7C%201.4.4.9-369684?style=flat-square" alt="Terraria Versions">
+  <img src="https://img.shields.io/badge/Terraria-1.4.6.2%20%7C%201.4.5.8%20%7C%201.4.4.9-369684?style=flat-square" alt="Terraria Versions">
   <img src="https://img.shields.io/badge/License-MIT-blue?style=flat-square" alt="MIT License">
 </p>
 
@@ -62,7 +62,7 @@
 
 ## 🎮 游戏版本支持
 
-| 功能 | 1.4.4.9 | 1.4.5.8 | 1.4.6.1 |
+| 功能 | 1.4.4.9 | 1.4.5.8 | 1.4.6.2 |
 |---|---|---|---|
 | 核心自动分片检测 | ✅ 支持 | ✅ 支持 | ✅ 支持 |
 | 一键自动创图 | 旧版延时流程 | ✅ 状态驱动流程 | ✅ 状态驱动流程 |
