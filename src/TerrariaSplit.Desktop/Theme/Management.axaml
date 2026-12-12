@@ -1,0 +1,259 @@
+<Styles xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <Style Selector="Window.management">
+    <Setter Property="Background" Value="{DynamicResource WindowBgBrush}" />
+    <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+    <Setter Property="FontSize" Value="{DynamicResource FontSizeBody}" />
+    <Setter Property="UseLayoutRounding" Value="True" />
+  </Style>
+  <Style Selector="Border.card">
+    <Setter Property="Background" Value="{DynamicResource SurfaceBrush}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CardStrokeBrush}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="{DynamicResource CardCornerRadius}" />
+    <Setter Property="Padding" Value="{DynamicResource CardPadding}" />
+  </Style>
+  <Style Selector="Border.sidebar">
+    <Setter Property="Background" Value="{DynamicResource SidebarBgBrush}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}" />
+    <Setter Property="BorderThickness" Value="0,0,1,0" />
+    <Setter Property="Padding" Value="8"/>
+  </Style>
+  <Style Selector="Border.footer">
+    <Setter Property="Background" Value="{DynamicResource FooterBgBrush}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}" />
+    <Setter Property="BorderThickness" Value="0,1,0,0" />
+    <Setter Property="Padding" Value="16,10" />
+  </Style>
+  <Style Selector="TextBlock.section">
+    <Setter Property="FontSize" Value="{DynamicResource FontSizeHeading}" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+    <Setter Property="Margin" Value="0,0,0,4" />
+  </Style>
+  <Style Selector="Window.management Button, Window.management ToggleButton">
+    <Setter Property="Background" Value="{DynamicResource SurfaceHoverBrush}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}" />
+    <Setter Property="MinHeight" Value="{DynamicResource ControlHeight}" />
+    <Setter Property="Padding" Value="10,3" />
+    <Setter Property="HorizontalContentAlignment" Value="Center" />
+    <Setter Property="VerticalContentAlignment" Value="Center" />
+    <Setter Property="CornerRadius" Value="{DynamicResource ControlCornerRadius}" />
+  </Style>
+  <Style Selector="Window.management Button.primary, Window.management ToggleButton.filter:checked">
+    <Setter Property="Background" Value="{DynamicResource AccentBrush}" />
+    <Setter Property="Foreground" Value="{DynamicResource AccentTextBrush}" />
+  </Style>
+  <Style Selector="Window.management ToggleButton.filter:checked /template/ ContentPresenter">
+    <Setter Property="TextElement.Foreground" Value="{DynamicResource AccentTextBrush}" />
+  </Style>
+  <Style Selector="Window.management ListBox:not(.navigation):not(.pill)">
+    <Setter Property="Background" Value="{DynamicResource FieldBgBrush}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource BorderStrongBrush}" />
+    <Setter Property="BorderThickness" Value="1"/>
+    <Setter Property="CornerRadius" Value="{DynamicResource ControlCornerRadius}" />
+  </Style>
+  <Style Selector="Button.primary:pointerover /template/ ContentPresenter, ToggleButton.filter:checked:pointerover /template/ ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource AccentHoverBrush}" />
+    <Setter Property="TextElement.Foreground" Value="{DynamicResource AccentTextBrush}" />
+  </Style>
+  <Style Selector="Button.primary:pressed /template/ ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource AccentPressedBrush}" />
+    <Setter Property="TextElement.Foreground" Value="{DynamicResource AccentTextBrush}" />
+  </Style>
+  <Style Selector="Window.management ComboBox, Window.management TextBox, Window.management NumericUpDown">
+    <Setter Property="MinHeight" Value="{DynamicResource ControlHeight}" />
+    <Setter Property="CornerRadius" Value="{DynamicResource ControlCornerRadius}" />
+  </Style>
+  <Style Selector="Window.management ComboBox">
+    <Setter Property="Padding" Value="10,2,4,2" />
+    <Setter Property="Background" Value="{DynamicResource SurfaceHoverBrush}" />
+  </Style>
+  <Style Selector="Window.management TextBox">
+    <Setter Property="VerticalContentAlignment" Value="Center" />
+    <Setter Property="Padding" Value="8,2" />
+    <Setter Property="Background" Value="{DynamicResource FieldBgBrush}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource BorderStrongBrush}" />
+  </Style>
+  <Style Selector="Window.management TextBox:focus /template/ Border#PART_BorderElement">
+    <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
+    <Setter Property="Background" Value="{DynamicResource FieldFocusedBrush}" />
+  </Style>
+  <Style Selector="Window.management ComboBoxItem, Window.management ListBoxItem">
+    <Setter Property="MinHeight" Value="{DynamicResource NavItemHeight}" />
+    <Setter Property="Padding" Value="8,3" />
+  </Style>
+  <!-- Keep CheckBox semantics and keyboard/automation support for boolean settings. -->
+  <Style Selector="CheckBox.switch">
+    <Setter Property="MinHeight" Value="{DynamicResource ControlHeight}" />
+    <Setter Property="MinWidth" Value="{DynamicResource ToggleWidth}" />
+    <Setter Property="Padding" Value="0" />
+    <Setter Property="Template">
+      <ControlTemplate>
+        <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Background="Transparent">
+          <Border Name="Track" Width="{DynamicResource ToggleWidth}" Height="{DynamicResource ToggleHeight}"
+                  BorderBrush="#9AFFFFFF" Background="#0AFFFFFF" BorderThickness="1" CornerRadius="9" Padding="3,0">
+            <Border Name="Thumb" HorizontalAlignment="Left" VerticalAlignment="Center"
+                    Width="{DynamicResource ToggleThumbSize}" Height="{DynamicResource ToggleThumbSize}"
+                    Background="{DynamicResource TextSecondaryBrush}" CornerRadius="6" />
+          </Border>
+          <ContentPresenter Name="PART_ContentPresenter" Content="{TemplateBinding Content}"
+                            ContentTemplate="{TemplateBinding ContentTemplate}" VerticalAlignment="Center" />
+        </StackPanel>
+      </ControlTemplate>
+    </Setter>
+  </Style>
+  <Style Selector="CheckBox.switch:checked /template/ Border#Track">
+    <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}"/>
+    <Setter Property="Background" Value="{DynamicResource AccentBrush}"/>
+  </Style>
+  <Style Selector="CheckBox.switch:checked /template/ Border#Thumb">
+    <Setter Property="HorizontalAlignment" Value="Right"/>
+    <Setter Property="Background" Value="{DynamicResource AccentTextBrush}"/>
+  </Style>
+  <Style Selector="CheckBox.switch:pointerover /template/ Border#Thumb">
+    <Setter Property="Width" Value="12" />
+    <Setter Property="Height" Value="12" />
+  </Style>
+  <Style Selector="CheckBox.switch:disabled /template/ Border#Track">
+    <Setter Property="Background" Value="{DynamicResource DisabledTrackBrush}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource DisabledFillBrush}" />
+  </Style>
+  <Style Selector="CheckBox.switch:checked:disabled /template/ Border#Track">
+    <Setter Property="Background" Value="{DynamicResource DisabledSelectedBrush}" />
+  </Style>
+  <Style Selector="CheckBox.switch:disabled /template/ Border#Thumb">
+    <Setter Property="Background" Value="{DynamicResource DisabledTextBrush}" />
+  </Style>
+
+  <Style Selector="ListBox.navigation">
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="Padding" Value="0" />
+    <Setter Property="BorderThickness" Value="0" />
+    <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled" />
+  </Style>
+  <Style Selector="Window.management ListBox.navigation ListBoxItem">
+    <Setter Property="Padding" Value="0" />
+    <Setter Property="Margin" Value="0,1" />
+    <Setter Property="MinHeight" Value="{DynamicResource NavItemHeight}" />
+    <Setter Property="HorizontalAlignment" Value="Stretch" />
+    <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="Template">
+      <ControlTemplate>
+        <Border Name="Row" Background="{TemplateBinding Background}" CornerRadius="4">
+          <Grid>
+            <Border Name="Indicator" Background="{DynamicResource AccentBrush}" Opacity="0"
+                    CornerRadius="2" Width="3" Height="16" HorizontalAlignment="Left" />
+            <ContentPresenter Name="Label" Margin="11,0,5,0" VerticalAlignment="Center"
+                              Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}"/>
+          </Grid>
+        </Border>
+      </ControlTemplate>
+    </Setter>
+  </Style>
+  <Style Selector="ListBox.navigation ListBoxItem:pointerover /template/ Border#Row">
+    <Setter Property="Background" Value="{DynamicResource LayerBgBrush}" />
+  </Style>
+  <Style Selector="ListBox.navigation ListBoxItem:selected /template/ Border#Row">
+    <Setter Property="Background" Value="{DynamicResource SurfaceRaisedBrush}" />
+  </Style>
+  <Style Selector="ListBox.navigation ListBoxItem:selected /template/ Border#Indicator">
+    <Setter Property="Opacity" Value="1" />
+  </Style>
+  <Style Selector="ListBox.pill">
+    <Setter Property="Template">
+      <ControlTemplate>
+        <Border Name="PillTrack" Background="{DynamicResource SurfaceRaisedBrush}" CornerRadius="16">
+          <Grid>
+            <Border Name="AcceptedRange" Background="#664CC2FF" CornerRadius="16" IsHitTestVisible="False"/>
+            <ItemsPresenter Name="PART_ItemsPresenter" ItemsPanel="{TemplateBinding ItemsPanel}"/>
+          </Grid>
+        </Border>
+      </ControlTemplate>
+    </Setter>
+  </Style>
+  <Style Selector="Window.management ListBox.pill ListBoxItem">
+    <Setter Property="Margin" Value="0"/>
+    <Setter Property="Padding" Value="0"/>
+    <Setter Property="MinHeight" Value="0"/>
+    <Setter Property="HorizontalAlignment" Value="Stretch"/>
+    <Setter Property="VerticalAlignment" Value="Stretch"/>
+    <Setter Property="Template">
+      <ControlTemplate>
+        <Border Name="Segment" Background="Transparent" CornerRadius="16">
+          <ContentPresenter Content="{TemplateBinding Content}" VerticalAlignment="Center"
+                            HorizontalAlignment="Center" TextElement.Foreground="{DynamicResource TextPrimaryBrush}"/>
+        </Border>
+      </ControlTemplate>
+    </Setter>
+  </Style>
+  <Style Selector="ListBox.pill ListBoxItem:pointerover /template/ Border#Segment">
+    <Setter Property="Background" Value="#20FFFFFF"/>
+  </Style>
+  <Style Selector="ListBox.pill ListBoxItem:selected /template/ Border#Segment">
+    <Setter Property="Background" Value="{DynamicResource AccentBrush}"/>
+  </Style>
+  <Style Selector="ListBox.pill ListBoxItem.accepted /template/ ContentPresenter">
+    <Setter Property="TextElement.Foreground" Value="{DynamicResource AccentTextBrush}"/>
+  </Style>
+  <Style Selector="ListBox.pill:disabled /template/ Border#PillTrack">
+    <Setter Property="Background" Value="{DynamicResource DisabledTrackBrush}" />
+  </Style>
+  <Style Selector="ListBox.pill:disabled /template/ Border#AcceptedRange">
+    <Setter Property="Background" Value="{DynamicResource DisabledFillBrush}" />
+  </Style>
+  <Style Selector="ListBox.pill:disabled ListBoxItem /template/ Border#Segment">
+    <Setter Property="Background" Value="Transparent" />
+  </Style>
+  <Style Selector="ListBox.pill:disabled ListBoxItem:selected /template/ Border#Segment">
+    <Setter Property="Background" Value="{DynamicResource DisabledSelectedBrush}" />
+  </Style>
+  <Style Selector="ListBox.pill:disabled ListBoxItem /template/ ContentPresenter">
+    <Setter Property="TextElement.Foreground" Value="{DynamicResource DisabledTextBrush}" />
+  </Style>
+  <Style Selector="Window.management Button.slot">
+    <Setter Property="Background" Value="Transparent"/>
+    <Setter Property="BorderBrush" Value="Transparent"/>
+  </Style>
+  <Style Selector="Window.management Button.slot:focus">
+    <Setter Property="Background" Value="{DynamicResource AccentSoftBrush}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}"/>
+  </Style>
+  <Style Selector="Window.management Button:disabled, Window.management ToggleButton:disabled,
+                   Window.management ComboBox:disabled, Window.management TextBox:disabled,
+                   Window.management NumericUpDown:disabled, Window.management ListBox:not(.pill):disabled">
+    <Setter Property="Background" Value="{DynamicResource DisabledTrackBrush}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource DisabledFillBrush}" />
+    <Setter Property="Foreground" Value="{DynamicResource DisabledTextBrush}" />
+  </Style>
+  <Style Selector="Window.management Button:disabled /template/ ContentPresenter,
+                   Window.management ToggleButton.filter:disabled /template/ ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource DisabledTrackBrush}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource DisabledFillBrush}" />
+    <Setter Property="TextElement.Foreground" Value="{DynamicResource DisabledTextBrush}" />
+  </Style>
+  <Style Selector="Window.management Button.primary:disabled /template/ ContentPresenter,
+                   Window.management ToggleButton.filter:checked:disabled /template/ ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource DisabledSelectedBrush}" />
+    <Setter Property="TextElement.Foreground" Value="{DynamicResource DisabledTextBrush}" />
+  </Style>
+  <Style Selector="Window.management TextBox:disabled /template/ Border#PART_BorderElement,
+                   Window.management ComboBox:disabled /template/ Border#Background">
+    <Setter Property="Background" Value="{DynamicResource DisabledTrackBrush}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource DisabledFillBrush}" />
+  </Style>
+  <Style Selector="Window.management TextBlock.slider-readout:disabled">
+    <Setter Property="Foreground" Value="{DynamicResource DisabledTextBrush}" />
+  </Style>
+  <Style Selector="Window.management Slider:disabled">
+    <Setter Property="Foreground" Value="{DynamicResource DisabledTextBrush}" />
+    <Setter Property="Background" Value="{DynamicResource DisabledFillBrush}" />
+  </Style>
+  <Style Selector="Window.management ListBox:not(.pill) ListBoxItem:disabled,
+                   Window.management ComboBoxItem:disabled, Window.management CheckBox:disabled">
+    <Setter Property="Foreground" Value="{DynamicResource DisabledTextBrush}" />
+  </Style>
+  <Style Selector="Window.management ListBox:not(.pill) ListBoxItem:selected:disabled /template/ ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource DisabledSelectedBrush}" />
+  </Style>
+</Styles>

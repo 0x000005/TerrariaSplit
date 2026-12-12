@@ -19,7 +19,7 @@ internal sealed class RoutePresetRepository(IRuntimeDataPaths paths)
         bool shouldSave = embeddedRoute;
         if (embeddedRoute)
         {
-            string preferredName = newProfile || Path.GetFileName(profilePath).Equals("settings.json", StringComparison.OrdinalIgnoreCase)
+            string preferredName = newProfile || SettingsProfileStore.PathComparer.Equals(Path.GetFileName(profilePath), "settings.json")
                 ? RoutePresetService.DefaultName : Path.GetFileNameWithoutExtension(profilePath);
             if (!RoutePresetService.IsValidName(preferredName))
             {
@@ -81,7 +81,7 @@ internal sealed class RoutePresetRepository(IRuntimeDataPaths paths)
         RoutePresetService.CaptureActive(route);
     }
 
-    public OperationResult Save(RouteSettings route)
+    public OperationResult Save(RouteSettings route, SettingsSaveTransaction transaction)
     {
         try
         {
@@ -113,7 +113,7 @@ internal sealed class RoutePresetRepository(IRuntimeDataPaths paths)
 
                     if (actual == desired)
                     {
-                        savedRevisions[preset.StorageSessionId] = desired;
+                        transaction.OnCommit(() => savedRevisions[preset.StorageSessionId] = desired);
                         continue;
                     }
                 }
@@ -127,13 +127,13 @@ internal sealed class RoutePresetRepository(IRuntimeDataPaths paths)
 
             foreach (var item in pending)
             {
-                OperationResult result = JsonFileStore.TryWrite(item.Path, item.Preset, "route");
+                OperationResult result = transaction.Write(item.Path, item.Preset, "route");
                 if (result.Failed)
                 {
                     return result;
                 }
 
-                savedRevisions[item.Preset.StorageSessionId] = item.Fingerprint;
+                transaction.OnCommit(() => savedRevisions[item.Preset.StorageSessionId] = item.Fingerprint);
             }
 
             return OperationResult.Success();

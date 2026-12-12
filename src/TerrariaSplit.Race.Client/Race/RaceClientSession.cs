@@ -3,15 +3,17 @@ using System.Net.Http.Json;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using Microsoft.AspNetCore.SignalR;
 using Microsoft.AspNetCore.SignalR.Client;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.DependencyInjection;
+using TerrariaSplit.Compatibility;
 using TerrariaSplit.Race.Contracts;
 
 namespace TerrariaSplit.Race.Client;
 
-public sealed class RaceClientSession : IAsyncDisposable
+public sealed class RaceClientSession : IAsyncDisposable, IRaceProgressSession
 {
     private const long MaximumWorldFileLength = 128L * 1024 * 1024;
     private static readonly JsonSerializerOptions JsonOptions = new()
@@ -31,10 +33,13 @@ public sealed class RaceClientSession : IAsyncDisposable
     private readonly ILoggerFactory loggerFactory;
     private readonly ILogger logger;
     private readonly Func<TimeSpan, CancellationToken, Task> uploadDelayAsync;
+    private readonly string? declaredCompatibilityId;
     private HubConnection? connection;
-    private RaceRoomState? state;
+    private readonly object snapshotGate = new();
+    private volatile RaceRoomState? state;
     private string serverUrl = string.Empty;
     private string lastPackageRevision = string.Empty;
+    private string roomCompatibilityId = string.Empty;
 
     public RaceClientSession(ILoggerFactory? loggerFactory = null)
         : this(
@@ -44,17 +49,29 @@ public sealed class RaceClientSession : IAsyncDisposable
     {
     }
 
+    public RaceClientSession(TerrariaRacePlatform terrariaPlatform, ILoggerFactory? loggerFactory = null)
+        : this(
+            new HttpClient(),
+            string.Empty,
+            static (delay, cancellationToken) => Task.Delay(delay, cancellationToken),
+            loggerFactory,
+            RaceTerrariaCompatibility.ForPlatform(terrariaPlatform))
+    {
+    }
+
     internal RaceClientSession(
         HttpClient httpClient,
         string serverUrl,
         Func<TimeSpan, CancellationToken, Task> uploadDelayAsync,
-        ILoggerFactory? loggerFactory = null)
+        ILoggerFactory? loggerFactory = null,
+        string? declaredCompatibilityId = null)
     {
         this.httpClient = httpClient;
         this.loggerFactory = loggerFactory ?? NullLoggerFactory.Instance;
         logger = this.loggerFactory.CreateLogger<RaceClientSession>();
         this.serverUrl = serverUrl.TrimEnd('/');
         this.uploadDelayAsync = uploadDelayAsync;
+        this.declaredCompatibilityId = declaredCompatibilityId;
     }
 
     public event EventHandler? ConnectionStatusChanged;
@@ -161,6 +178,15 @@ public sealed class RaceClientSession : IAsyncDisposable
         RaceRoomCreateRequest request,
         CancellationToken cancellationToken = default)
     {
+        request = request with
+        {
+            TerrariaCompatibilityId = declaredCompatibilityId ?? request.TerrariaCompatibilityId
+        };
+        if (!RaceTerrariaCompatibility.IsSupported(request.TerrariaCompatibilityId))
+        {
+            return UnsupportedCompatibilityFailure();
+        }
+
         await ConnectAsync(baseServerUrl, cancellationToken);
         RaceOperationResult<RaceRoomState> result = await InvokeAsync<RaceRoomCreateRequest>(
             "CreateRoom",
@@ -169,6 +195,7 @@ public sealed class RaceClientSession : IAsyncDisposable
         if (result.Succeeded && result.Value is RaceRoomState next)
         {
             Nickname = request.Nickname.Trim();
+            roomCompatibilityId = request.TerrariaCompatibilityId;
             ApplyRoster(next, RaceRoomStateUpdateKind.RoomCreated, request.Nickname);
         }
 
@@ -180,6 +207,15 @@ public sealed class RaceClientSession : IAsyncDisposable
         RaceRoomJoinRequest request,
         CancellationToken cancellationToken = default)
     {
+        request = request with
+        {
+            TerrariaCompatibilityId = declaredCompatibilityId ?? request.TerrariaCompatibilityId
+        };
+        if (!RaceTerrariaCompatibility.IsSupported(request.TerrariaCompatibilityId))
+        {
+            return UnsupportedCompatibilityFailure();
+        }
+
         string roomCode = request.RoomCode.Trim();
         if (!RaceRoomCodeRules.IsValid(roomCode))
         {
@@ -201,6 +237,7 @@ public sealed class RaceClientSession : IAsyncDisposable
             RaceOperationResult<RaceRoomState> resumed = await InvokeResumeRoomAsync(
                 request.RoomCode,
                 request.Nickname,
+                request.TerrariaCompatibilityId,
                 cancellationToken);
             if (resumed.Succeeded)
             {
@@ -212,6 +249,7 @@ public sealed class RaceClientSession : IAsyncDisposable
         if (result.Succeeded && result.Value is RaceRoomState next)
         {
             Nickname = request.Nickname.Trim();
+            roomCompatibilityId = request.TerrariaCompatibilityId;
             RaceRoomStateUpdateKind updateKind = resumedExistingPlayer
                 ? RaceRoomStateUpdateKind.RoomResumed
                 : RaceRoomStateUpdateKind.PlayerJoined;
@@ -263,6 +301,7 @@ public sealed class RaceClientSession : IAsyncDisposable
         }
 
         string uploadOperationId = Guid.NewGuid().ToString(RaceWorldUploadProtocol.OperationIdFormat);
+        string? instanceId = state?.InstanceId;
         RaceOperationResult<RaceRoomState>? lastResult = null;
         for (int attempt = 0; attempt <= UploadRetryDelays.Length; attempt++)
         {
@@ -277,6 +316,7 @@ public sealed class RaceClientSession : IAsyncDisposable
                     worldSettings,
                     seed,
                     uploadOperationId,
+                    instanceId,
                     progress,
                     cancellationToken);
                 if (result.Succeeded || !ShouldRetryUploadResult(result) || attempt == UploadRetryDelays.Length)
@@ -333,6 +373,7 @@ public sealed class RaceClientSession : IAsyncDisposable
         RaceWorldSettings worldSettings,
         RaceSeedAssignment? seed,
         string uploadOperationId,
+        string? instanceId,
         IProgress<int>? progress,
         CancellationToken cancellationToken)
     {
@@ -352,7 +393,7 @@ public sealed class RaceClientSession : IAsyncDisposable
         }
 
         using HttpResponseMessage response = await httpClient.PostAsync(
-            BuildWorldTransferUrl(roomCode, nickname),
+            BuildWorldTransferUrl(roomCode, nickname, instanceId),
             form,
             cancellationToken);
         RaceOperationResult<RaceRoomState> result = await ReadOperationResultAsync<RaceRoomState>(
@@ -362,6 +403,8 @@ public sealed class RaceClientSession : IAsyncDisposable
             cancellationToken);
         if (result.Succeeded && result.Value is RaceRoomState next)
         {
+            if (!string.IsNullOrEmpty(instanceId) && (next.InstanceId != instanceId || state?.InstanceId != instanceId))
+                return RaceOperationResult<RaceRoomState>.Failure(RaceErrors.RoomClosed, "The original room was closed.");
             ApplyPackage(next, nickname);
         }
 
@@ -397,7 +440,8 @@ public sealed class RaceClientSession : IAsyncDisposable
             return RaceWorldFileTransferResult.Failure(failure.Message);
         }
 
-        RaceWorldFileInfo? worldFile = state?.WorldFile;
+        var downloadRoom = state;
+        RaceWorldFileInfo? worldFile = downloadRoom?.WorldFile;
         if (worldFile is null)
         {
             return RaceWorldFileTransferResult.Failure("The room host has not uploaded a world file.");
@@ -409,7 +453,7 @@ public sealed class RaceClientSession : IAsyncDisposable
         }
 
         using HttpResponseMessage response = await httpClient.GetAsync(
-            BuildWorldTransferUrl(roomCode, nickname),
+            BuildWorldTransferUrl(roomCode, nickname, downloadRoom!.InstanceId),
             HttpCompletionOption.ResponseHeadersRead,
             cancellationToken);
         if (!response.IsSuccessStatusCode)
@@ -613,7 +657,7 @@ public sealed class RaceClientSession : IAsyncDisposable
             return failure;
         }
 
-        return await RequiredConnection.InvokeAsync<RaceOperationResult<RaceRoomState>>(
+        return await InvokeProgressHubAsync<RaceDeathReport, RaceRoomState>(
             "ReportDeath",
             report,
             cancellationToken);
@@ -760,17 +804,27 @@ public sealed class RaceClientSession : IAsyncDisposable
 
     public async Task LeaveLocalAsync(TimeSpan? connectionDisposeTimeout = null)
     {
-        HubConnection? previousConnection = connection;
-        connection = null;
-        state = null;
-        Nickname = null;
-        lastPackageRevision = string.Empty;
+        HubConnection? previousConnection;
+        lock (snapshotGate)
+        {
+            previousConnection = connection;
+            connection = null;
+            ClearRoomLocked();
+        }
         if (previousConnection is not null)
         {
             await DisposeConnectionAsync(previousConnection, connectionDisposeTimeout).ConfigureAwait(false);
         }
 
-        SetConnectionStatus(RaceServerConnectionStatus.Disconnected);
+        if (connection is null) SetConnectionStatus(RaceServerConnectionStatus.Disconnected);
+    }
+
+    private void ClearRoomLocked()
+    {
+        state = null;
+        Nickname = null;
+        roomCompatibilityId = string.Empty;
+        lastPackageRevision = string.Empty;
     }
 
     public async ValueTask DisposeAsync()
@@ -835,16 +889,18 @@ public sealed class RaceClientSession : IAsyncDisposable
     private async Task<RaceOperationResult<RaceRoomState>> InvokeResumeRoomAsync(
         string roomCode,
         string nickname,
+        string compatibilityId,
         CancellationToken cancellationToken)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(HubInvokeTimeout);
         try
         {
-            return await RequiredConnection.InvokeAsync<RaceOperationResult<RaceRoomState>>(
-                "ResumeRoom",
+            return await InvokeResumeRoomWithIdentityAsync(
+                RequiredConnection,
                 roomCode,
                 nickname,
+                compatibilityId,
                 timeout.Token);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
@@ -852,6 +908,29 @@ public sealed class RaceClientSession : IAsyncDisposable
             throw new TimeoutException("Race server request timed out.");
         }
     }
+
+    private static Task<RaceOperationResult<RaceRoomState>> InvokeResumeRoomWithIdentityAsync(
+        HubConnection activeConnection,
+        string roomCode,
+        string nickname,
+        string compatibilityId,
+        CancellationToken cancellationToken,
+        string? instanceId = null)
+    {
+        // Legacy Windows clients and servers retain their two-argument resume method.
+        return string.IsNullOrEmpty(instanceId) && compatibilityId == RaceTerrariaCompatibility.WindowsId
+            ? activeConnection.InvokeAsync<RaceOperationResult<RaceRoomState>>(
+                "ResumeRoom", roomCode, nickname, cancellationToken)
+            : activeConnection.InvokeAsync<RaceOperationResult<RaceRoomState>>(
+                "ResumeRoomWithCompatibility",
+                new RaceRoomJoinRequest(roomCode, nickname, compatibilityId) { InstanceId = instanceId },
+                cancellationToken);
+    }
+
+    private static RaceOperationResult<RaceRoomState> UnsupportedCompatibilityFailure() =>
+        RaceOperationResult<RaceRoomState>.Failure(
+            "incompatible_terraria",
+            "The Terraria race platform compatibility id is not supported.");
 
     private static async Task StartConnectionAsync(
         HubConnection activeConnection,
@@ -966,41 +1045,49 @@ public sealed class RaceClientSession : IAsyncDisposable
         ApplyRosterChanged(new RaceRosterChanged(kind, next, actorNickname));
     }
 
+    // A SignalR invocation result may arrive after a newer broadcast. Order both
+    // writers against the same server snapshot, not the client reception time.
+    private bool TryAcceptSnapshotLocked(RaceRoomState next, out RaceRoomState accepted)
+    {
+        accepted = next;
+        var current = state;
+        if (string.IsNullOrWhiteSpace(Nickname) || !IsRoomUpdateForCurrentRoom(current?.RoomCode, next.RoomCode))
+            return false;
+        if (current is not null)
+        {
+            if (current.InstanceId != next.InstanceId || current.PackageRevision > next.PackageRevision) return false;
+            if (current.PackageRevision == next.PackageRevision && current.LastUpdatedAtUtc > next.LastUpdatedAtUtc)
+            {
+                // Preserve the original event kind (notably RaceStarting and
+                // PackageChanged) but never feed older player data to the UI.
+                if (next.StartSequence != current.StartSequence) return false;
+                accepted = current;
+            }
+        }
+
+        if (!accepted.Players.Any(player => string.Equals(player.Nickname, Nickname, StringComparison.OrdinalIgnoreCase)))
+        {
+            if (current is null) return false;
+            ClearRoomLocked();
+            return true;
+        }
+        state = accepted;
+        return true;
+    }
+
     private void ApplyPackageChanged(RacePackageChanged update)
     {
-        if (update.State is not RaceRoomState next)
+        if (update.State is not RaceRoomState incoming) return;
+        RaceRoomState next;
+        bool duplicate;
+        lock (snapshotGate)
         {
-            return;
+            if (!TryAcceptSnapshotLocked(incoming, out next)) return;
+            duplicate = state is not null && string.Equals(lastPackageRevision, update.PackageRevision, StringComparison.Ordinal);
+            if (state is not null) lastPackageRevision = update.PackageRevision;
         }
 
-        if (string.IsNullOrWhiteSpace(Nickname))
-        {
-            return;
-        }
-
-        if (!IsRoomUpdateForCurrentRoom(state?.RoomCode, next.RoomCode))
-        {
-            return;
-        }
-
-        bool containsCurrentPlayer = next.Players.Any(player =>
-            string.Equals(player.Nickname, Nickname, StringComparison.OrdinalIgnoreCase));
-        if (!containsCurrentPlayer)
-        {
-            if (state?.RoomCode is string currentRoomCode &&
-                string.Equals(currentRoomCode, next.RoomCode, StringComparison.OrdinalIgnoreCase))
-            {
-                state = null;
-                Nickname = null;
-                lastPackageRevision = string.Empty;
-                PackageChanged?.Invoke(this, update);
-            }
-
-            return;
-        }
-
-        state = next;
-        if (string.Equals(lastPackageRevision, update.PackageRevision, StringComparison.Ordinal))
+        if (duplicate)
         {
             RosterChanged?.Invoke(
                 this,
@@ -1008,45 +1095,18 @@ public sealed class RaceClientSession : IAsyncDisposable
             return;
         }
 
-        lastPackageRevision = update.PackageRevision;
-        PackageChanged?.Invoke(this, update);
+        PackageChanged?.Invoke(this, update with { State = next });
     }
 
     private void ApplyRosterChanged(RaceRosterChanged update)
     {
-        if (update.State is not RaceRoomState next)
+        if (update.State is not RaceRoomState incoming) return;
+        RaceRoomState next;
+        lock (snapshotGate)
         {
-            return;
+            if (!TryAcceptSnapshotLocked(incoming, out next)) return;
         }
-
-        if (string.IsNullOrWhiteSpace(Nickname))
-        {
-            return;
-        }
-
-        if (!IsRoomUpdateForCurrentRoom(state?.RoomCode, next.RoomCode))
-        {
-            return;
-        }
-
-        bool containsCurrentPlayer = next.Players.Any(player =>
-            string.Equals(player.Nickname, Nickname, StringComparison.OrdinalIgnoreCase));
-        if (!containsCurrentPlayer)
-        {
-            if (state?.RoomCode is string currentRoomCode &&
-                string.Equals(currentRoomCode, next.RoomCode, StringComparison.OrdinalIgnoreCase))
-            {
-                state = null;
-                Nickname = null;
-                lastPackageRevision = string.Empty;
-                RosterChanged?.Invoke(this, update);
-            }
-
-            return;
-        }
-
-        state = next;
-        RosterChanged?.Invoke(this, update);
+        RosterChanged?.Invoke(this, update with { State = next });
     }
 
     internal static bool IsRoomUpdateForCurrentRoom(string? currentRoomCode, string nextRoomCode)
@@ -1109,8 +1169,7 @@ public sealed class RaceClientSession : IAsyncDisposable
         RaceRoomProgressState progress = update.Progress;
         if (current is null ||
             string.IsNullOrWhiteSpace(Nickname) ||
-            !string.Equals(current.RoomCode, progress.RoomCode, StringComparison.OrdinalIgnoreCase) ||
-            current.PackageRevision != progress.PackageRevision)
+            !current.MatchesPackage(progress.RoomCode, progress.InstanceId, progress.PackageRevision))
         {
             return;
         }
@@ -1122,13 +1181,18 @@ public sealed class RaceClientSession : IAsyncDisposable
             return;
         }
 
-        state = current with
+        lock (snapshotGate)
         {
-            Status = progress.Status,
-            Players = progress.Players,
-            Leaderboard = progress.Leaderboard,
-            LastUpdatedAtUtc = progress.LastUpdatedAtUtc
-        };
+            if (state is not { } latest || !latest.MatchesPackage(progress.RoomCode, progress.InstanceId, progress.PackageRevision) ||
+                latest.LastUpdatedAtUtc > progress.LastUpdatedAtUtc) return;
+            state = latest with
+            {
+                Status = progress.Status,
+                Players = progress.Players,
+                Leaderboard = progress.Leaderboard,
+                LastUpdatedAtUtc = progress.LastUpdatedAtUtc
+            };
+        }
         ProgressChanged?.Invoke(this, update);
     }
 
@@ -1137,8 +1201,7 @@ public sealed class RaceClientSession : IAsyncDisposable
         RaceRoomState? current = state;
         if (current is null ||
             string.IsNullOrWhiteSpace(Nickname) ||
-            !string.Equals(current.RoomCode, update.RoomCode, StringComparison.OrdinalIgnoreCase) ||
-            current.PackageRevision != update.PackageRevision ||
+            !current.MatchesPackage(update.RoomCode, update.InstanceId, update.PackageRevision) ||
             update.SplitIndex < 0 ||
             update.ElapsedMilliseconds < 0)
         {
@@ -1153,8 +1216,7 @@ public sealed class RaceClientSession : IAsyncDisposable
         RaceRoomState? current = state;
         if (current is null ||
             string.IsNullOrWhiteSpace(Nickname) ||
-            !string.Equals(current.RoomCode, update.RoomCode, StringComparison.OrdinalIgnoreCase) ||
-            current.PackageRevision != update.PackageRevision)
+            !current.MatchesPackage(update.RoomCode, update.InstanceId, update.PackageRevision))
         {
             return;
         }
@@ -1167,8 +1229,7 @@ public sealed class RaceClientSession : IAsyncDisposable
         RaceRoomState? current = state;
         if (current is null ||
             string.IsNullOrWhiteSpace(Nickname) ||
-            !string.Equals(current.RoomCode, update.RoomCode, StringComparison.OrdinalIgnoreCase) ||
-            current.PackageRevision != update.PackageRevision)
+            !current.MatchesPackage(update.RoomCode, update.InstanceId, update.PackageRevision))
         {
             return;
         }
@@ -1179,56 +1240,44 @@ public sealed class RaceClientSession : IAsyncDisposable
     private async Task ResumeRoomAfterReconnectAsync(HubConnection source, string? connectionId)
     {
         _ = connectionId;
-        if (!ReferenceEquals(connection, source))
+        if (!ReferenceEquals(connection, source)) return;
+        if (state is not { } original || Nickname is not string nickname)
         {
+            SetConnectionStatus(RaceServerConnectionStatus.Connected);
             return;
         }
 
-        SetConnectionStatus(RaceServerConnectionStatus.Connected);
-        if (state?.RoomCode is not string roomCode ||
-            Nickname is not string nickname ||
-            !ReferenceEquals(connection, source))
-        {
-            return;
-        }
-
+        // The socket is live, but this new connection does not belong to the room
+        // until the server acknowledges ResumeRoom. Keep the progress pump paused.
+        RaceOperationResult<RaceRoomState> result;
         try
         {
             using var timeout = new CancellationTokenSource(HubInvokeTimeout);
-            RaceOperationResult<RaceRoomState> result =
-                await source.InvokeAsync<RaceOperationResult<RaceRoomState>>(
-                    "ResumeRoom",
-                    roomCode,
-                    nickname,
-                    timeout.Token);
-            if (ReferenceEquals(connection, source) &&
-                result.Succeeded &&
-                result.Value is RaceRoomState next)
-            {
-                ApplyStateAfterJoin(next, nickname, RaceRoomStateUpdateKind.RoomResumed);
-            }
-            else if (ReferenceEquals(connection, source) &&
-                     ShouldClearRoomAfterResumeFailure(
-                         state,
-                         Nickname,
-                         roomCode,
-                         nickname,
-                         result))
-            {
-                state = null;
-                Nickname = null;
-                lastPackageRevision = string.Empty;
-                RoomResumeFailed?.Invoke(
-                    this,
-                    new RaceRoomResumeFailed(
-                        roomCode,
-                        result.ErrorCode,
-                        result.Message));
-            }
+            result = await InvokeResumeRoomWithIdentityAsync(source, original.RoomCode, nickname,
+                roomCompatibilityId, timeout.Token, original.InstanceId).ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is InvalidOperationException or HttpRequestException or OperationCanceledException or TimeoutException)
+        catch (Exception ex) when (ex is InvalidOperationException or HttpRequestException or OperationCanceledException or TimeoutException or HubException or IOException)
         {
+            result = RaceOperationResult<RaceRoomState>.Failure("resume_failed", ex.Message);
         }
+
+        if (!ReferenceEquals(connection, source) || source.State != HubConnectionState.Connected) return;
+        if (result.Succeeded && result.Value is { } next)
+        {
+            ApplyStateAfterJoin(next, nickname, RaceRoomStateUpdateKind.RoomResumed);
+        }
+        else
+        {
+            lock (snapshotGate)
+            {
+                if (!ReferenceEquals(connection, source) || state?.InstanceId != original.InstanceId ||
+                    !ShouldClearRoomAfterResumeFailure(state, Nickname, original.RoomCode, nickname, result)) return;
+                ClearRoomLocked();
+            }
+            RoomResumeFailed?.Invoke(this, new RaceRoomResumeFailed(original.RoomCode, result.ErrorCode, result.Message));
+        }
+        if (ReferenceEquals(connection, source) && source.State == HubConnectionState.Connected)
+            SetConnectionStatus(RaceServerConnectionStatus.Connected);
     }
 
     private Task HandleReconnectingAsync(HubConnection source, Exception? exception)
@@ -1320,13 +1369,14 @@ public sealed class RaceClientSession : IAsyncDisposable
         return RaceOperationResult<T>.Failure(failure.ErrorCode, failure.Message);
     }
 
-    private string BuildWorldTransferUrl(string roomCode, string nickname)
+    private string BuildWorldTransferUrl(string roomCode, string nickname, string? instanceId)
     {
         return serverUrl +
             "/api/race/rooms/" +
             Uri.EscapeDataString(roomCode) +
             "/world?nickname=" +
-            Uri.EscapeDataString(nickname);
+            Uri.EscapeDataString(nickname) +
+            (string.IsNullOrEmpty(instanceId) ? "" : "&instanceId=" + Uri.EscapeDataString(instanceId));
     }
 
     private static StringContent CreateJsonContent<T>(T value)

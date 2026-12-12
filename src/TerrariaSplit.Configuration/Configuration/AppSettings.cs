@@ -230,6 +230,7 @@ public sealed class RaceBossPenaltyBossSettings
 
 public sealed class RaceWorldSetupSettings
 {
+    public SeedFilterLevels FilterLevels { get; set; } = new();
     public const int AllBossPenaltyKinds = 0xFF;
 
     public string Source { get; set; } = RacePreferredWorldSource.Random;
@@ -473,8 +474,17 @@ public sealed class AdvancedSettings
     public int TimerOverlayRefreshHz { get; set; }
 }
 
+public static class WorldPoolCapacity
+{
+    public const int Minimum = 1;
+    public const int Maximum = 50;
+    public const int Default = 10;
+    public static int Normalize(int count) => Math.Clamp(count, Minimum, Maximum);
+}
+
 public sealed class AutoCreateWorldSettings
 {
+    public SeedFilterLevels FilterLevels { get; set; } = new();
     public string PlayerName { get; set; } = string.Empty;
     public string PlayerTemplateCode { get; set; } = string.Empty;
     public string PlayerDifficulty { get; set; } = AutoCreatePlayerDifficulty.Softcore;
@@ -489,7 +499,8 @@ public sealed class AutoCreateWorldSettings
     public bool EnableZenithStarCatch { get; set; }
     public string ZenithStarCatchStopStage { get; set; } = AutoCreateZenithStarCatchStage.Default;
     public int ZenithStarCatchSpeedSliderValue { get; set; } = AutoCreateZenithStarCatchSpeed.DefaultSliderValue;
-    public bool EnableCheats { get; set; } = true;
+    [System.Text.Json.Serialization.JsonPropertyName("EnableCheats")]
+    public bool EnableSeedFiltering { get; set; } = true;
     public bool EnablePyramidFilter { get; set; } = true;
     public int PyramidFilterItemMask { get; set; } = AutoCreatePyramidFilterItem.SandstormInABottleMask | AutoCreatePyramidFilterItem.FlyingCarpetMask;
     public int PyramidFilterCoinPileMinimum { get; set; } = 1;
@@ -507,7 +518,7 @@ public sealed class AutoCreateWorldSettings
     public int ResourceFilterSpelunkerPotionMinimum { get; set; }
     public int ResourceFilterFeatherfallPotionMinimum { get; set; }
     public bool EnableWorldPool { get; set; }
-    public int WorldPoolTargetCount { get; set; } = 10;
+    public int WorldPoolTargetCount { get; set; } = WorldPoolCapacity.Default;
     public int ShortActionDelayMilliseconds { get; set; }
     public int MenuActionDelayMilliseconds { get; set; }
     public int WindowActivationDelayMilliseconds { get; set; }
@@ -763,21 +774,6 @@ public static class AutoCreateResourceFilterItem
 
         return NormalizeMask(mask);
     }
-}
-
-public static class AutoCreateResourceFilter
-{
-    public static bool HasRequirements(AutoCreateWorldSettings settings) =>
-        AutoCreateDungeonEntrance.EffectiveMask(settings.DungeonEntranceMask) != 0 ||
-        AutoCreateSpawnTree.NormalizeMinimum(settings.TreeScoreMinimum) > 0 ||
-        AutoCreateHookGem.NormalizeMask(settings.HookGemMask) != 0 ||
-        AutoCreateItemDistance.NormalizeStarfury(settings.StarfuryMaximumDistance) > 0 ||
-        AutoCreateItemDistance.NormalizeFinchStaff(settings.FinchStaffMaximumDistance) > 0 ||
-        AutoCreateJungleRouteDepth.Normalize(settings.JungleRouteDepth) != AutoCreateJungleRouteDepth.None ||
-        AutoCreateResourceFilterItem.NormalizeMask(settings.ResourceFilterItemMask) != 0 ||
-        AutoCreateResourceMinimum.NormalizeLifeCrystals(settings.ResourceFilterLifeCrystalMinimum) > 0 ||
-        AutoCreateResourceMinimum.NormalizePotions(settings.ResourceFilterSpelunkerPotionMinimum) > 0 ||
-        AutoCreateResourceMinimum.NormalizePotions(settings.ResourceFilterFeatherfallPotionMinimum) > 0;
 }
 
 public static class AutoCreateDungeonEntrance

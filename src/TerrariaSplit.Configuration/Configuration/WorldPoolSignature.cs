@@ -41,52 +41,36 @@ public static class WorldPoolSignature
         string secretSeeds = string.Join(",", AutoCreateSeedList.Parse(autoCreate.SecretSeeds));
         string fixedSeed = "fixedSeed=" + Convert.ToBase64String(
             Encoding.UTF8.GetBytes(autoCreate.FixedSeed?.Trim() ?? string.Empty));
-        bool cheatsEnabled = autoCreate.EnableCheats;
-        string cheats = cheatsEnabled ? "cheats=1" : "cheats=0";
-        bool pyramidEnabled = cheatsEnabled && AutoCreateAdvancedFilterEligibility.IsEligible(autoCreate) && autoCreate.EnablePyramidFilter;
-        string pyramid = pyramidEnabled ? "pyramid=1" : "pyramid=0";
-        int pyramidItemMask = pyramidEnabled
-            ? AutoCreatePyramidFilterItem.NormalizeMaskOrAll(autoCreate.PyramidFilterItemMask)
-            : 0;
-        string pyramidItems = "pyramidItems=" + pyramidItemMask.ToString(CultureInfo.InvariantCulture);
+        var filters = EffectiveSeedFilters.From(autoCreate);
+        string cheats = autoCreate.EnableSeedFiltering ? "cheats=1" : "cheats=0";
+        string pyramid = filters.PyramidItemMask != 0 ? "pyramid=1" : "pyramid=0";
+        string pyramidItems = "pyramidItems=" + filters.PyramidItemMask.ToString(CultureInfo.InvariantCulture);
         string normalizedVersion = NormalizeTerrariaVersion(terrariaVersion);
         bool filteringAvailable = TerrariaFeatureCatalog.Resolve(TerrariaFeature.SeedFiltering, normalizedVersion).CanAttempt;
         string generationId = filteringAvailable
             ? TerrariaResourceJudgeBuilds.ForGameVersion(normalizedVersion).GenerationCompatibilityId : "unavailable";
-        int pyramidMaximumDepth = pyramidEnabled
-            ? AutoCreatePyramidFilterDepth.NativeMaximum(autoCreate.PyramidMaximumDepth)
-            : 0;
         string pyramidDepth = "resourceFilterV8;resourceCountModel=jungle-shaft-v1;generation=" + generationId + ";pyramidMaxDepth=" +
-            pyramidMaximumDepth.ToString(CultureInfo.InvariantCulture) +
-            (pyramidMaximumDepth != 0 ? ";pyramidDepthModel=sky2x3-up-floor-v2" : string.Empty);
-        int pyramidCoinPileMinimum = pyramidEnabled
-            ? AutoCreatePyramidCoinPileMinimum.Normalize(autoCreate.PyramidFilterCoinPileMinimum)
-            : 0;
-        string pyramidCoinPiles = "pyramidGoldCoinPiles=" + pyramidCoinPileMinimum.ToString(CultureInfo.InvariantCulture);
-        bool advancedFiltersEligible = AutoCreateAdvancedFilterEligibility.IsEligible(autoCreate);
-        bool crimsonCorridorEnabled = cheatsEnabled && advancedFiltersEligible &&
-            autoCreate.RequireCrimsonBetweenDungeonAndSpawn && AutoCreateAdvancedFilterEligibility.IsCrimsonEligible(autoCreate.WorldEvil);
-        string crimsonCorridor = crimsonCorridorEnabled
-            ? "crimsonCorridor=" + AutoCreateCrimsonDistance.Normalize(autoCreate.CrimsonDistance) +
-                ";maximumDistance=" + AutoCreateCrimsonDistance.MaximumDistanceTiles(
-                    AutoCreateWorldSize.Width(size), autoCreate.CrimsonDistance).ToString(CultureInfo.InvariantCulture)
+            filters.PyramidMaximumDepth.ToString(CultureInfo.InvariantCulture) +
+            (filters.PyramidMaximumDepth != 0 ? ";pyramidDepthModel=sky2x3-up-floor-v2" : string.Empty);
+        string pyramidCoinPiles = "pyramidGoldCoinPiles=" + filters.PyramidGoldMinimum.ToString(CultureInfo.InvariantCulture);
+        string crimsonCorridor = filters.CrimsonDistance is not null
+            ? "crimsonCorridor=" + filters.CrimsonDistance +
+                ";maximumDistance=" + filters.CrimsonMaximum(AutoCreateWorldSize.Width(size)).ToString(CultureInfo.InvariantCulture)
             : "crimsonCorridor=0";
-        bool resourceFilterEnabled = cheatsEnabled && advancedFiltersEligible &&
-            AutoCreateResourceFilter.HasRequirements(autoCreate);
-        string resourceFilter = resourceFilterEnabled
+        string resourceFilter = filters.HasResourceGroup
             ? string.Join(
                 ",",
                 "resource=1",
-                "dungeonEntrance=" + AutoCreateDungeonEntrance.EffectiveMask(autoCreate.DungeonEntranceMask).ToString(CultureInfo.InvariantCulture),
-                "treeScoreMinimum=" + AutoCreateSpawnTree.NormalizeMinimum(autoCreate.TreeScoreMinimum).ToString(CultureInfo.InvariantCulture),
-                "hookGemMask=" + AutoCreateHookGem.NormalizeMask(autoCreate.HookGemMask).ToString(CultureInfo.InvariantCulture),
-                "jungleDepth=" + AutoCreateJungleRouteDepth.Normalize(autoCreate.JungleRouteDepth),
-                "starfuryDistance=" + AutoCreateItemDistance.NormalizeStarfury(autoCreate.StarfuryMaximumDistance).ToString(CultureInfo.InvariantCulture),
-                "finchStaffDistance=" + AutoCreateItemDistance.NormalizeFinchStaff(autoCreate.FinchStaffMaximumDistance).ToString(CultureInfo.InvariantCulture),
-                "items=" + AutoCreateResourceFilterItem.NormalizeMask(autoCreate.ResourceFilterItemMask).ToString(CultureInfo.InvariantCulture),
-                "life=" + AutoCreateResourceMinimum.NormalizeLifeCrystals(autoCreate.ResourceFilterLifeCrystalMinimum).ToString(CultureInfo.InvariantCulture),
-                "spelunker=" + AutoCreateResourceMinimum.NormalizePotions(autoCreate.ResourceFilterSpelunkerPotionMinimum).ToString(CultureInfo.InvariantCulture),
-                "featherfall=" + AutoCreateResourceMinimum.NormalizePotions(autoCreate.ResourceFilterFeatherfallPotionMinimum).ToString(CultureInfo.InvariantCulture))
+                "dungeonEntrance=" + filters.DungeonEntranceMask.ToString(CultureInfo.InvariantCulture),
+                "treeScoreMinimum=" + filters.TreeScoreMinimum.ToString(CultureInfo.InvariantCulture),
+                "hookGemMask=" + filters.HookGemMask.ToString(CultureInfo.InvariantCulture),
+                "jungleDepth=" + (filters.JungleDepth ?? AutoCreateJungleRouteDepth.None),
+                "starfuryDistance=" + filters.StarfuryDistance.ToString(CultureInfo.InvariantCulture),
+                "finchStaffDistance=" + filters.FinchStaffDistance.ToString(CultureInfo.InvariantCulture),
+                "items=" + filters.JungleItemMask.ToString(CultureInfo.InvariantCulture),
+                "life=" + filters.LifeCrystalMinimum.ToString(CultureInfo.InvariantCulture),
+                "spelunker=" + filters.SpelunkerMinimum.ToString(CultureInfo.InvariantCulture),
+                "featherfall=" + filters.FeatherfallMinimum.ToString(CultureInfo.InvariantCulture))
             : "resource=0";
         string nameLanguage = "name=" + TerrariaLanguageCodes.FromAppLanguage(appLanguage);
         return string.Join("|", normalizedVersion, size, difficulty, evil, specialSeeds, secretSeeds, fixedSeed, cheats, pyramid, pyramidItems, pyramidDepth, pyramidCoinPiles, crimsonCorridor, resourceFilter, nameLanguage);

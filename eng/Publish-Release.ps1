@@ -1,10 +1,11 @@
 [CmdletBinding()]
 param(
     [Parameter(Position = 0)]
-    [ValidatePattern('^\d+\.\d+\.\d+\.\d+$')]
+    [ValidatePattern('^\d+\.\d+\.\d+\.\d+(-beta)?$', Options='None')]
     [string]$Version,
     [switch]$ClientOnly,
     [switch]$ServerOnly,
+    [switch]$IncludeLinuxClient,
     [switch]$NoRestore,
     [switch]$ForceRestore
 )
@@ -14,6 +15,7 @@ $ErrorActionPreference = 'Stop'
 if ($ClientOnly -and $ServerOnly) {
     throw '-ClientOnly and -ServerOnly cannot be used together.'
 }
+if ($ServerOnly -and $IncludeLinuxClient) { throw '-IncludeLinuxClient requires a client release.' }
 if ($NoRestore -and $ForceRestore) {
     throw '-NoRestore and -ForceRestore cannot be used together.'
 }
@@ -31,8 +33,8 @@ function Get-ProductVersion {
     [xml]$buildProps = Get-Content -Raw -Encoding UTF8 $buildPropsPath
     $versionNode = $buildProps.SelectSingleNode('/Project/PropertyGroup/TerrariaSplitProductVersion')
     $value = if ($null -eq $versionNode) { '' } else { $versionNode.InnerText.Trim() }
-    if ($value -notmatch '^\d+\.\d+\.\d+\.\d+$') {
-        throw 'Directory.Build.props does not define a four-part TerrariaSplitProductVersion.'
+    if ($value -cnotmatch '^\d+\.\d+\.\d+\.\d+(-beta)?$') {
+        throw 'Expected a four-part TerrariaSplitProductVersion with optional -beta suffix.'
     }
 
     return $value
@@ -61,7 +63,10 @@ function Set-ProductVersion([string]$NewVersion) {
 
 $currentProductVersion = Get-ProductVersion
 if (-not [string]::IsNullOrWhiteSpace($Version)) {
-    if ([version]$Version -lt [version]$currentProductVersion) {
+    $nextNumber = [version]$Version.Split('-')[0]
+    $currentNumber = [version]$currentProductVersion.Split('-')[0]
+    if ($nextNumber -lt $currentNumber -or
+        ($nextNumber -eq $currentNumber -and $Version.EndsWith('-beta') -and !$currentProductVersion.EndsWith('-beta'))) {
         throw "Refusing to publish older version $Version; current version is $currentProductVersion."
     }
 
@@ -72,6 +77,7 @@ if (-not [string]::IsNullOrWhiteSpace($Version)) {
 }
 
 $productVersion = Get-ProductVersion
+$numericVersion = $productVersion.Split('-')[0]
 
 $worldFilterSource = $null
 if ($publishClient) {
@@ -96,8 +102,9 @@ $releaseArtifactsPath = [System.IO.Path]::GetFullPath(
     (Join-Path $repositoryRoot '.build/release')) +
     [System.IO.Path]::DirectorySeparatorChar
 $restoreStateRoot = Join-Path $releaseArtifactsPath 'restore-state'
-$stagingRoot = Join-Path $releaseArtifactsPath 'staging'
+$stagingRoot = Join-Path $releaseArtifactsPath ('staging/' + [guid]::NewGuid().ToString('N'))
 $clientReleaseName = "TerrariaSplit-v$productVersion-win-x64"
+$linuxClientReleaseName = "TerrariaSplit-v$productVersion-linux-x64"
 
 function Invoke-DotNet {
     param([Parameter(Mandatory)][string[]]$Arguments)
@@ -266,8 +273,8 @@ function Test-ClientRelease([string]$ReleaseRoot) {
     }
 
     return @(
-        New-ReleaseFileRecord 'Client' 'win-x64' $client $productVersion
-        New-ReleaseFileRecord 'MemoryBridge' 'win-x86' $memoryBridge $productVersion
+        New-ReleaseFileRecord 'Client' 'win-x64' $client $numericVersion
+        New-ReleaseFileRecord 'MemoryBridge' 'win-x86' $memoryBridge $numericVersion
         New-ReleaseFileRecord 'WorldFilter' 'win-x64' $worldFilter
     )
 }
@@ -287,7 +294,7 @@ function Test-ServerRelease([string]$ReleaseRoot) {
             'TerrariaSplit.Race.Server'
         }
         $server = Assert-ReleaseFile (Join-Path $releaseDirectory $fileName)
-        $expectedVersion = if ($runtimeIdentifier -eq 'win-x64') { $productVersion } else { '' }
+        $expectedVersion = if ($runtimeIdentifier -eq 'win-x64') { $numericVersion } else { '' }
         $records += New-ReleaseFileRecord 'RaceServer' $runtimeIdentifier $server $expectedVersion
     }
 
@@ -295,6 +302,9 @@ function Test-ServerRelease([string]$ReleaseRoot) {
 }
 
 $finalReleaseDirectories = @()
+if ($IncludeLinuxClient) {
+    $finalReleaseDirectories += Join-Path $publishRoot $linuxClientReleaseName
+}
 if ($publishClient) {
     $finalReleaseDirectories += Join-Path $publishRoot $clientReleaseName
 }
@@ -314,6 +324,9 @@ if ($existingReleaseDirectories.Count -gt 0) {
 
 Push-Location $repositoryRoot
 try {
+    if ($IncludeLinuxClient) {
+        & (Join-Path $PSScriptRoot 'Publish-LinuxDesktopPreview.ps1') -StagingRoot $stagingRoot -NoRestore:$NoRestore
+    }
     if (-not $NoRestore) {
         if ($publishClient) {
             Invoke-CachedRestore 'client-release-r2r-win-x64' 'TerrariaSplit.WinForms' @(
@@ -379,6 +392,10 @@ try {
     }
 
     $verifiedFiles = @()
+    if ($IncludeLinuxClient) {
+        $linuxExecutable = Assert-ReleaseFile (Join-Path $publishRoot "$linuxClientReleaseName/TerrariaSplit.Desktop")
+        $verifiedFiles += New-ReleaseFileRecord 'Client' 'linux-x64' $linuxExecutable ''
+    }
     if ($publishClient) {
         $verifiedFiles += Test-ClientRelease $publishRoot
     }

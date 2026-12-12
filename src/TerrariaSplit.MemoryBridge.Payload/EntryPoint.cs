@@ -69,9 +69,10 @@ namespace TerrariaSplit.MemoryBridge.Payload
             try
             {
                 string[] parts = (command ?? string.Empty).Split(new[] { '\n' }, StringSplitOptions.None);
+                bool linuxStart = parts.Length > 0 && string.Equals(parts[0], "start-linux", StringComparison.Ordinal);
                 int nextHostProcessId;
-                if (parts.Length != 3 ||
-                    !string.Equals(parts[0], "start", StringComparison.Ordinal) ||
+                if (parts.Length != (linuxStart ? 5 : 3) ||
+                    (!linuxStart && !string.Equals(parts[0], "start", StringComparison.Ordinal)) ||
                     !int.TryParse(parts[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out nextHostProcessId) ||
                     nextHostProcessId <= 0)
                 {
@@ -93,6 +94,23 @@ namespace TerrariaSplit.MemoryBridge.Payload
                     return 2;
                 }
 
+                LinuxRaceSessionContext nextLinuxSession = null;
+                if (linuxStart)
+                {
+                    if (!IsLinuxGameReady()) return 10;
+                    string saveRoot;
+                    try { saveRoot = new UTF8Encoding(false, true).GetString(Convert.FromBase64String(parts[4])); }
+                    catch (ArgumentException) { return 2; }
+                    catch (FormatException) { return 2; }
+                    if (!LinuxRaceSessionContext.TryCreate(nextHostProcessId, parts[3], saveRoot, out nextLinuxSession) ||
+                        !LinuxSavePathsMatch(nextLinuxSession)) return 16;
+                }
+                else if (System.IO.Path.DirectorySeparatorChar != '\\')
+                {
+                    // Native Linux must opt into the private-save and exact-host checks.
+                    return 11;
+                }
+
                 int compatibility = EnsurePatchesInstalled();
                 if (compatibility != 0)
                 {
@@ -105,11 +123,15 @@ namespace TerrariaSplit.MemoryBridge.Payload
                     {
                         if (string.Equals(commandServer.PipeName, pipeName, StringComparison.Ordinal))
                         {
+                            if (linuxStart && (linuxRaceSession == null ||
+                                linuxRaceSession.HostProcessId != nextLinuxSession.HostProcessId ||
+                                linuxRaceSession.HostStartTime != nextLinuxSession.HostStartTime ||
+                                linuxRaceSession.SaveRoot != nextLinuxSession.SaveRoot)) return 19;
                             hostProcessId = nextHostProcessId;
                             return 0;
                         }
 
-                        if (IsProcessAlive(hostProcessId))
+                        if (linuxRaceSession != null ? linuxRaceSession.IsHostAlive() : IsProcessAlive(hostProcessId))
                         {
                             return 19;
                         }
@@ -120,6 +142,7 @@ namespace TerrariaSplit.MemoryBridge.Payload
 
                     commandServer = new PayloadCommandServer(pipeName, HandleCommand);
                     hostProcessId = nextHostProcessId;
+                    linuxRaceSession = nextLinuxSession;
                     commandServer.Start();
                 }
 
@@ -272,6 +295,7 @@ namespace TerrariaSplit.MemoryBridge.Payload
                 {
                     commandServer = null;
                     hostProcessId = 0;
+                    linuxRaceSession = null;
                 }
 
                 return new PayloadCommandResult(0, string.Empty, true);
@@ -1496,13 +1520,15 @@ namespace TerrariaSplit.MemoryBridge.Payload
             {
                 return worldId == WorldId &&
                     uniqueId == UniqueId &&
-                    string.Equals(NormalizePath(path), Path, StringComparison.OrdinalIgnoreCase);
+                    string.Equals(NormalizePath(path), Path,
+                        linuxRaceSession == null ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
             }
 
             public bool MatchesPlayer(string path)
             {
                 return !string.IsNullOrWhiteSpace(path) &&
-                    string.Equals(NormalizePath(path), PlayerPath, StringComparison.OrdinalIgnoreCase);
+                    string.Equals(NormalizePath(path), PlayerPath,
+                        linuxRaceSession == null ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
             }
 
             public static bool TryParse(string command, out WorldLockConfiguration result)
@@ -1574,6 +1600,10 @@ namespace TerrariaSplit.MemoryBridge.Payload
                     {
                         return false;
                     }
+
+                    LinuxRaceSessionContext session = linuxRaceSession;
+                    if (session != null && (!session.IsHostAlive() || !LinuxSavePathsMatch(session) ||
+                        !session.IsAllowedWorld(path) || !session.IsAllowedPlayer(playerPath))) return false;
 
                     result = new WorldLockConfiguration(
                         path,

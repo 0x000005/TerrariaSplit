@@ -9,6 +9,7 @@ public sealed class AppSettingsRepository : ISettingsRepository
     private readonly RouteDataRepository routeData;
     private readonly RoutePresetRepository routes;
     private string activeSettingsPath;
+    private string? loadedProfileJson;
 
     public AppSettingsRepository(IRuntimeDataPaths? paths = null, SplitTimeSetRepository? splitTimeSets = null)
     {
@@ -28,7 +29,8 @@ public sealed class AppSettingsRepository : ISettingsRepository
 
     public AppSettings Load()
     {
-        var validatedJson = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        using var lease = SettingsFileGuard.Acquire(SettingsDirectory);
+        var validatedJson = new Dictionary<string, string>(SettingsProfileStore.PathComparer);
         bool ValidateAndCache(string path)
         {
             if (!SettingsSerializer.TryReadValidSettingsFile(path, out string json))
@@ -46,36 +48,80 @@ public sealed class AppSettingsRepository : ISettingsRepository
             () => GetFallbackSettingsPath(ValidateAndCache),
             NormalizeSettingsPath,
             ValidateAndCache);
-        return validatedJson.TryGetValue(path, out string? json)
-            ? Load(path, json)
-            : Load(path);
+        return Load(path, validatedJson.GetValueOrDefault(path));
     }
 
     public AppSettings Load(string path)
     {
+        using var lease = SettingsFileGuard.Acquire(SettingsDirectory);
         return Load(path, validatedJson: null);
+    }
+
+    public SettingsProfileCandidate ReadCandidate(string path)
+    {
+        using var lease = SettingsFileGuard.Acquire(SettingsDirectory);
+        path = NormalizeSettingsPath(path);
+        if (!SettingsSerializer.TryReadValidSettingsFile(path, out string json))
+            throw new InvalidDataException("The selected settings file is missing or invalid.");
+        LoadedSettingsDocument document = ReadSettingsDocument(path, json);
+        if (document.ShouldSaveDefaults)
+            throw new InvalidDataException("Could not read the selected settings file.");
+        BindRoutes(document.Settings, path, false, preview: true);
+        return new(path, json, document.Settings);
+    }
+
+    public bool TryActivate(SettingsProfileCandidate candidate, Func<AppSettings, bool> apply)
+    {
+        string path = NormalizeSettingsPath(candidate.Path);
+        if (!SettingsProfileStore.PathComparer.Equals(candidate.Path, path) || ReadProfile(path) != candidate.SourceJson)
+            throw new IOException("The selected settings file changed during confirmation.");
+
+        // A synchronous Apply may save the profile. Never hold a disk lock while calling the UI.
+        var previous = (activeSettingsPath, loadedProfileJson);
+        bool committed = false;
+        try
+        {
+            activeSettingsPath = path;
+            loadedProfileJson = candidate.SourceJson;
+            committed = apply(candidate.Settings);
+            if (committed) RememberActiveSettingsFile();
+            return committed;
+        }
+        finally
+        {
+            if (!committed) (activeSettingsPath, loadedProfileJson) = previous;
+        }
+    }
+
+    private bool BindRoutes(AppSettings settings, string path, bool newProfile, bool preview)
+    {
+        bool importedRoute = routes.LoadInto(settings, path, newProfile);
+        ComparisonSettings legacySelection = AppSettingsCloner.CloneComparisonSettings(settings.Comparison);
+        SettingsNormalizer.Normalize(settings);
+        bool importedData = routeData.LoadInto(settings, legacySelection, preview);
+        return importedRoute || importedData;
     }
 
     private AppSettings Load(string path, string? validatedJson)
     {
-        activeSettingsPath = NormalizeSettingsPath(path);
-        LoadedSettingsDocument document = validatedJson is null
-            ? ReadSettingsDocument(SettingsPath)
-            : ReadSettingsDocument(SettingsPath, validatedJson);
+        path = NormalizeSettingsPath(path);
+        string? json = validatedJson ?? ReadProfile(path);
+        LoadedSettingsDocument document = ReadSettingsDocument(path, json);
+        if (document.ShouldSaveDefaults && json is not null)
+            SettingsFileGuard.PreserveDamagedFile(path);
         AppSettings settings = document.Settings;
-        bool importedRoute = routes.LoadInto(settings, SettingsPath, document.ShouldSaveDefaults);
-        ComparisonSettings legacySelection = AppSettingsCloner.CloneComparisonSettings(settings.Comparison);
-        SettingsNormalizer.Normalize(settings);
-        bool importedData = routeData.LoadInto(settings, legacySelection);
+        bool imported = BindRoutes(settings, path, document.ShouldSaveDefaults, preview: false);
 
-        if (document.ShouldSaveDefaults || importedRoute || importedData)
+        if (document.ShouldSaveDefaults || imported)
         {
-            OperationResult migrated = Save(settings);
+            OperationResult migrated = SaveCore(settings, path, json, out json);
             if (migrated.Failed) throw new IOException(migrated.Message, migrated.Exception);
-            routes.LoadInto(settings, SettingsPath, newProfile: false);
+            routes.LoadInto(settings, path, newProfile: false);
             routeData.LoadInto(settings);
         }
 
+        activeSettingsPath = path;
+        loadedProfileJson = json;
         RememberActiveSettingsFile();
 
         return settings;
@@ -90,46 +136,58 @@ public sealed class AppSettingsRepository : ISettingsRepository
 
     public OperationResult Save(AppSettings settings)
     {
-        AppSettings snapshot = AppSettingsCloner.Clone(settings);
         try
         {
+            using var lease = SettingsFileGuard.Acquire(SettingsDirectory);
+            OperationResult result = SaveCore(settings, SettingsPath, loadedProfileJson, out string? saved);
+            if (result.Succeeded) loadedProfileJson = saved;
+            return result;
+        }
+        catch (Exception ex)
+        {
+            return OperationResult.Failure("Failed to save settings.", ex);
+        }
+    }
+
+    private OperationResult SaveCore(AppSettings settings, string path, string? baseline, out string? saved)
+    {
+        saved = null;
+        try
+        {
+            if (ReadProfile(path) != baseline || Directory.Exists(path))
+                return OperationResult.Failure("The settings profile changed on disk. Reload the profile before saving.");
+            AppSettings snapshot = AppSettingsCloner.Clone(settings);
             routes.PrepareSave(snapshot.Route);
             SettingsNormalizer.Normalize(snapshot);
             RouteComparisonService.Capture(snapshot);
-            OperationResult routeResult = routes.Save(snapshot.Route);
+            using var transaction = new SettingsSaveTransaction();
+            OperationResult routeResult = routes.Save(snapshot.Route, transaction);
             if (routeResult.Failed)
             {
                 return routeResult;
             }
 
-            OperationResult dataResult = routeData.Save(snapshot.Route);
+            OperationResult dataResult = routeData.Save(snapshot.Route, transaction);
             if (dataResult.Failed) return dataResult;
 
-            string directory = Path.GetDirectoryName(SettingsPath)!;
-            Directory.CreateDirectory(directory);
-            return SettingsSerializer.WriteSettings(SettingsPath, AppSettingsPersistenceProjection.Create(snapshot));
+            saved = SettingsSerializer.SerializeProfile(AppSettingsPersistenceProjection.Create(snapshot));
+            OperationResult result = JsonFileStore.TryWriteText(path, saved, "settings");
+            if (result.Succeeded) transaction.Commit();
+            return result;
         }
         catch (Exception ex)
         {
-            AppLog.ForSource().LogError(ex, $"Failed to save settings: {SettingsPath}");
             return OperationResult.Failure("Failed to save settings.", ex);
         }
     }
 
-    private LoadedSettingsDocument ReadSettingsDocument(string path)
-    {
-        AppSettings settings = SettingsSerializer.ReadSettingsWithEmbeddedDefaults(
-            path,
-            "settings",
-            out bool shouldSaveDefaults) ?? AppSettingsDefaults.Create();
-        return new LoadedSettingsDocument(settings, path, shouldSaveDefaults);
-    }
+    private static string? ReadProfile(string path) => File.Exists(path) ? File.ReadAllText(path) : null;
 
-    private LoadedSettingsDocument ReadSettingsDocument(string path, string validatedJson)
+    private static LoadedSettingsDocument ReadSettingsDocument(string path, string? validatedJson)
     {
         AppSettings settings = SettingsSerializer.ReadSettingsWithEmbeddedDefaults(
             validatedJson,
-            sourceExists: true,
+            sourceExists: validatedJson is not null,
             "settings",
             out bool shouldSaveDefaults) ?? AppSettingsDefaults.Create();
         return new LoadedSettingsDocument(settings, path, shouldSaveDefaults);
@@ -144,12 +202,10 @@ public sealed class AppSettingsRepository : ISettingsRepository
     private IEnumerable<string> EnumerateOrderedSettingsFiles()
     {
         Directory.CreateDirectory(SettingsDirectory);
-        return Directory.EnumerateFiles(SettingsDirectory, "*.json", SearchOption.TopDirectoryOnly)
-            .OrderBy(path => string.Equals(
-                Path.GetFileName(path),
-                DefaultSettingsFileName,
-                StringComparison.OrdinalIgnoreCase) ? 0 : 1)
-            .ThenBy(Path.GetFileName, StringComparer.OrdinalIgnoreCase);
+        return Directory.EnumerateFiles(SettingsDirectory)
+            .Where(path => path.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
+            .OrderBy(path => SettingsProfileStore.PathComparer.Equals(Path.GetFileName(path), DefaultSettingsFileName) ? 0 : 1)
+            .ThenBy(Path.GetFileName, SettingsProfileStore.PathComparer);
     }
 
     private void RememberActiveSettingsFile()

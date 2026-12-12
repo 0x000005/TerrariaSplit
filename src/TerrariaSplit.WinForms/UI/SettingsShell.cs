@@ -10,7 +10,7 @@ internal sealed class SettingsShell : IDisposable
     private readonly ISettingsRepository settingsRepository;
     private readonly ISettingsSnapshotFactory settingsSnapshots;
     private readonly Action<Action> dispatch;
-    private readonly Action<AppSettings> applySettings;
+    private readonly Func<AppSettings, bool> applySettings;
     private readonly Action clearPendingMenuActions;
     private readonly Action disposeHotkeys;
     private readonly Action registerHotkeys;
@@ -27,7 +27,7 @@ internal sealed class SettingsShell : IDisposable
         ISettingsRepository settingsRepository,
         ISettingsSnapshotFactory settingsSnapshots,
         Action<Action> dispatch,
-        Action<AppSettings> applySettings,
+        Func<AppSettings, bool> applySettings,
         Action clearPendingMenuActions,
         Action disposeHotkeys,
         Action registerHotkeys,
@@ -54,8 +54,8 @@ internal sealed class SettingsShell : IDisposable
     public bool IsOpen => isOpen;
     public IntPtr DialogWindowHandle => dialogHost?.WindowHandle ?? IntPtr.Zero;
 
-    public bool CanSwitchSettingsFile => !isOpen && !isRaceRoomActive();
-    public bool CanSwitchRoute => !isOpen && !isRaceRoomActive();
+    public bool CanSwitchSettingsFile => Client.SettingsEditSession.CanSwitch(isOpen, isRaceRoomActive());
+    public bool CanSwitchRoute => CanSwitchSettingsFile;
 
     public void Open()
     {
@@ -73,23 +73,27 @@ internal sealed class SettingsShell : IDisposable
         isOpen = true;
         disposeHotkeys();
         clearPendingMenuActions();
+        AppSettings initial = getSettings();
+        var edit = new TerrariaSplit.Client.SettingsEditSession(initial);
+        bool CommitDraft(AppSettings draft)
+        {
+            if (isRaceRoomActive() || !isOpen) return false;
+            var next = edit.Prepare(draft, getSettings());
+            if (!confirmSettingsChange(next) || isRaceRoomActive() || !isOpen || !applySettings(next)) return false;
+            edit.Accept(draft);
+            return true;
+        }
         dialogHost = new SettingsDialogHost(
-            getSettings(),
+            initial,
             settingsSnapshots,
             dispatch,
             () => !isRaceRoomActive(),
-            ApplySettingsUnlessRaceRoomActive,
+            CommitDraft,
             Complete,
             (applied, update) =>
             {
-                if (isRaceRoomActive())
-                {
-                    return;
-                }
-
-                if (!this.confirmSettingsChange(applied)) return;
-                applySettings(applied);
-                restartForUpdate(update);
+                if (CommitDraft(applied)) restartForUpdate(update);
+                else update.Discard();
             },
             getOwnerBounds());
         dialogHost.Show();
@@ -102,34 +106,30 @@ internal sealed class SettingsShell : IDisposable
             return;
         }
 
-        if (string.Equals(
-                Path.GetFullPath(path),
-                Path.GetFullPath(settingsRepository.SettingsPath),
-                StringComparison.OrdinalIgnoreCase))
-        {
-            return;
-        }
+        OperationResult result = TerrariaSplit.Client.SettingsEditSession.SwitchProfile(
+            settingsRepository, path, next => confirmSettingsChange(next) && CanSwitchSettingsFile, applySettings);
+        ReportSwitchFailure(result);
+    }
 
-        string previousPath = settingsRepository.SettingsPath;
-        AppSettings nextSettings = settingsRepository.Load(path);
-        if (confirmSettingsChange(nextSettings)) applySettings(nextSettings);
-        else settingsRepository.Load(previousPath);
+    private void ReportSwitchFailure(OperationResult result)
+    {
+        // A failed settings write is presented by the effect executor itself.
+        if (result.Failed && result.Exception is { } error)
+        {
+            var fault = AppLog.Failure("Settings", "settings.switch.failed", result.Message, error.Message, error);
+            SettingsMessageDialog.ShowThemed(null, Localizer.Get("Settings", getSettings()), fault.ToReport(),
+                MessageBoxButtons.OK, MessageBoxIcon.Error, text => Localizer.Get(text, getSettings()),
+                selectableMessage: true, fault: fault);
+        }
     }
 
     public void SwitchRoute(string routeId)
     {
         if (!CanSwitchRoute) return;
-        AppSettings current = getSettings();
-        RoutePreset? selected = current.Route.Presets.FirstOrDefault(route =>
-            string.Equals(route.Id, routeId, StringComparison.OrdinalIgnoreCase));
-        if (selected is null || string.IsNullOrEmpty(selected.Id) ||
-            string.Equals(selected.Id, current.Route.ActiveRouteId, StringComparison.OrdinalIgnoreCase)) return;
-
-        AppSettings next = settingsSnapshots.CreateSnapshot(current);
-        RouteComparisonService.Capture(next);
-        if (!RoutePresetService.Select(next.Route, selected.Name)) return;
-        RouteComparisonService.Select(next);
-        if (confirmSettingsChange(next) && CanSwitchRoute) applySettings(next);
+        var result = Client.SettingsEditSession.SwitchRoute(getSettings(), routeId,
+            next => confirmSettingsChange(next) && CanSwitchRoute,
+            next => applySettings(next) ? OperationResult.Success() : OperationResult.Failure("The settings change was not applied."));
+        ReportSwitchFailure(result);
     }
 
     public void Dispose()
@@ -139,13 +139,8 @@ internal sealed class SettingsShell : IDisposable
         isOpen = false;
     }
 
-    private void Complete(SettingsDialogResult result)
+    private void Complete()
     {
-        if (result.DialogResult == DialogResult.OK && !isRaceRoomActive() && confirmSettingsChange(result.Result))
-        {
-            applySettings(result.Result);
-        }
-
         Dispose();
         if (isMainHandleCreated())
         {
@@ -153,11 +148,4 @@ internal sealed class SettingsShell : IDisposable
         }
     }
 
-    private void ApplySettingsUnlessRaceRoomActive(AppSettings settings)
-    {
-        if (!isRaceRoomActive() && confirmSettingsChange(settings))
-        {
-            applySettings(settings);
-        }
-    }
 }

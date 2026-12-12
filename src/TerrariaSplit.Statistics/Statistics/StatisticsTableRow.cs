@@ -12,4 +12,10 @@ public sealed record StatisticsTableRow(
     int GroupOffset)
 {
     public string DisplayName => ConditionRow.DisplayName;
+
+    public TimeSpan? Delta => TimeText.TryParse(PersonalTimeText, out TimeSpan actual) &&
+        TimeText.TryParse(ReferenceTimeText, out TimeSpan reference) ? actual - reference : null;
+
+    public bool IsBestSegment => TimeText.TryParse(PersonalSegmentText, out TimeSpan segment) &&
+        TimeText.TryParse(PersonalBestSegmentText, out TimeSpan best) && segment <= best;
 }

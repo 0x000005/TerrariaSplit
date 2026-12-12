@@ -1,315 +1,257 @@
+using System.Collections.Concurrent;
 using System.Threading.Channels;
 using TerrariaSplit.Models;
 using TerrariaSplit.Race.Contracts;
 
 namespace TerrariaSplit.Race.Client;
 
-internal sealed class RaceProgressTransport : IDisposable
+internal interface IRaceProgressSession
 {
-    private static readonly TimeSpan DisposeTimeout = TimeSpan.FromSeconds(1);
-    private const string StartProgressKey = "start";
+    bool IsInRoom { get; }
+    RaceServerConnectionStatus ConnectionStatus { get; }
+    Task<RaceOperationResult<RaceRoomProgressState>> ResetProgressAsync(long packageRevision, string runId, CancellationToken cancellationToken);
+    Task<RaceOperationResult<RaceRoomProgressState>> ReportStartAsync(RaceRunStartReport report, CancellationToken cancellationToken);
+    Task<RaceOperationResult<RaceRoomProgressState>> ReportSplitAsync(RaceSplitReport report, CancellationToken cancellationToken);
+    Task<RaceOperationResult<RaceRoomState>> ReportDeathAsync(RaceDeathReport report, CancellationToken cancellationToken);
+}
 
-    private readonly RaceClientSession session;
-    private readonly Action<string> logInfo;
+/// <summary>One reset barrier per run. Progress is ordered; death notifications cannot hold up splits.</summary>
+internal sealed class RaceProgressTransport : IDisposable, IAsyncDisposable
+{
+    private const int MaxAttempts = 4;
+    private readonly IRaceProgressSession session;
+    private readonly Action<string> logDebug;
     private readonly Action<Exception, string> logError;
-    private readonly TimeProvider timeProvider;
-    private readonly Channel<ProgressUpload> uploads = Channel.CreateUnbounded<ProgressUpload>(
-        new UnboundedChannelOptions { SingleReader = true, SingleWriter = true });
-    private readonly CancellationTokenSource cancellation = new();
-    private readonly HashSet<string> reportedProgressKeys = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Task pump;
-    private long activePackageRevision;
-    private string activeRunId = string.Empty;
+    private readonly TimeProvider clock;
+    private readonly object sync = new();
+    private Run? active;
+    private Task pump = Task.CompletedTask;
     private bool disposed;
 
-    public RaceProgressTransport(
-        RaceClientSession session,
-        Action<string> logInfo,
-        Action<Exception, string> logError,
-        TimeProvider? timeProvider = null)
+    public RaceProgressTransport(IRaceProgressSession session, Action<string> logDebug,
+        Action<Exception, string> logError, TimeProvider? timeProvider = null)
     {
         this.session = session;
-        this.logInfo = logInfo;
+        this.logDebug = logDebug;
         this.logError = logError;
-        this.timeProvider = timeProvider ?? TimeProvider.System;
-        pump = Task.Run(() => DrainAsync(cancellation.Token));
+        clock = timeProvider ?? TimeProvider.System;
+    }
+
+    private sealed record Submission(string? Key, string Operation, Func<CancellationToken, Task<Reply>> Send);
+    private enum SendOutcome { Acknowledged, Rejected, RetryLater }
+    private readonly record struct Reply(bool Succeeded, string ErrorCode, string Message)
+    {
+        public static async Task<Reply> From<T>(Task<RaceOperationResult<T>> request)
+        {
+            var result = await request.ConfigureAwait(false);
+            return new(result.Succeeded, result.ErrorCode, result.Message);
+        }
+    }
+
+    private sealed class Run(RaceRoomState room, string nickname)
+    {
+        public string Id { get; } = Guid.NewGuid().ToString("N");
+        public string RoomCode { get; } = room.RoomCode;
+        public string InstanceId { get; } = room.InstanceId;
+        public long Revision { get; } = room.PackageRevision;
+        public string Nickname { get; } = nickname;
+        public CancellationTokenSource Lifetime { get; } = new();
+        public TaskCompletionSource Prepared { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public Channel<Submission> Progress { get; } = Channel.CreateUnbounded<Submission>(new() { SingleReader = true });
+        public Channel<Submission> Deaths { get; } = Channel.CreateUnbounded<Submission>(new() { SingleReader = true });
+        public ConcurrentDictionary<string, byte> Scheduled { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+        public bool Matches(string roomCode, string player) => RoomCode == roomCode &&
+            string.Equals(Nickname, player, StringComparison.OrdinalIgnoreCase);
+
+        public void Queue(Submission item)
+        {
+            if (item.Key is not null && !Scheduled.TryAdd(item.Key, 0)) return;
+            if (!Progress.Writer.TryWrite(item) && item.Key is not null) Scheduled.TryRemove(item.Key, out _);
+        }
     }
 
     public bool RequiresReset(RaceRoomState state)
     {
-        return Volatile.Read(ref activePackageRevision) != state.PackageRevision ||
-            string.IsNullOrWhiteSpace(Volatile.Read(ref activeRunId));
+        lock (sync) return active is null || !state.MatchesPackage(active.RoomCode, active.InstanceId, active.Revision);
     }
 
-    public void Reset(RaceRoomState state, string nickname)
+    public Task Reset(RaceRoomState state, string nickname, Func<CancellationToken, Task<bool>>? prepare = null)
     {
-        Volatile.Write(ref activePackageRevision, state.PackageRevision);
-        Volatile.Write(ref activeRunId, Guid.NewGuid().ToString("N"));
-        reportedProgressKeys.Clear();
-        uploads.Writer.TryWrite(ProgressUpload.ForReset(
-            new RaceProgressResetRequest(
-                state.RoomCode,
-                nickname,
-                state.PackageRevision,
-                Volatile.Read(ref activeRunId))));
+        lock (sync)
+        {
+            if (disposed) return Task.CompletedTask;
+            // Applying the host route and installing its world both reset the local timer.
+            // Before the countdown they initialize one run, even if the first request is still pending.
+            if (state.ScheduledStartUtc is null && active is { } current &&
+                state.MatchesPackage(current.RoomCode, current.InstanceId, current.Revision) &&
+                string.Equals(nickname, current.Nickname, StringComparison.OrdinalIgnoreCase))
+                return current.Prepared.Task;
+            ClearLocked();
+            var next = new Run(state, nickname);
+            active = next;
+            Task previous = pump;
+            pump = Task.Run(async () =>
+            {
+                try
+                {
+                    await previous.ConfigureAwait(false);
+                    await PumpAsync(next, prepare).ConfigureAwait(false);
+                }
+                finally { next.Prepared.TrySetResult(); }
+            });
+            return next.Prepared.Task;
+        }
     }
 
     public void Clear()
     {
-        Volatile.Write(ref activePackageRevision, 0);
-        Volatile.Write(ref activeRunId, string.Empty);
-        reportedProgressKeys.Clear();
+        lock (sync) ClearLocked();
     }
 
-    public void QueueReports(
-        string roomCode,
-        string nickname,
-        IReadOnlyList<SplitStatusSnapshot> statuses,
-        bool runStarted)
+    private void ClearLocked()
     {
-        long packageRevision = Volatile.Read(ref activePackageRevision);
-        string runId = Volatile.Read(ref activeRunId);
-        if (packageRevision <= 0 || string.IsNullOrWhiteSpace(runId))
+        var old = active;
+        active = null;
+        if (old is null) return;
+        old.Progress.Writer.TryComplete();
+        old.Deaths.Writer.TryComplete();
+        old.Lifetime.Cancel();
+    }
+
+    private Run? GetRun(string roomCode, string nickname)
+    {
+        lock (sync)
+            return active is { Revision: > 0 } run && run.Matches(roomCode, nickname) && session.IsInRoom ? run : null;
+    }
+
+    public void QueueReports(string roomCode, string nickname, IReadOnlyList<SplitStatusSnapshot> statuses, bool runStarted)
+    {
+        var run = GetRun(roomCode, nickname);
+        if (run is null) return;
+        DateTimeOffset now = clock.GetUtcNow();
+        if (runStarted)
         {
-            return;
+            var start = new RaceRunStartReport(roomCode, nickname, now) { PackageRevision = run.Revision, RunId = run.Id };
+            run.Queue(new("start", "start", token => Reply.From(session.ReportStartAsync(start, token))));
         }
-
-        DateTimeOffset reportedAtUtc = timeProvider.GetUtcNow();
-        if (runStarted && reportedProgressKeys.Add(StartProgressKey))
+        foreach (var item in RaceSplitReportFactory.CreateProgressReports(roomCode, nickname, statuses, now))
         {
-            uploads.Writer.TryWrite(ProgressUpload.ForStart(new RaceRunStartReport(
-                roomCode,
-                nickname,
-                reportedAtUtc)
-            {
-                PackageRevision = packageRevision,
-                RunId = runId
-            }));
-        }
-
-        foreach (RaceSplitReport report in RaceSplitReportFactory.CreateProgressReports(
-                     roomCode,
-                     nickname,
-                     statuses,
-                     reportedAtUtc))
-        {
-            string progressKey = RaceSplitReportFactory.CreateProgressKey(report);
-            if (!reportedProgressKeys.Add(progressKey))
-            {
-                continue;
-            }
-
-            uploads.Writer.TryWrite(ProgressUpload.ForSplit(report with
-            {
-                PackageRevision = packageRevision,
-                RunId = runId
-            }));
+            var split = item with { PackageRevision = run.Revision, RunId = run.Id };
+            run.Queue(new(RaceSplitReportFactory.CreateProgressKey(split), "split",
+                token => Reply.From(session.ReportSplitAsync(split, token))));
         }
     }
 
     public void QueueDeath(string roomCode, string nickname, string deathMessage)
     {
-        long packageRevision = Volatile.Read(ref activePackageRevision);
-        string runId = Volatile.Read(ref activeRunId);
-        if (!session.IsInRoom ||
-            packageRevision <= 0 ||
-            string.IsNullOrWhiteSpace(runId) ||
-            string.IsNullOrWhiteSpace(roomCode) ||
-            string.IsNullOrWhiteSpace(nickname))
+        var run = GetRun(roomCode, nickname);
+        if (run is null) return;
+        var death = new RaceDeathReport(roomCode, nickname, clock.GetUtcNow(), deathMessage)
         {
-            return;
-        }
-
-        uploads.Writer.TryWrite(ProgressUpload.ForDeath(new RaceDeathReport(
-            roomCode,
-            nickname,
-            timeProvider.GetUtcNow(),
-            deathMessage)
-        {
-            PackageRevision = packageRevision,
-            RunId = runId
-        }));
+            EventId = Guid.NewGuid(),
+            PackageRevision = run.Revision,
+            RunId = run.Id
+        };
+        run.Deaths.Writer.TryWrite(new(null, "death", token => Reply.From(session.ReportDeathAsync(death, token))));
     }
 
-    private async Task DrainAsync(CancellationToken cancellationToken)
+    private async Task PumpAsync(Run run, Func<CancellationToken, Task<bool>>? prepare)
     {
+        CancellationToken token = run.Lifetime.Token;
         try
         {
-            await foreach (ProgressUpload upload in uploads.Reader.ReadAllAsync(cancellationToken))
-            {
-                await SendWithRetryAsync(upload, cancellationToken).ConfigureAwait(false);
-            }
+            token.ThrowIfCancellationRequested();
+            if (prepare is not null && !await prepare(token).ConfigureAwait(false)) return;
+            run.Prepared.TrySetResult();
+            var reset = new Submission(null, "reset", ct => Reply.From(session.ResetProgressAsync(run.Revision, run.Id, ct)));
+            if (await SendAsync(reset, token).ConfigureAwait(false) != SendOutcome.Acknowledged) return;
+            await Task.WhenAll(DrainAsync(run, run.Progress.Reader, token), DrainAsync(run, run.Deaths.Reader, token)).ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception ex) { logError(ex, "Race progress processing failed."); }
+        finally
         {
+            lock (sync)
+            {
+                if (ReferenceEquals(active, run)) active = null;
+                run.Lifetime.Dispose();
+            }
         }
     }
 
-    private async Task SendWithRetryAsync(
-        ProgressUpload upload,
-        CancellationToken cancellationToken)
+    private async Task DrainAsync(Run run, ChannelReader<Submission> queue, CancellationToken token)
     {
-        int retryCount = 0;
-        while (!cancellationToken.IsCancellationRequested && IsCurrent(upload))
+        await foreach (Submission item in queue.ReadAllAsync(token).ConfigureAwait(false))
         {
+            // A future status snapshot includes already reported splits. Keep permanent rejections
+            // in the same deduplication set as acknowledgements until this run ends.
+            if (await SendAsync(item, token).ConfigureAwait(false) == SendOutcome.RetryLater && item.Key is not null)
+                run.Scheduled.TryRemove(item.Key, out _);
+        }
+    }
+
+    internal static bool Retryable(string code) =>
+        code is RaceErrors.RaceNotStarted or RaceErrors.PlayersNotReady or RaceErrors.ServerCapacity;
+
+    private async Task<SendOutcome> SendAsync(Submission item, CancellationToken token)
+    {
+        for (int attempt = 1; ; attempt++)
+        {
+            token.ThrowIfCancellationRequested();
+            if (!session.IsInRoom) return SendOutcome.Rejected;
+            while (session.ConnectionStatus is RaceServerConnectionStatus.Reconnecting or RaceServerConnectionStatus.Connecting)
+                await Task.Delay(TimeSpan.FromMilliseconds(250), clock, token).ConfigureAwait(false);
+            if (!session.IsInRoom) return SendOutcome.Rejected;
             try
             {
-                RaceProgressSendResult result = await SendAsync(upload, cancellationToken).ConfigureAwait(false);
-                if (result is RaceProgressSendResult.Accepted or RaceProgressSendResult.Obsolete)
+                Reply reply = await item.Send(token).ConfigureAwait(false);
+                if (reply.Succeeded) return SendOutcome.Acknowledged;
+                if (!Retryable(reply.ErrorCode))
                 {
-                    return;
+                    logDebug($"Race {item.Operation} rejected: {reply.ErrorCode}; {reply.Message}");
+                    return SendOutcome.Rejected;
+                }
+                if (attempt == MaxAttempts)
+                {
+                    logError(new InvalidOperationException(reply.Message), $"Race {item.Operation} was not accepted.");
+                    return SendOutcome.RetryLater;
                 }
             }
-            catch (Exception ex) when (IsConnectionExitException(ex))
-            {
-                logInfo("Race progress upload will retry: " + ex.Message);
-            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
             catch (Exception ex)
             {
-                logError(ex, "Race progress upload failed and will retry.");
+                bool transient = ex is IOException or HttpRequestException or TimeoutException or
+                    OperationCanceledException or InvalidOperationException;
+                if (attempt == MaxAttempts || !transient)
+                {
+                    logError(ex, $"Race {item.Operation} upload failed.");
+                    return transient ? SendOutcome.RetryLater : SendOutcome.Rejected;
+                }
             }
-
-            int delaySeconds = Math.Min(1 << Math.Min(retryCount, 5), 30);
-            retryCount++;
-            await Task.Delay(TimeSpan.FromSeconds(delaySeconds), cancellationToken).ConfigureAwait(false);
+            logDebug($"Retrying Race {item.Operation} upload after attempt {attempt}.");
+            await Task.Delay(TimeSpan.FromSeconds(1 << (attempt - 1)), clock, token).ConfigureAwait(false);
         }
     }
 
-    private async Task<RaceProgressSendResult> SendAsync(
-        ProgressUpload upload,
-        CancellationToken cancellationToken)
+    public Task StopAsync()
     {
-        switch (upload)
+        lock (sync)
         {
-            case ProgressUpload.Reset reset:
-            {
-                RaceOperationResult<RaceRoomProgressState> result = await session.ResetProgressAsync(
-                    reset.Request.PackageRevision,
-                    reset.Request.RunId,
-                    cancellationToken).ConfigureAwait(false);
-                return Classify(result.Succeeded, result.ErrorCode, result.Message, "reset progress");
-            }
-            case ProgressUpload.Start start:
-            {
-                RaceOperationResult<RaceRoomProgressState> result = await session.ReportStartAsync(
-                    start.Report,
-                    cancellationToken).ConfigureAwait(false);
-                return Classify(result.Succeeded, result.ErrorCode, result.Message, "start report");
-            }
-            case ProgressUpload.Split split:
-            {
-                RaceOperationResult<RaceRoomProgressState> result = await session.ReportSplitAsync(
-                    split.Report,
-                    cancellationToken).ConfigureAwait(false);
-                return Classify(result.Succeeded, result.ErrorCode, result.Message, "split report");
-            }
-            case ProgressUpload.Death death:
-            {
-                RaceOperationResult<RaceRoomState> result = await session.ReportDeathAsync(
-                    death.Report,
-                    cancellationToken).ConfigureAwait(false);
-                return Classify(result.Succeeded, result.ErrorCode, result.Message, "death report");
-            }
-            default:
-                throw new NotSupportedException($"Unsupported Race progress upload {upload.GetType().Name}.");
+            ClearLocked();
+            return pump;
         }
     }
 
-    private RaceProgressSendResult Classify(
-        bool succeeded,
-        string errorCode,
-        string message,
-        string operation)
+    public ValueTask DisposeAsync()
     {
-        if (succeeded)
+        lock (sync)
         {
-            return RaceProgressSendResult.Accepted;
+            disposed = true;
+            ClearLocked();
+            return new(pump);
         }
-
-        logInfo($"Race {operation} rejected. Error={errorCode} Message={message}.");
-        return RaceProgressSendResult.Obsolete;
     }
 
-    private bool IsCurrent(ProgressUpload upload)
-    {
-        return session.IsInRoom &&
-            upload.PackageRevision == Volatile.Read(ref activePackageRevision) &&
-            string.Equals(upload.RunId, Volatile.Read(ref activeRunId), StringComparison.Ordinal);
-    }
-
-    private static bool IsConnectionExitException(Exception exception)
-    {
-        return exception is InvalidOperationException or HttpRequestException or
-            OperationCanceledException or TimeoutException or ObjectDisposedException;
-    }
-
-    public void Dispose()
-    {
-        if (disposed)
-        {
-            return;
-        }
-
-        disposed = true;
-        uploads.Writer.TryComplete();
-        cancellation.Cancel();
-        try
-        {
-            pump.Wait(DisposeTimeout);
-        }
-        catch (AggregateException ex) when (ex.InnerExceptions.All(static item => item is OperationCanceledException))
-        {
-        }
-
-        cancellation.Dispose();
-    }
-
-    private abstract record ProgressUpload
-    {
-        public abstract long PackageRevision { get; }
-
-        public abstract string RunId { get; }
-
-        public sealed record Reset(RaceProgressResetRequest Request) : ProgressUpload
-        {
-            public override long PackageRevision => Request.PackageRevision;
-
-            public override string RunId => Request.RunId;
-        }
-
-        public sealed record Start(RaceRunStartReport Report) : ProgressUpload
-        {
-            public override long PackageRevision => Report.PackageRevision;
-
-            public override string RunId => Report.RunId;
-        }
-
-        public sealed record Split(RaceSplitReport Report) : ProgressUpload
-        {
-            public override long PackageRevision => Report.PackageRevision;
-
-            public override string RunId => Report.RunId;
-        }
-
-        public sealed record Death(RaceDeathReport Report) : ProgressUpload
-        {
-            public override long PackageRevision => Report.PackageRevision;
-
-            public override string RunId => Report.RunId;
-        }
-
-        public static ProgressUpload ForReset(RaceProgressResetRequest request) => new Reset(request);
-
-        public static ProgressUpload ForStart(RaceRunStartReport report) => new Start(report);
-
-        public static ProgressUpload ForSplit(RaceSplitReport report) => new Split(report);
-
-        public static ProgressUpload ForDeath(RaceDeathReport report) => new Death(report);
-    }
-
-    private enum RaceProgressSendResult
-    {
-        Accepted,
-        Obsolete
-    }
+    public void Dispose() => _ = DisposeAsync();
 }

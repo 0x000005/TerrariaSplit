@@ -4,9 +4,8 @@ namespace TerrariaSplit.Infrastructure;
 
 public sealed record AppLogOptions
 {
-    public string FilePath { get; init; } = Path.Combine(AppContext.BaseDirectory, "terrariasplit.log");
-    public string FallbackDirectory { get; init; } = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "TerrariaSplit");
+    public string FilePath { get; init; } = AppContextRuntimeDataPaths.Default.LogPath;
+    public string FallbackDirectory { get; init; } = Path.Combine(Path.GetTempPath(), "TerrariaSplit", Environment.UserName);
     public LogLevel MinimumLevel { get; init; } = LogLevel.Error;
     public TimeSpan RecentWindow { get; init; } = TimeSpan.FromSeconds(60);
     public int RecentByteLimit { get; init; } = 8 * 1024 * 1024;

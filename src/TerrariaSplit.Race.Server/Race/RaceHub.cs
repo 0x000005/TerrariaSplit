@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.Extensions.Logging;
 using TerrariaSplit.Race.Contracts;
@@ -7,29 +6,28 @@ namespace TerrariaSplit.Race.Server;
 
 public sealed class RaceHub : Hub
 {
-    private static readonly ConcurrentDictionary<string, RaceConnectionIdentity> Connections = new();
-    private static readonly ConcurrentDictionary<string, string> PlayerConnections = new(StringComparer.OrdinalIgnoreCase);
     private readonly RaceRoomManager rooms;
-    private readonly RaceWorldUploadCoordinator worldUploads;
+    private readonly RaceRoomLifetime lifetime;
     private readonly ILogger<RaceHub> logger;
 
     public RaceHub(
         RaceRoomManager rooms,
-        RaceWorldUploadCoordinator worldUploads,
+        RaceRoomLifetime lifetime,
         ILogger<RaceHub> logger)
     {
         this.rooms = rooms;
-        this.worldUploads = worldUploads;
+        this.lifetime = lifetime;
         this.logger = logger;
     }
+
+    private string BoundInstance(string nickname) => lifetime.BoundInstance(Context.ConnectionId, nickname);
 
     public async Task<RaceOperationResult<RaceRoomState>> CreateRoom(RaceRoomCreateRequest request)
     {
         RaceOperationResult<RaceRoomState> result = rooms.CreateRoom(request);
         if (result.Succeeded && result.Value is RaceRoomState state)
         {
-            await Groups.AddToGroupAsync(Context.ConnectionId, state.RoomCode);
-            AttachConnection(Context.ConnectionId, state.RoomCode, request.Nickname);
+            await lifetime.AttachAsync(Context.ConnectionId, state, request.Nickname);
             await BroadcastRosterAsync(state, RaceRoomStateUpdateKind.RoomCreated, request.Nickname);
         }
 
@@ -42,8 +40,7 @@ public sealed class RaceHub : Hub
         RaceOperationResult<RaceRoomState> result = rooms.JoinRoom(request);
         if (result.Succeeded && result.Value is RaceRoomState state)
         {
-            await Groups.AddToGroupAsync(Context.ConnectionId, state.RoomCode);
-            AttachConnection(Context.ConnectionId, state.RoomCode, request.Nickname);
+            await lifetime.AttachAsync(Context.ConnectionId, state, request.Nickname);
             await BroadcastRosterAsync(state, RaceRoomStateUpdateKind.PlayerJoined, request.Nickname);
         }
 
@@ -58,7 +55,8 @@ public sealed class RaceHub : Hub
 
     public async Task<RaceOperationResult<RaceRoomState>> UpdatePreparationStatus(RacePreparationStatusRequest request)
     {
-        RaceOperationResult<RaceRoomState> result = rooms.UpdatePreparationStatus(request);
+        RaceOperationResult<RaceRoomState> result =
+            rooms.UpdatePreparationStatus(request, BoundInstance(request.Nickname));
         await BroadcastRosterIfSucceededAsync(result, RaceRoomStateUpdateKind.WorldReadyChanged, request.Nickname);
         LogResult(
             "preparation-status",
@@ -70,7 +68,8 @@ public sealed class RaceHub : Hub
 
     public async Task<RaceOperationResult<RaceRoomState>> SetPlayerReady(RacePlayerReadyRequest request)
     {
-        RaceOperationResult<RaceRoomState> result = rooms.SetPlayerReady(request);
+        RaceOperationResult<RaceRoomState> result =
+            rooms.SetPlayerReady(request, BoundInstance(request.Nickname));
         await BroadcastRosterIfSucceededAsync(result, RaceRoomStateUpdateKind.PlayerReadyChanged, request.Nickname);
         LogResult("player-ready", result, request.RoomCode, request.Nickname);
         return result;
@@ -78,14 +77,15 @@ public sealed class RaceHub : Hub
 
     public async Task<RaceOperationResult<RaceRoomProgressState>> ReportSplit(RaceSplitReport report)
     {
-        RaceOperationResult<RaceRoomState> result = rooms.ReportSplit(report, out RaceGroupCompleted? completedGroup);
+        RaceOperationResult<RaceRoomState> result =
+            rooms.ReportSplit(report, out RaceGroupCompleted? completedGroup, BoundInstance(report.Nickname));
         RaceOperationResult<RaceRoomProgressState> progressResult = CreateProgressResult(result);
         if (progressResult.Succeeded && progressResult.Value is RaceRoomProgressState progress)
         {
             await BroadcastProgressAsync(progress);
             if (completedGroup is not null)
             {
-                await Clients.Group(progress.RoomCode).SendAsync("RaceGroupCompleted", completedGroup);
+                await Clients.Group(progress.InstanceId).SendAsync("RaceGroupCompleted", completedGroup);
             }
         }
 
@@ -95,7 +95,8 @@ public sealed class RaceHub : Hub
 
     public async Task<RaceOperationResult<RaceRoomProgressState>> ReportStart(RaceRunStartReport report)
     {
-        RaceOperationResult<RaceRoomState> result = rooms.ReportStart(report);
+        RaceOperationResult<RaceRoomState> result =
+            rooms.ReportStart(report, BoundInstance(report.Nickname));
         RaceOperationResult<RaceRoomProgressState> progressResult = CreateProgressResult(result);
         if (progressResult.Succeeded && progressResult.Value is RaceRoomProgressState progress)
         {
@@ -109,10 +110,10 @@ public sealed class RaceHub : Hub
     public async Task<RaceOperationResult<RaceRoomState>> ReportDeath(RaceDeathReport report)
     {
         RaceOperationResult<RaceRoomState> result =
-            rooms.ReportDeath(report, out RacePlayerDied? playerDied);
+            rooms.ReportDeath(report, out RacePlayerDied? playerDied, BoundInstance(report.Nickname));
         if (result.Succeeded && playerDied is not null)
         {
-            await Clients.Group(playerDied.RoomCode).SendAsync("RacePlayerDied", playerDied);
+            await Clients.Group(result.Value!.InstanceId).SendAsync("RacePlayerDied", playerDied);
         }
 
         LogResult("player-death", result, report.RoomCode, report.Nickname);
@@ -121,7 +122,8 @@ public sealed class RaceHub : Hub
 
     public async Task<RaceOperationResult<RaceRoomState>> StartRace(RaceHostActionRequest request)
     {
-        RaceOperationResult<RaceRoomState> result = rooms.StartRace(request);
+        RaceOperationResult<RaceRoomState> result =
+            rooms.StartRace(request, BoundInstance(request.Nickname));
         await BroadcastRosterIfSucceededAsync(result, RaceRoomStateUpdateKind.RaceStarting, request.Nickname);
         LogResult("start-race", result, request.RoomCode, request.Nickname);
         return result;
@@ -129,10 +131,11 @@ public sealed class RaceHub : Hub
 
     public async Task<RaceOperationResult<RaceRoomState>> RestartRace(RaceHostActionRequest request)
     {
-        RaceOperationResult<RaceRoomState> result = rooms.RestartRace(request);
+        RaceOperationResult<RaceRoomState> result =
+            rooms.RestartRace(request, BoundInstance(request.Nickname));
         if (result.Succeeded && result.Value is RaceRoomState state)
         {
-            await Clients.Group(state.RoomCode).SendAsync(
+            await Clients.Group(state.InstanceId).SendAsync(
                 "RacePackageChanged",
                 new RacePackageChanged(
                     state,
@@ -147,18 +150,19 @@ public sealed class RaceHub : Hub
 
     public async Task<RaceOperationResult<RaceRoomProgressState>> ResetProgress(RaceProgressResetRequest request)
     {
-        RaceOperationResult<RaceRoomState> result = rooms.ResetPlayerProgress(request);
+        RaceOperationResult<RaceRoomState> result =
+            rooms.ResetPlayerProgress(request, out bool changed, BoundInstance(request.Nickname));
         RaceOperationResult<RaceRoomProgressState> progressResult = CreateProgressResult(result);
-        if (progressResult.Succeeded && progressResult.Value is RaceRoomProgressState progress)
+        if (changed && progressResult.Succeeded && progressResult.Value is RaceRoomProgressState progress)
         {
             await BroadcastProgressAsync(progress);
-            await Clients.Group(progress.RoomCode).SendAsync(
+            await Clients.Group(progress.InstanceId).SendAsync(
                 "RacePlayerProgressReset",
                 new RacePlayerProgressReset(
                     progress.RoomCode,
                     progress.PackageRevision,
                     request.RunId,
-                    request.Nickname));
+                    request.Nickname) { InstanceId = progress.InstanceId });
         }
 
         LogResult("reset-progress", result, request.RoomCode, request.Nickname);
@@ -167,12 +171,11 @@ public sealed class RaceHub : Hub
 
     public async Task<RaceOperationResult<RaceRoomState>> CloseRoom(string roomCode, string nickname)
     {
-        RaceOperationResult<RaceRoomState> result = rooms.CloseRoom(roomCode, nickname);
-        await BroadcastRosterIfSucceededAsync(result, RaceRoomStateUpdateKind.RoomClosed, nickname);
+        RaceOperationResult<RaceRoomState> result =
+            rooms.CloseRoom(roomCode, nickname, BoundInstance(nickname));
         if (result.Succeeded && result.Value is RaceRoomState state)
         {
-            await DetachRoomConnectionsAsync(state.RoomCode);
-            await worldUploads.DeleteRoomAsync(state.RoomCode);
+            await lifetime.CloseAsync(state, nickname);
         }
 
         LogResult("close-room", result, roomCode, nickname);
@@ -181,17 +184,16 @@ public sealed class RaceHub : Hub
 
     public async Task<RaceOperationResult<RaceRoomState>> LeaveRoom(string roomCode, string nickname)
     {
-        DetachConnection(Context.ConnectionId, out _);
-        await Groups.RemoveFromGroupAsync(Context.ConnectionId, roomCode);
-        RaceOperationResult<RaceRoomState> result = rooms.LeaveRoom(roomCode, nickname);
-        RaceRoomStateUpdateKind kind = result.Value?.Status == RaceRoomStatus.Closed
-            ? RaceRoomStateUpdateKind.RoomClosed
-            : RaceRoomStateUpdateKind.PlayerLeft;
-        await BroadcastRosterIfSucceededAsync(result, kind, nickname);
-        if (result.Succeeded && result.Value is RaceRoomState { Status: RaceRoomStatus.Closed } state)
+        RaceOperationResult<RaceRoomState> result =
+            rooms.LeaveRoom(roomCode, nickname, BoundInstance(nickname));
+        if (result.Value is {} state)
         {
-            await DetachRoomConnectionsAsync(state.RoomCode);
-            await worldUploads.DeleteRoomAsync(state.RoomCode);
+            if (state.Status == RaceRoomStatus.Closed) await lifetime.CloseAsync(state, nickname);
+            else
+            {
+                await lifetime.DetachAsync(state, nickname);
+                await BroadcastRosterAsync(state, RaceRoomStateUpdateKind.PlayerLeft, nickname);
+            }
         }
 
         LogResult("leave-room", result, roomCode, nickname);
@@ -200,20 +202,15 @@ public sealed class RaceHub : Hub
 
     public async Task<RaceOperationResult<RaceRoomState>> KickPlayer(RacePlayerKickRequest request)
     {
-        RaceOperationResult<RaceRoomState> result = rooms.KickPlayer(request);
+        RaceOperationResult<RaceRoomState> result =
+            rooms.KickPlayer(request, BoundInstance(request.Nickname));
         if (result.Succeeded && result.Value is RaceRoomState state)
         {
-            foreach ((string connectionId, RaceConnectionIdentity identity) in Connections.ToArray())
-            {
-                if (string.Equals(identity.RoomCode, request.RoomCode, StringComparison.OrdinalIgnoreCase) &&
-                    string.Equals(identity.Nickname, request.TargetNickname, StringComparison.OrdinalIgnoreCase))
-                {
-                    await Groups.RemoveFromGroupAsync(connectionId, state.RoomCode);
-                    DetachConnection(connectionId, out _);
-                }
-            }
-
-            await BroadcastRosterAsync(state, RaceRoomStateUpdateKind.PlayerKicked, request.TargetNickname);
+            // The removed player also needs the final roster to release the local world lock.
+            var removed = await lifetime.DetachAsync(state, request.TargetNickname);
+            var update = new RaceRosterChanged(RaceRoomStateUpdateKind.PlayerKicked, state, NormalizeLogText(request.TargetNickname));
+            await Task.WhenAll(Clients.Group(state.InstanceId).SendAsync("RaceRosterChanged", update),
+                Clients.Clients(removed).SendAsync("RaceRosterChanged", update));
         }
 
         LogResult("kick-player", result, request.RoomCode, request.TargetNickname);
@@ -225,8 +222,7 @@ public sealed class RaceHub : Hub
         RaceOperationResult<RaceRoomState> result = rooms.ResumeRoom(roomCode, nickname);
         if (result.Succeeded && result.Value is RaceRoomState state)
         {
-            await Groups.AddToGroupAsync(Context.ConnectionId, state.RoomCode);
-            AttachConnection(Context.ConnectionId, state.RoomCode, nickname);
+            await lifetime.AttachAsync(Context.ConnectionId, state, nickname);
             await BroadcastRosterAsync(state, RaceRoomStateUpdateKind.RoomResumed, nickname);
         }
 
@@ -234,26 +230,23 @@ public sealed class RaceHub : Hub
         return result;
     }
 
-    public override async Task OnDisconnectedAsync(Exception? exception)
+    public async Task<RaceOperationResult<RaceRoomState>> ResumeRoomWithCompatibility(RaceRoomJoinRequest request)
     {
-        if (DetachConnection(Context.ConnectionId, out RaceConnectionIdentity? identity) && identity is not null)
+        RaceOperationResult<RaceRoomState> result = rooms.ResumeRoomWithCompatibility(request);
+        if (result.Succeeded && result.Value is RaceRoomState state)
         {
-            logger.LogInformation(
-                "Race connection dropped. Room={RoomCode} Nickname={Nickname}",
-                NormalizeLogText(identity.RoomCode),
-                NormalizeLogText(identity.Nickname));
-
-            RaceOperationResult<RaceRoomState> result = rooms.DisconnectPlayer(identity.RoomCode, identity.Nickname);
-            if (result.Succeeded && result.Value is RaceRoomState state)
-            {
-                await BroadcastRosterAsync(state, RaceRoomStateUpdateKind.PlayerConnectionChanged, identity.Nickname);
-            }
-            else
-            {
-                LogResult("disconnect-leave", result, identity.RoomCode, identity.Nickname);
-            }
+            await lifetime.AttachAsync(Context.ConnectionId, state, request.Nickname);
+            await BroadcastRosterAsync(state, RaceRoomStateUpdateKind.RoomResumed, request.Nickname);
         }
 
+        LogResult("resume-room", result, request.RoomCode, request.Nickname);
+        return result;
+    }
+
+    public override async Task OnDisconnectedAsync(Exception? exception)
+    {
+        if (lifetime.Disconnected(Context.ConnectionId, out string nickname) is { } state)
+            await BroadcastRosterAsync(state, RaceRoomStateUpdateKind.PlayerConnectionChanged, nickname);
         await base.OnDisconnectedAsync(exception);
     }
 
@@ -274,50 +267,14 @@ public sealed class RaceHub : Hub
         string actorNickname = "")
     {
         return Clients
-            .Group(state.RoomCode)
+            .Group(state.InstanceId)
             .SendAsync("RaceRosterChanged", new RaceRosterChanged(kind, state, NormalizeLogText(actorNickname)));
     }
 
     private Task BroadcastProgressAsync(RaceRoomProgressState progress)
     {
-        return Clients.Group(progress.RoomCode).SendAsync("RaceProgressChanged", new RaceProgressChanged(progress));
+        return Clients.Group(progress.InstanceId).SendAsync("RaceProgressChanged", new RaceProgressChanged(progress));
     }
-
-    private async Task DetachRoomConnectionsAsync(string roomCode)
-    {
-        foreach ((string connectionId, RaceConnectionIdentity identity) in Connections.ToArray())
-        {
-            if (!string.Equals(identity.RoomCode, roomCode, StringComparison.OrdinalIgnoreCase))
-            {
-                continue;
-            }
-
-            await Groups.RemoveFromGroupAsync(connectionId, roomCode);
-            DetachConnection(connectionId, out _);
-        }
-    }
-
-    private static void AttachConnection(string connectionId, string roomCode, string nickname)
-    {
-        var identity = new RaceConnectionIdentity(roomCode.Trim(), nickname.Trim());
-        Connections[connectionId] = identity;
-        PlayerConnections[CreatePlayerConnectionKey(identity)] = connectionId;
-    }
-
-    private static bool DetachConnection(string connectionId, out RaceConnectionIdentity? identity)
-    {
-        if (!Connections.TryRemove(connectionId, out identity) || identity is null)
-        {
-            return false;
-        }
-
-        string key = CreatePlayerConnectionKey(identity);
-        return ((ICollection<KeyValuePair<string, string>>)PlayerConnections)
-            .Remove(new KeyValuePair<string, string>(key, connectionId));
-    }
-
-    private static string CreatePlayerConnectionKey(RaceConnectionIdentity identity) =>
-        identity.RoomCode + "\n" + identity.Nickname;
 
     private static RaceOperationResult<RaceRoomProgressState> CreateProgressResult(
         RaceOperationResult<RaceRoomState> result)
@@ -339,7 +296,8 @@ public sealed class RaceHub : Hub
             state.Leaderboard,
             state.LastUpdatedAtUtc)
         {
-            PackageRevision = state.PackageRevision
+            PackageRevision = state.PackageRevision,
+            InstanceId = state.InstanceId
         };
     }
 
@@ -422,5 +380,4 @@ public sealed class RaceHub : Hub
         return string.IsNullOrWhiteSpace(value) ? "-" : value.Trim();
     }
 
-    private sealed record RaceConnectionIdentity(string RoomCode, string Nickname);
 }

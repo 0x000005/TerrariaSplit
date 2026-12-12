@@ -10,7 +10,7 @@ internal static class OverlayRenderer
         OverlayRenderResources resources,
         Rectangle? clipBounds = null)
     {
-        bool animationActive = SplitCompletionAnimationRenderer.TryGetActiveAnimation(
+        bool animationActive = SplitCompletionTimeline.TryGetActiveAnimation(
             context.Settings,
             context.SplitCompletionAnimation,
             context.NowUtc,
@@ -19,10 +19,10 @@ internal static class OverlayRenderer
         bool animationVisible = animationActive &&
             animationOpacity > 0.01f &&
             context.SplitCompletionAnimation is not null;
-        TimeSpan duration = SplitCompletionAnimationRenderer.GetAnimationDuration(context.Settings);
-        bool outgoingList = animationActive && SplitCompletionAnimationRenderer.IsOutgoingListPhase(animationElapsed, duration);
+        TimeSpan duration = SplitCompletionTimeline.GetAnimationDuration(context.Settings);
+        bool outgoingList = animationActive && SplitCompletionTimeline.IsOutgoingListPhase(animationElapsed, duration);
         float listOpacity = animationActive
-            ? SplitCompletionAnimationRenderer.GetListOpacity(animationElapsed, duration)
+            ? SplitCompletionTimeline.GetListOpacity(animationElapsed, duration)
             : 1f;
         if (outgoingList)
         {

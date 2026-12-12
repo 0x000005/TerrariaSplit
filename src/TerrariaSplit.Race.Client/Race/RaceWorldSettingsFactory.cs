@@ -11,31 +11,18 @@ public static class RaceWorldSettingsFactory
             RacePlayerDifficultyCodes.ForWorldDifficulty(settings.DifficultyCode);
     }
 
-    public static bool HasActiveFilters(RaceWorldSettings settings)
-    {
-        RaceCheatSettings cheats = settings.EffectiveCheats;
-        if (!cheats.Enabled)
-        {
-            return false;
-        }
+    public static bool HasActiveFilters(RaceWorldSettings settings) =>
+        AutoCreateAdvancedFilterEligibility.IsEligible(settings.SizeCode) &&
+        EffectiveFilters(settings.EffectiveCheats, settings.HasCrimson).HasConditions;
 
-        bool advancedFiltersEligible = AutoCreateAdvancedFilterEligibility.IsEligible(
-            settings.SizeCode,
-            settings.HasCrimson,
-            settings.SpecialSeedMask,
-            settings.SecretSeeds);
-        return advancedFiltersEligible &&
-            (cheats.PyramidEnabled || (settings.HasCrimson && cheats.CrimsonEnabled) ||
-             AutoCreateItemDistance.NormalizeStarfury(cheats.StarfuryMaximumDistance) > 0 ||
-             AutoCreateItemDistance.NormalizeFinchStaff(cheats.FinchStaffMaximumDistance) > 0 ||
-             AutoCreateDungeonEntrance.EffectiveMask(cheats.DungeonEntranceMask) != 0 ||
-             AutoCreateSpawnTree.NormalizeMinimum(cheats.TreeScoreMinimum) > 0 ||
-             AutoCreateHookGem.NormalizeMask(cheats.HookGemMask) != 0 ||
-             AutoCreateJungleRouteDepth.Normalize(cheats.JungleRouteDepth) != AutoCreateJungleRouteDepth.None ||
-             AutoCreateResourceFilterItem.NormalizeMask(cheats.ResourceItemMask) != 0 ||
-             AutoCreateResourceMinimum.NormalizeLifeCrystals(cheats.LifeCrystalMinimum) > 0 ||
-             AutoCreateResourceMinimum.NormalizePotions(cheats.SpelunkerPotionMinimum) > 0 ||
-             AutoCreateResourceMinimum.NormalizePotions(cheats.FeatherfallPotionMinimum) > 0);
+    public static EffectiveSeedFilters EffectiveFilters(RaceCheatSettings options, bool hasCrimson)
+    {
+        if (!options.Enabled) return default;
+        return new EffectiveSeedFilters(options.PyramidEnabled, options.PyramidItemMask,
+            options.PyramidCoinPileMinimum, options.PyramidMaximumDepth, hasCrimson && options.CrimsonEnabled,
+            options.CrimsonDistance, options.JungleRouteDepth, options.DungeonEntranceMask, options.TreeScoreMinimum,
+            options.HookGemMask, options.StarfuryMaximumDistance, options.FinchStaffMaximumDistance,
+            options.ResourceItemMask, options.LifeCrystalMinimum, options.SpelunkerPotionMinimum, options.FeatherfallPotionMinimum);
     }
 
     public static string ToPlayerDifficulty(int difficultyCode)
@@ -73,7 +60,7 @@ public static class RaceWorldSettingsFactory
             WorldEvil = settings.HasCrimson ? AutoCreateWorldEvil.Crimson : AutoCreateWorldEvil.Corruption,
             SpecialSeeds = SpecialSeedsFromMask(settings.SpecialSeedMask),
             SecretSeeds = settings.SecretSeeds?.Trim() ?? string.Empty,
-            EnableCheats = cheats.Enabled,
+            EnableSeedFiltering = cheats.Enabled,
             EnablePyramidFilter = cheats.PyramidEnabled,
             PyramidFilterItemMask = AutoCreatePyramidFilterItem.NormalizeMask(cheats.PyramidItemMask),
             PyramidFilterCoinPileMinimum = AutoCreatePyramidCoinPileMinimum.Normalize(cheats.PyramidCoinPileMinimum),

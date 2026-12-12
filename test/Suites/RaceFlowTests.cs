@@ -2,6 +2,7 @@ using System.Text.Json;
 using TerrariaSplit.Race.Client;
 using TerrariaSplit.Race.Determinism;
 using TerrariaSplit.Race.InGame;
+using TerrariaSplit.Terraria;
 using TerrariaSplit.UI;
 
 namespace TerrariaSplit.Tests;
@@ -11,6 +12,10 @@ internal static class RaceFlowTests
     public static IEnumerable<TestCase> All()
     {
         yield return TestCase.Sync("race room journey covers preparation, synchronized start, reconnect, host restart and a fresh run", TestSuite.Flow, CompleteRoomJourney);
+        yield return TestCase.Async("race penalty retries reuse the original charge and isolate each settlement and race", TestSuite.Flow, BossPenaltyRetries);
+        yield return TestCase.Async("race transport orders progress across reset, retries lost replies and cancels stale runs", TestSuite.Flow, ProgressJourney);
+        yield return TestCase.Async("race preparation waits for cleanup before replacing jobs or disposing", TestSuite.Flow, PreparationLifetime);
+        yield return TestCase.Async("race shutdown joins a pending room exit and restores the UI even after a cleanup failure", TestSuite.Flow, RoomExit);
         yield return TestCase.Sync("race server rejects invalid identities, stale progress and unauthorized host actions", TestSuite.Flow, PermissionAndStalenessBoundaries);
         yield return TestCase.Sync("race package survives transport serialization with route, world and leaderboard intact", TestSuite.Flow, TransportRoundTrip);
         yield return TestCase.Sync("race route carries host all-icon customizations to the member and cleans its cache", TestSuite.Flow, HostAllIconsReachMember);
@@ -20,6 +25,229 @@ internal static class RaceFlowTests
         yield return TestCase.Sync("race deterministic core derives stable domains, counts events, rolls independent chances and accumulates fixed chances", TestSuite.Core, DeterministicCore);
         yield return TestCase.Async("race voice announces main and attached groups once, queues players in order and clears obsolete work", TestSuite.Flow, VoiceAnnouncementJourney);
         yield return TestCase.Sync("race rooms share a 146x rule profile across game patches and reject incompatible protocols", TestSuite.Core, TerrariaCompatibilityBoundary);
+    }
+
+    private static async Task RoomExit(CancellationToken token)
+    {
+        await using var connection = new RaceClientSession();
+        var unblocked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        List<string> order = [];
+        var room = new RaceRoomSession(connection, Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance,
+            async () => { await unblocked.Task.WaitAsync(token); order.Add("stopped"); },
+            () => { order.Add("unlock"); throw new IOException("test cleanup failure"); },
+            () => { order.Add("restored"); return Task.CompletedTask; });
+        var first = room.ExitAsync(RoomExitReason.RemoteExit);
+        Check.True(ReferenceEquals(first, room.ExitAsync(RoomExitReason.Leave)));
+        Check.True(room.Exiting);
+        var join = await room.JoinAsync("", new("0123", "member", RaceTerrariaCompatibility.Id));
+        Check.Equal("busy", join.ErrorCode);
+        var shutdown = room.StopAsync();
+        Check.False(shutdown.IsCompleted);
+        unblocked.SetResult();
+        await shutdown.WaitAsync(token);
+        Check.Sequence(new[] { "stopped", "unlock", "restored" }, order);
+    }
+
+    private static async Task PreparationLifetime(CancellationToken cancellationToken)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(10));
+        var lane = new RacePreparation(Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance, "test");
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int duplicate = 0;
+        lane.Start("first", async token =>
+        {
+            started.SetResult();
+            try { await Task.Delay(Timeout.Infinite, token); }
+            finally { await release.Task.WaitAsync(timeout.Token); }
+        });
+        await started.Task.WaitAsync(timeout.Token);
+        lane.Start("first", _ => { Interlocked.Increment(ref duplicate); return Task.CompletedTask; });
+        lane.Start("second", _ => { entered.SetResult(); return Task.CompletedTask; });
+        Check.False(entered.Task.IsCompleted);
+        release.SetResult();
+        await entered.Task.WaitAsync(timeout.Token);
+        await lane.StopAsync();
+        Check.Equal(0, duplicate);
+
+        var host = new RaceHostOperation();
+        var cleanup = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var generating = host.RunAsync(async token =>
+        {
+            try { await Task.Delay(Timeout.Infinite, token); }
+            catch (OperationCanceledException) { await cleanup.Task.WaitAsync(timeout.Token); }
+            return "cancelled";
+        }, "busy");
+        Check.Equal("busy", await host.RunAsync(_ => Task.FromResult("duplicate"), "busy"));
+        var stopping = host.StopAsync();
+        Check.False(stopping.IsCompleted);
+        cleanup.SetResult();
+        await stopping.WaitAsync(timeout.Token);
+        Check.Equal("cancelled", await generating);
+    }
+
+    private static async Task ProgressJourney(CancellationToken cancellationToken)
+    {
+        var manager = new RaceRoomManager(new InMemoryRaceRecordStore());
+        var room = Success(manager.CreateRoom(new RaceRoomCreateRequest("host", RaceTerrariaCompatibility.Id)));
+        var preparing = Success(manager.PublishWorldFile(Publish(room.RoomCode, "host", "transport")));
+        var running = preparing with { ScheduledStartUtc = DateTimeOffset.UtcNow, Status = RaceRoomStatus.Running };
+        var session = new ProgressSession(running);
+        var failures = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        await using var transport = new RaceProgressTransport(session, _ => { }, (ex, text) => failures.Enqueue(text + ex));
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(10));
+        var ready = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task first = transport.Reset(preparing, "host", token => ready.Task.WaitAsync(token));
+        Task fromWorldInstall = transport.Reset(preparing, "host");
+        Check.True(ReferenceEquals(first, fromWorldInstall));
+        var statuses = ApplicationFlowTests.CreateFinalMainStatuses(ApplicationFlowTests.CreateFinalMainRouteSettings(false), 1, null);
+        transport.QueueDeath(room.RoomCode, "host", "lost");
+        transport.QueueReports(room.RoomCode, "host", statuses, true);
+        transport.QueueReports(room.RoomCode, "host", statuses, true);
+        Check.Equal(0, session.Events.Count);
+        ready.SetResult(true);
+        await session.DeathPending.Task.WaitAsync(timeout.Token);
+        await session.FirstSplit.Task.WaitAsync(timeout.Token);
+        Check.Sequence(new[] { "reset", "start", "split" }, session.Events);
+        Check.Equal(2, session.DeathIds.Count);
+        Check.True(session.DeathIds[0] != Guid.Empty && session.DeathIds[0] == session.DeathIds[1]);
+        await transport.Reset(running, "host");
+        await session.NextRun.Task.WaitAsync(timeout.Token);
+        Check.Sequence(new[] { "reset", "start", "split", "cancel", "reset" }, session.Events);
+        Check.True(session.RunIds[0] != session.RunIds[1]);
+        Check.True(failures.IsEmpty);
+        Check.True(RaceProgressTransport.Retryable("players_not_ready"));
+        Check.False(RaceProgressTransport.Retryable("stale_run"));
+
+        var rejected = new ProgressSession(running) { RejectStart = true };
+        await using var dropped = new RaceProgressTransport(rejected, _ => { }, (ex, text) => failures.Enqueue(text + ex));
+        await dropped.Reset(running, "host");
+        dropped.QueueReports(room.RoomCode, "host", statuses, true);
+        await rejected.FirstSplit.Task.WaitAsync(timeout.Token);
+        var next = ApplicationFlowTests.CreateFinalMainStatuses(ApplicationFlowTests.CreateFinalMainRouteSettings(false), 1, 2);
+        dropped.QueueReports(room.RoomCode, "host", next, true);
+        await rejected.FinalSplit.Task.WaitAsync(timeout.Token);
+        Check.Sequence(new[] { "reset", "start", "split", "split" }, rejected.Events);
+    }
+
+    private sealed class ProgressSession(RaceRoomState room) : IRaceProgressSession
+    {
+        public bool IsInRoom => true;
+        public RaceServerConnectionStatus ConnectionStatus => RaceServerConnectionStatus.Connected;
+        public readonly TaskCompletionSource DeathPending = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public readonly TaskCompletionSource FirstSplit = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public readonly TaskCompletionSource FinalSplit = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public bool RejectStart { get; init; }
+        public readonly TaskCompletionSource NextRun = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public readonly List<Guid> DeathIds = new();
+        public readonly List<string> RunIds = new();
+        public readonly System.Collections.Concurrent.ConcurrentQueue<string> Events = new();
+        private readonly RaceRoomProgressState state = new(room.RoomCode, room.Status, [], [], room.LastUpdatedAtUtc);
+
+        public Task<RaceOperationResult<RaceRoomProgressState>> ResetProgressAsync(long revision, string id, CancellationToken token)
+        {
+            Events.Enqueue("reset");
+            RunIds.Add(id);
+            if (RunIds.Count == 2) NextRun.TrySetResult();
+            return Task.FromResult(RaceOperationResult<RaceRoomProgressState>.Success(state));
+        }
+
+        public Task<RaceOperationResult<RaceRoomProgressState>> ReportStartAsync(RaceRunStartReport report, CancellationToken token)
+        {
+            Events.Enqueue("start");
+            if (RejectStart) return Task.FromResult(RaceOperationResult<RaceRoomProgressState>.Failure(RaceErrors.InvalidRequest, "test"));
+            return Task.FromResult(RaceOperationResult<RaceRoomProgressState>.Success(state));
+        }
+
+        public Task<RaceOperationResult<RaceRoomProgressState>> ReportSplitAsync(RaceSplitReport report, CancellationToken token)
+        {
+            Events.Enqueue("split");
+            FirstSplit.TrySetResult();
+            if (report.SplitIndex == 2) FinalSplit.TrySetResult();
+            return Task.FromResult(RaceOperationResult<RaceRoomProgressState>.Success(state));
+        }
+
+        public async Task<RaceOperationResult<RaceRoomState>> ReportDeathAsync(RaceDeathReport report, CancellationToken token)
+        {
+            DeathIds.Add(report.EventId);
+            if (DeathIds.Count == 1) throw new TimeoutException("Lost response");
+            DeathPending.TrySetResult();
+            try { await Task.Delay(Timeout.Infinite, token); }
+            finally { Events.Enqueue("cancel"); }
+            return RaceOperationResult<RaceRoomState>.Success(room);
+        }
+    }
+
+    private static async Task BossPenaltyRetries(CancellationToken cancellationToken)
+    {
+        var manager = new RaceRoomManager(new InMemoryRaceRecordStore());
+        RaceRoomState room = Success(manager.CreateRoom(new RaceRoomCreateRequest("host", RaceTerrariaCompatibility.Id)));
+        RaceRoomState published = Success(manager.PublishWorldFile(Publish(room.RoomCode, "host", "penalty")));
+        RaceRoomState running = published with
+        {
+            Status = RaceRoomStatus.Running,
+            StartSequence = 1,
+            WorldSettings = published.WorldSettings! with { BossFailurePenaltyEnabled = true }
+        };
+        var settlements = new RaceCoordinator.BossPenaltySettlements();
+        string digest = running.Determinism!.CreateDigest();
+        const RaceBossPenaltyKind kind = RaceBossPenaltyKind.WallOfFlesh;
+        string first = RaceBossPenalty.CreateActionValue(kind, digest, 540_000, 7);
+        string second = RaceBossPenalty.CreateActionValue(RaceBossPenaltyKind.Twins, digest, 450_000, 8);
+        string combined = RaceBossPenalty.CreateActionValue(kind | RaceBossPenaltyKind.Twins, digest, 990_000, 10);
+        string disabled = RaceBossPenalty.CreateActionValue(RaceBossPenaltyKind.Plantera, digest, 630_000, 9);
+        var charges = new List<TimeSpan>();
+        var receipt = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task<bool> Apply(TimeSpan penalty, CancellationToken token)
+        {
+            charges.Add(penalty);
+            return receipt.Task;
+        }
+
+        RaceCoordinator.BossPenaltySettlements.Entry? Begin(RaceRoomState state, string value) =>
+            settlements.Begin(state, value, Apply, cancellationToken);
+
+        int confirmations = 0;
+        Task<TerrariaRaceWorldLockResult> Settle(RaceBossPenaltyKind bosses, string package, long id, CancellationToken token)
+        {
+            Check.Equal(kind, bosses);
+            Check.Equal(digest, package);
+            Check.Equal(7L, id);
+            confirmations++;
+            return Task.FromResult(confirmations == 1
+                ? TerrariaRaceWorldLockResult.Failure("hook unavailable")
+                : TerrariaRaceWorldLockResult.Success());
+        }
+
+        Check.True(Begin(running with { WorldSettings = published.WorldSettings }, first) is null);
+        Check.True(Begin(running, disabled) is null);
+        Check.True(Begin(running, combined) is null);
+        Check.True(Begin(running, first.Replace(digest, "old-digest")) is null);
+        Check.Equal(0, charges.Count);
+        var pending = Begin(running, first)!;
+        Check.True(ReferenceEquals(pending, Begin(running, first)));
+        receipt.SetResult(false);
+        Check.True(await pending.SettleAsync(() => running, Settle, cancellationToken) is null);
+        Check.Equal(0, confirmations);
+        receipt = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var charged = Begin(running, first)!;
+        receipt.SetResult(true);
+        Check.True(await charged.SettleAsync(() => running, Settle, cancellationToken) is { Succeeded: false });
+        Check.True(Begin(running, RaceBossPenalty.CreateActionValue(kind, digest, 500_000, 7)) is null);
+        var retry = Begin(running, first)!;
+        Check.True(await retry.SettleAsync(() => running, Settle, cancellationToken) is { Succeeded: true });
+        Check.Equal(2, confirmations);
+        Check.Equal(2, charges.Count);
+        Check.True(Begin(running, first) is null);
+        Check.True(await Begin(running, second)!.Applied);
+        Check.Sequence(new[] { 540, 540, 450 }, charges.Select(time => (int)time.TotalSeconds));
+        var restarted = running with { StartSequence = 2 };
+        Check.False(charged.Race.Matches(restarted));
+        Check.True(await Begin(restarted, first)!.Applied);
+        Check.Equal(4, charges.Count);
     }
 
     private static void TerrariaCompatibilityBoundary()
@@ -165,6 +393,20 @@ internal static class RaceFlowTests
                 RaceBossPenalty.CalculateMilliseconds(kind, life, maximumLife, gameMode));
         }
 
+        foreach (var classic in cases.Where(c => c.GameMode == 0 && c.Life == 50))
+        {
+            foreach (var (mode, percent) in new[] { (0, 100), (1, 125), (2, 150), (3, 50) })
+            {
+                Check.Equal(classic.Expected * percent / 100,
+                    RaceBossPenalty.CalculateMilliseconds(classic.Kind, 50, 100, mode));
+                Check.Equal(0L, RaceBossPenalty.CalculateMilliseconds(classic.Kind, 0, 100, mode));
+            }
+            int withoutKind = RaceBossPenalty.AllKindsMask & ~(int)classic.Kind;
+            Check.False(RaceBossPenalty.AreKindsEnabled(withoutKind, classic.Kind));
+            foreach (var other in cases.Where(c => c.GameMode == 0 && c.Life == 50 && c.Kind != classic.Kind))
+                Check.True(RaceBossPenalty.AreKindsEnabled(withoutKind, other.Kind));
+        }
+
         string encodedSchedule = RaceBossPenalty.DefaultSchedule.Encode();
         Check.Equal(
             encodedSchedule,
@@ -232,6 +474,9 @@ internal static class RaceFlowTests
 
         var manager = new RaceRoomManager(new InMemoryRaceRecordStore());
         RaceRoomState room = Success(manager.CreateRoom(new RaceRoomCreateRequest("host", RaceTerrariaCompatibility.Id)));
+        Check.True(room.MatchesPackage(room.RoomCode, room.InstanceId, room.PackageRevision));
+        Check.False(room.MatchesPackage(room.RoomCode, Guid.NewGuid().ToString("N"), room.PackageRevision));
+        Check.False(room.MatchesPackage(room.RoomCode, room.InstanceId, room.PackageRevision + 1));
         RaceOperationResult<RaceRoomState> missingRoom =
             RaceOperationResult<RaceRoomState>.Failure(
                 "room_not_found",
@@ -460,6 +705,12 @@ internal static class RaceFlowTests
         Check.Equal(1L, guestDeath.PackageRevision);
         Check.Equal("guest-run", guestDeath.RunId);
         Check.Equal("guest was slain by Zombie.", guestDeath.DeathMessage);
+        var distinctDeath = Death(room, "guest", "guest-run") with { EventId = Guid.NewGuid() };
+        Success(manager.ReportDeath(distinctDeath, out var firstDeath));
+        Success(manager.ReportDeath(distinctDeath, out var retriedDeath));
+        Check.True(firstDeath is not null && retriedDeath is null);
+        Success(manager.ReportDeath(distinctDeath with { EventId = Guid.NewGuid() }, out var secondDeath));
+        Check.True(secondDeath is not null);
         RaceRoomState hostFirstState = Success(manager.ReportSplit(
             Report(room, "host", 0, 4_000, "host-run"),
             out RaceGroupCompleted? hostFirst));
@@ -471,6 +722,8 @@ internal static class RaceFlowTests
             out RaceGroupCompleted? duplicateHostFirst));
         Check.True(duplicateHostFirst is null);
         Check.Equal(1, hostFirstState.Players.Single(player => player.Nickname == "host").CompletedSplitCount);
+        var duplicateReset = Success(manager.ResetPlayerProgress(new RaceProgressResetRequest(room, "host", 1, "host-run")));
+        Check.Equal(1, duplicateReset.Players.Single(player => player.Nickname == "host").CompletedSplitCount);
         RaceRoomState first = Success(manager.ReportSplit(Report(room, "guest", 0, 5_000, "guest-run")));
         Check.Equal("host", first.Leaderboard[0].Nickname);
         Success(manager.ReportSplit(
@@ -637,7 +890,7 @@ internal static class RaceFlowTests
             }));
         Check.True(RaceWorldSettingsFactory.HasActiveFilters(restored.WorldSettings));
         AutoCreateWorldSettings generatedSettings = RaceWorldSettingsFactory.ToAutoCreateWorldSettings(restored.WorldSettings);
-        Check.True(generatedSettings.EnableCheats);
+        Check.True(generatedSettings.EnableSeedFiltering);
         Check.True(generatedSettings.EnablePyramidFilter);
         Check.True(generatedSettings.RequireCrimsonBetweenDungeonAndSpawn);
         Check.Equal(AutoCreateCrimsonDistance.Near, generatedSettings.CrimsonDistance);

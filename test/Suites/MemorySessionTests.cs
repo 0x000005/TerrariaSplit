@@ -63,7 +63,7 @@ internal static class MemorySessionTests
         using var cache = new TerrariaRuntimeLayoutCache((_, _) => Task.FromResult(Layout(1000)));
         _ = await cache.GetAsync(identity, null, token);
         Check.Equal("1.4.6.2", TerrariaMenuProfile.GetSessionVersion(session, cache));
-        Check.Equal(TerrariaMenuProfileKind.Modern1458,
+        Check.Equal(TerrariaMenuProfileKind.StateDriven,
             TerrariaMenuProfile.FromVersion(TerrariaMenuProfile.GetSessionVersion(session, cache)).Kind);
         using var ended = new CancellationTokenSource();
         var invalid = session with { Lifetime = ended.Token };

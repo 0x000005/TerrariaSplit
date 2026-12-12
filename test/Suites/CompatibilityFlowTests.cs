@@ -81,7 +81,7 @@ internal static class CompatibilityFlowTests
         foreach (string version in new[] { "1.4.5.7", "1.4.5.8", "1.4.6", "1.4.6.1" })
         {
             TerrariaMenuProfile profile = TerrariaMenuProfile.FromVersion(version);
-            Check.Equal(TerrariaMenuProfileKind.Modern1458, profile.Kind);
+            Check.Equal(TerrariaMenuProfileKind.StateDriven, profile.Kind);
             Check.True(TerrariaMenuObserver.IsSupported(version));
             Check.Equal(TerrariaFeatureCatalog.Resolve(TerrariaFeature.ForegroundWorldCreation, version).Version.ToString(), profile.GameVersion);
         }
@@ -97,7 +97,7 @@ internal static class CompatibilityFlowTests
         var legacyServer = new TerrariaServerTarget("legacy/TerrariaServer.exe", "1.4.4.9");
         var modernServer = new TerrariaServerTarget("modern/TerrariaServer.exe", "1.4.5.8");
         var unknownServer = new TerrariaServerTarget("unknown/TerrariaServer.exe", null);
-        Check.Equal(TerrariaMenuProfileKind.Modern1458, foreground.Kind);
+        Check.Equal(TerrariaMenuProfileKind.StateDriven, foreground.Kind);
         Check.True(legacyServer.IsLegacy1449);
         Check.Equal(TerrariaImplementation.LegacyServer, legacyServer.GenerationCapability.Implementation);
         Check.Equal(TerrariaImplementation.ModernServer, modernServer.GenerationCapability.Implementation);

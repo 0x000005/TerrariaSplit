@@ -1,4 +1,5 @@
 using System.Drawing;
+using TerrariaSplit.Terraria.Automation;
 using TerrariaSplit.MemoryBridge.Protocol;
 
 namespace TerrariaSplit.Terraria.Memory;
@@ -8,25 +9,33 @@ internal sealed class TerrariaMenuButtonReader
 {
     private const int MaximumElements = 2048;
 
-    public bool TryRead(IProcessMemoryReader memory, MenuAutomationLayoutDto layout, TerrariaMenuSnapshot menu,
-        TerrariaMenuTarget target, out TerrariaMenuButtonPosition position, out string detail)
+    internal static bool IsHoveredChild(IProcessMemoryReader memory, MenuAutomationLayoutDto layout, IntPtr hover, IntPtr element)
     {
-        position = default;
-        detail = $"Button {target} is not available on {menu.Page}.";
-        if (memory.Is64Bit || !menu.Ready || menu.ScreenSize.Width <= 0 || menu.ScreenSize.Height <= 0 ||
-            !float.IsFinite(menu.UiScale) || menu.UiScale <= 0) return false;
-        IntPtr Static(string name) => new(layout.Statics.GetValueOrDefault(name));
-        bool Pointer(IntPtr obj, string key, out IntPtr value)
+        if (element == IntPtr.Zero || !layout.Fields.TryGetValue("Element.<Parent>k__BackingField", out int offset) || offset < 0)
+            return false;
+        // Follow only the hovered element's ancestor chain, not every row in a large list.
+        for (int depth = 0; depth < 64 && hover != IntPtr.Zero; depth++)
+        {
+            if (!memory.TryReadPointerValue(IntPtr.Add(hover, offset), out var parent) || parent == hover) return false;
+            if (parent == element) return true;
+            hover = parent;
+        }
+        return false;
+    }
+
+    internal sealed class Elements(IProcessMemoryReader memory, MenuAutomationLayoutDto layout, TerrariaMenuSnapshot menu)
+    {
+        public bool Pointer(IntPtr obj, string key, out IntPtr value)
         {
             value = IntPtr.Zero;
             return obj != IntPtr.Zero && layout.Fields.TryGetValue(key, out int offset) && offset >= 0 &&
                 memory.TryReadPointerValue(IntPtr.Add(obj, offset), out value);
         }
-        int? Number(IntPtr obj, string key) => obj != IntPtr.Zero && layout.Fields.TryGetValue(key, out int offset) && offset >= 0 &&
+        public int? Number(IntPtr obj, string key) => obj != IntPtr.Zero && layout.Fields.TryGetValue(key, out int offset) && offset >= 0 &&
             memory.TryReadInt32(IntPtr.Add(obj, offset), out int value) ? value : null;
-        string? Text(IntPtr obj, string key, int maximumLength = 128) => Pointer(obj, key, out IntPtr text) && text != IntPtr.Zero &&
+        public string? Text(IntPtr obj, string key, int maximumLength = 128) => Pointer(obj, key, out IntPtr text) && text != IntPtr.Zero &&
             ManagedObjectMemoryReader.TryReadManagedString(memory, text, out string? value, maximumLength) ? value : null;
-        bool References(IntPtr list, out IntPtr[] values)
+        public bool References(IntPtr list, out IntPtr[] values)
         {
             values = [];
             int? count = Number(list, "ReferenceList._size");
@@ -39,7 +48,47 @@ internal sealed class TerrariaMenuButtonReader
             return values.All(p => p != IntPtr.Zero) && Number(list, "ReferenceList._size") == count &&
                 Pointer(list, "ReferenceList._items", out IntPtr finalArray) && finalArray == array;
         }
-        IntPtr Field(string key) => Pointer(menu.State, key, out IntPtr value) ? value : IntPtr.Zero;
+        public IntPtr Field(string key) => Pointer(menu.State, key, out IntPtr value) ? value : IntPtr.Zero;
+
+        public Dictionary<string, IntPtr>? ReadSaves(bool players)
+        {
+            if (memory.Is64Bit || !menu.Ready ||
+                menu.Page != (players ? TerrariaMenuPage.PlayerSelect : TerrariaMenuPage.WorldSelect)) return null;
+            string key = players ? "PlayerSelect._playerList" : "WorldSelect._worldList";
+            string dataKey = players ? "CharacterListItem._data" : "WorldListItemData._data";
+            long itemType = layout.Types.GetValueOrDefault(players ? "CharacterListItem" : "WorldListItem");
+            IntPtr list = Field(key);
+            if (!Pointer(list, "SaveList._items", out IntPtr rows) || !References(rows, out IntPtr[] entries) ||
+                (entries.Length > 0 && itemType == 0)) return null;
+            var result = new Dictionary<string, IntPtr>(StringComparer.OrdinalIgnoreCase);
+            foreach (IntPtr element in entries)
+            {
+                if (!memory.TryReadPointerValue(element, out IntPtr type)) return null;
+                if (type.ToInt64() != itemType) continue;
+                if (!Pointer(element, dataKey, out IntPtr data) || Text(data, "FileData._path", 32768) is not { Length: > 0 } path ||
+                    !result.TryAdd(path, element)) return null;
+            }
+            return Field(key) == list && Pointer(list, "SaveList._items", out IntPtr after) && after == rows &&
+                References(rows, out IntPtr[] current) && entries.SequenceEqual(current) &&
+                memory.TryReadPointerValue(new IntPtr(layout.Statics.GetValueOrDefault("MenuUI")), out IntPtr ui) &&
+                Pointer(ui, "UI._currentState", out var state) && state == menu.State ? result : null;
+        }
+    }
+
+    public bool TryRead(IProcessMemoryReader memory, MenuAutomationLayoutDto layout, TerrariaMenuSnapshot menu,
+        TerrariaMenuTarget target, out TerrariaMenuButtonPosition position, out string detail)
+    {
+        position = default;
+        detail = $"Button {target} is not available on {menu.Page}.";
+        if (memory.Is64Bit || !menu.Ready || menu.ScreenSize.Width <= 0 || menu.ScreenSize.Height <= 0 ||
+            !float.IsFinite(menu.UiScale) || menu.UiScale <= 0) return false;
+        var elements = new Elements(memory, layout, menu);
+        IntPtr Static(string name) => new(layout.Statics.GetValueOrDefault(name));
+        bool Pointer(IntPtr obj, string key, out IntPtr value) => elements.Pointer(obj, key, out value);
+        int? Number(IntPtr obj, string key) => elements.Number(obj, key);
+        string? Text(IntPtr obj, string key) => elements.Text(obj, key);
+        bool References(IntPtr list, out IntPtr[] values) => elements.References(list, out values);
+        IntPtr Field(string key) => elements.Field(key);
         IntPtr ArrayElement(string key, int index)
         {
             IntPtr array = Field(key);
@@ -65,25 +114,12 @@ internal sealed class TerrariaMenuButtonReader
             }
             return IntPtr.Zero;
         }
-        IntPtr FindWorldSeed()
+        IntPtr FindSaveButton(bool player)
         {
-            if (string.IsNullOrWhiteSpace(target.WorldPath) || layout.Types.GetValueOrDefault("WorldListItem") == 0 ||
-                !layout.Fields.TryGetValue("WorldListItemData._data", out int dataOffset) || dataOffset < 0) return IntPtr.Zero;
-            var pending = new Queue<IntPtr>();
-            var seen = new HashSet<IntPtr>();
-            pending.Enqueue(menu.State);
-            while (pending.Count > 0 && seen.Count < MaximumElements)
-            {
-                IntPtr element = pending.Dequeue();
-                if (element == IntPtr.Zero || !seen.Add(element)) return IntPtr.Zero;
-                if (!memory.TryReadPointerValue(element, out IntPtr type)) return IntPtr.Zero;
-                if (type.ToInt64() == layout.Types["WorldListItem"] && Pointer(element, "WorldListItemData._data", out IntPtr data) &&
-                    string.Equals(Text(data, "FileData._path", 32768), target.WorldPath, StringComparison.OrdinalIgnoreCase))
-                    return FindSnap("Seed", null, element);
-                if (!Pointer(element, "Element.Elements", out IntPtr children) || !References(children, out IntPtr[] items)) return IntPtr.Zero;
-                foreach (IntPtr item in items) pending.Enqueue(item);
-            }
-            return IntPtr.Zero;
+            if (string.IsNullOrWhiteSpace(target.FilePath) || elements.ReadSaves(player) is not { } saves ||
+                !saves.TryGetValue(target.FilePath, out IntPtr match))
+                return IntPtr.Zero;
+            return FindSnap(player ? "Play" : "Seed", null, match);
         }
         string keyboardLayout = string.Empty;
         IntPtr KeyboardSubmit()
@@ -103,6 +139,7 @@ internal sealed class TerrariaMenuButtonReader
                 References(children, out IntPtr[] buttons) && buttons.Contains(button) ? button : IntPtr.Zero;
         }
 
+        SaveListScroll scroll = default;
         PointF uiPoint;
         string source;
         IntPtr resolvedElement = IntPtr.Zero;
@@ -130,7 +167,7 @@ internal sealed class TerrariaMenuButtonReader
             {
                 (TerrariaMenuPage.PlayerSelect, TerrariaMenuButton.NewPlayer) => Field("PlayerSelect._newPanel"),
                 (TerrariaMenuPage.WorldSelect, TerrariaMenuButton.NewWorld) => Field("WorldSelect._newPanel"),
-                (TerrariaMenuPage.WorldSelect, TerrariaMenuButton.DisplayWorldSeed) => FindWorldSeed(),
+                (TerrariaMenuPage.WorldSelect, TerrariaMenuButton.DisplayWorldSeed) => FindSaveButton(false),
                 (TerrariaMenuPage.Character, TerrariaMenuButton.CharacterInfo) => Field("Character._charInfoCategoryButton"),
                 (TerrariaMenuPage.Character, TerrariaMenuButton.CharacterClothing) => Field("Character._clothingStylesCategoryButton"),
                 (TerrariaMenuPage.Character, TerrariaMenuButton.PasteTemplate) => Field("Character._pasteTemplateButton"),
@@ -138,7 +175,7 @@ internal sealed class TerrariaMenuButtonReader
                     FindSnap("Middle", target.Index == 3 ? 1 : target.Index + 2),
                 (TerrariaMenuPage.Character, TerrariaMenuButton.CreatePlayer) => FindSnap("Create", 0),
                 (TerrariaMenuPage.Keyboard, TerrariaMenuButton.Submit) => KeyboardSubmit(),
-                (TerrariaMenuPage.PlayerSelect, TerrariaMenuButton.PlayPlayer) => FindSnap("Play", target.Index),
+                (TerrariaMenuPage.PlayerSelect, TerrariaMenuButton.PlayPlayer) => target.FilePath is not null ? FindSaveButton(true) : FindSnap("Play", target.Index),
                 (TerrariaMenuPage.World, TerrariaMenuButton.WorldSize) => ArrayElement("World._sizeButtons", target.Index - 1),
                 (TerrariaMenuPage.World, TerrariaMenuButton.WorldDifficulty) when target.Index is >= 0 and <= 3 =>
                     ArrayElement("World._difficultyButtons", target.Index == 3 ? 0 : target.Index + 1),
@@ -162,6 +199,18 @@ internal sealed class TerrariaMenuButtonReader
             { detail = $"Button {target} has no completed game layout."; return false; }
             uiPoint = new(x + width / 2, y + height / 2);
             source = $"{keyboardLayout} UIElement._dimensions@0x{element.ToInt64():X}; bounds={x},{y},{width},{height}";
+            if (target.FilePath is not null)
+            {
+                string listKey = menu.Page == TerrariaMenuPage.PlayerSelect ? "PlayerSelect._playerList" : "WorldSelect._worldList";
+                IntPtr list = Field(listKey);
+                if (list == IntPtr.Zero || !layout.Fields.TryGetValue("Element._innerDimensions", out int inner) || inner < 0 ||
+                    !memory.TryReadBytes(IntPtr.Add(list, inner), 16, out byte[]? viewport) ||
+                    SaveListViewport.Locate(viewport, uiPoint, out PointF center) is not SaveListScroll required ||
+                    Field(listKey) != list || !memory.TryReadBytes(IntPtr.Add(list, inner), 16, out byte[]? verified) ||
+                    !viewport.SequenceEqual(verified)) return false;
+                scroll = required;
+                if (scroll.Direction != 0) uiPoint = center;
+            }
             if (!memory.TryReadBytes(IntPtr.Add(element, offset), 16, out byte[]? after) || !bounds.SequenceEqual(after))
             { detail = "Button layout changed while reading."; return false; }
             if (LocateElement() != element)
@@ -180,8 +229,8 @@ internal sealed class TerrariaMenuButtonReader
         { detail = "Menu, game dimensions, or scale changed while reading the button."; return false; }
         Point point = new((int)Math.Round(px), (int)Math.Round(py));
         if (point.X >= menu.ScreenSize.Width || point.Y >= menu.ScreenSize.Height) return false;
-        position = new(point, $"{source}; uiPoint={uiPoint}; uiScale={menu.UiScale}; gameScreen={menu.ScreenSize}; point={point}", resolvedElement);
+        position = new(point, $"{source}; uiPoint={uiPoint}; uiScale={menu.UiScale}; gameScreen={menu.ScreenSize}; point={point}", resolvedElement, scroll);
         detail = position.Detail;
-        return true;
+        return scroll.Direction == 0;
     }
 }

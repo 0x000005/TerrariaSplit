@@ -19,6 +19,14 @@ namespace TerrariaSplit.UI.Wpf.Settings;
 
 internal static class WpfSettingsUi
 {
+    public static void SetSliderEnabled(System.Windows.Controls.Slider slider, TextBlock readout, bool enabled)
+    {
+        slider.IsEnabled = enabled;
+        if (enabled) slider.ClearValue(FrameworkElement.StyleProperty);
+        else slider.SetResourceReference(FrameworkElement.StyleProperty, "DisabledSliderStyle");
+        readout.SetResourceReference(TextBlock.ForegroundProperty, enabled ? "TextPrimaryBrush" : "DisabledTextBrush");
+    }
+
     public const double NumericFieldWidth = 104;
     public const double TimeFieldWidth = 140;
     public const double StandardFieldWidth = 220;

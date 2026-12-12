@@ -8,9 +8,11 @@ namespace TerrariaSplit.Terraria.Automation;
 internal interface ITerrariaMenuObserver : IDisposable
 {
     TerrariaMenuSnapshot Read();
+    IReadOnlyList<string>? ReadFiles(TerrariaMenuSnapshot menu, bool players) => null;
+    bool IsHoveredChild(TerrariaMenuSnapshot menu, IntPtr element);
     bool TryReadButton(TerrariaMenuSnapshot menu, TerrariaMenuTarget target, out TerrariaMenuButtonPosition position, out string detail);
     Task InitializeAsync(CancellationToken cancellationToken);
-    Task PrepareWorldListAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+    Task PrepareSaveListAsync(bool player, CancellationToken cancellationToken) => Task.CompletedTask;
 }
 
 internal sealed class TerrariaMenuObserver : ITerrariaMenuObserver
@@ -55,12 +57,14 @@ internal sealed class TerrariaMenuObserver : ITerrariaMenuObserver
         layout = shared.MenuAutomation ?? throw new InvalidOperationException("Shared runtime layout has no state-driven menu fields.");
     }
 
-    public async Task PrepareWorldListAsync(CancellationToken cancellationToken)
+    public async Task PrepareSaveListAsync(bool player, CancellationToken cancellationToken)
     {
-        // A cold game may not have loaded UIWorldListItem during the shared startup probe.
-        // Only this optional post-generation step needs those fields; ordinary clicks keep the shared cache.
-        if (layout is { } current && current.Types.GetValueOrDefault("WorldListItem") != 0 &&
-            current.Fields.TryGetValue("WorldListItemData._data", out int offset) && offset >= 0) return;
+        // The first menu probe can precede creation of the first list item.
+        if (layout is { } current && current.Types.GetValueOrDefault(player ? "CharacterListItem" : "WorldListItem") != 0 &&
+            current.Fields.TryGetValue(player ? "CharacterListItem._data" : "WorldListItemData._data", out int offset) && offset >= 0 &&
+            current.Fields.GetValueOrDefault(player ? "PlayerSelect._playerList" : "WorldSelect._worldList", -1) >= 0 &&
+            current.Fields.GetValueOrDefault("SaveList._items", -1) >= 0 &&
+            current.Fields.GetValueOrDefault("Element._innerDimensions", -1) >= 0) return;
         TerrariaRuntimeLayoutCache.Shared.TryGet(identity, out TerrariaRuntimeMemoryLayout? shared, TerrariaFeature.ForegroundWorldCreation);
         layout = (await TerrariaRuntimeLayoutCache.Shared.GetAsync(identity, shared, cancellationToken,
             TerrariaFeature.ForegroundWorldCreation).ConfigureAwait(false)).MenuAutomation;
@@ -72,6 +76,12 @@ internal sealed class TerrariaMenuObserver : ITerrariaMenuObserver
         detail = "Menu button layout is not resolved.";
         return layout is { } current && buttons.TryRead(memory, current, menu, target, out position, out detail);
     }
+
+    public bool IsHoveredChild(TerrariaMenuSnapshot menu, IntPtr element) =>
+        layout is { } current && TerrariaMenuButtonReader.IsHoveredChild(memory, current, menu.Hover, element);
+
+    public IReadOnlyList<string>? ReadFiles(TerrariaMenuSnapshot menu, bool players) =>
+        layout is { } current ? new TerrariaMenuButtonReader.Elements(memory, current, menu).ReadSaves(players)?.Keys.ToArray() : null;
 
     public void Dispose() => process.Dispose();
 }

@@ -141,16 +141,24 @@ public static class RouteComparisonService
     {
         if (route.Data is not { } data) return;
         var current = new AppSettings { Route = new RouteSettings { SplitRoute = route.SplitRoute } };
-        HashSet<string> keys = SplitConditionDataRows.BuildKeys(route.SplitRoute).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        List<string> mainIds = SplitRouteGroups.Build(current).Select(group => group.Key).ToList();
+        var groups = SplitConditionDataRows.Describe(route.SplitRoute).ToList();
+        var keys = groups.SelectMany(group => group.Rows.Select(row => row.Key)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var main = groups.Where(group => !group.IsAttached).ToList();
+        var mainIds = main.Select(group => group.Id).ToList();
+        var previousById = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        string predecessor = string.Empty;
+        foreach (string id in data.MainSplitIds)
+        {
+            if (string.IsNullOrWhiteSpace(id)) continue;
+            previousById[id] = predecessor;
+            predecessor = id;
+        }
         var changedSegments = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         for (int index = 0; index < mainIds.Count; index++)
         {
             string id = mainIds[index];
-            int previousIndex = data.MainSplitIds.IndexOf(id);
-            if (previousIndex < 0 ||
-                (index == 0 ? string.Empty : mainIds[index - 1]) !=
-                (previousIndex == 0 ? string.Empty : data.MainSplitIds[previousIndex - 1]))
+            if (!previousById.TryGetValue(id, out var oldPrevious) ||
+                !string.Equals(index == 0 ? string.Empty : mainIds[index - 1], oldPrevious, StringComparison.OrdinalIgnoreCase))
                 changedSegments.Add(id);
         }
 
@@ -158,12 +166,12 @@ public static class RouteComparisonService
         {
             CleanValues(set.Splits, keys);
             TimeSpan previous = TimeSpan.Zero;
-            foreach (RouteGroup group in SplitRouteGroups.Build(current))
+            foreach (var group in main)
             {
-                if (!SplitConditionDataRows.TryGetSplitTime(current, set.Splits, group.Key, out TimeSpan time)) continue;
+                if (!group.TryGetTime(set.Splits, out TimeSpan time)) continue;
                 if (time < previous)
                 {
-                    foreach (SplitConditionDataRow row in SplitConditionDataRows.Build(current).Where(row => row.SplitId == group.Key))
+                    foreach (var row in group.Rows)
                         set.Splits.Remove(row.Key);
                 }
                 else previous = time;

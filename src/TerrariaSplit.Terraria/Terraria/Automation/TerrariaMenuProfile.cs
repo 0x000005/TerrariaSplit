@@ -6,47 +6,19 @@ namespace TerrariaSplit.Terraria.Automation;
 
 public enum TerrariaMenuProfileKind
 {
-    Modern1458,
+    StateDriven,
     Legacy1449
 }
 
-public readonly record struct TerrariaMenuProfile(
-    TerrariaMenuProfileKind Kind,
-    string Name,
-    bool UsesLegacyCharacterCreationWizard,
-    bool UsesLegacyWorldCreationWizard,
-    bool SupportsPlayerTemplatePaste,
-    bool SupportsJourneyPlayerDifficulty,
-    bool SupportsAdvancedSeedMenu,
-    bool SupportsSpecialSeedButtons,
-    bool SupportsPyramidSeedPreScreen,
-    bool SupportsJourneyWorldDifficulty)
+public readonly record struct TerrariaMenuProfile(TerrariaMenuProfileKind Kind, string Name)
 {
     public string GameVersion { get; init; } = string.Empty;
 
-    public static TerrariaMenuProfile Modern1458 { get; } = new(
-        TerrariaMenuProfileKind.Modern1458,
-        "Terraria 1.4.5+ state-driven menu",
-        UsesLegacyCharacterCreationWizard: false,
-        UsesLegacyWorldCreationWizard: false,
-        SupportsPlayerTemplatePaste: true,
-        SupportsJourneyPlayerDifficulty: true,
-        SupportsAdvancedSeedMenu: true,
-        SupportsSpecialSeedButtons: true,
-        SupportsPyramidSeedPreScreen: true,
-        SupportsJourneyWorldDifficulty: true) { GameVersion = "1.4.5.8" };
+    public static TerrariaMenuProfile StateDriven { get; } = new(
+        TerrariaMenuProfileKind.StateDriven, "Terraria 1.4.5+ state-driven menu") { GameVersion = "1.4.5.8" };
 
     public static TerrariaMenuProfile Legacy1449 { get; } = new(
-        TerrariaMenuProfileKind.Legacy1449,
-        "Terraria 1.4.4 legacy menu",
-        UsesLegacyCharacterCreationWizard: false,
-        UsesLegacyWorldCreationWizard: true,
-        SupportsPlayerTemplatePaste: true,
-        SupportsJourneyPlayerDifficulty: true,
-        SupportsAdvancedSeedMenu: false,
-        SupportsSpecialSeedButtons: false,
-        SupportsPyramidSeedPreScreen: false,
-        SupportsJourneyWorldDifficulty: true) { GameVersion = "1.4.4.9" };
+        TerrariaMenuProfileKind.Legacy1449, "Terraria 1.4.4 legacy menu") { GameVersion = "1.4.4.9" };
 
     public static TerrariaMenuProfile FromVersion(string? fileVersion)
     {
@@ -55,7 +27,7 @@ public readonly record struct TerrariaMenuProfile(
         TerrariaMenuProfile profile = match.Implementation switch
         {
             TerrariaImplementation.LegacyMenu => Legacy1449,
-            TerrariaImplementation.StateDrivenMenu => Modern1458,
+            TerrariaImplementation.StateDrivenMenu => StateDriven,
             _ => throw new InvalidOperationException("No menu implementation is registered: " + match.Diagnostic)
         };
         return profile with { GameVersion = match.Version.ToString() };

@@ -90,37 +90,23 @@ internal sealed class HotkeyShell : IDisposable
 
     private static string FormatWarning(AppSettings settings, HotkeyRegistrationWarning warning)
     {
-        string actionName = Localizer.Get(GetActionDisplayName(warning.Action), settings);
+        string actionName = Localizer.Get(HotkeyBindings.GetLabel(warning.Action), settings);
         return warning.Kind switch
         {
             HotkeyRegistrationWarningKind.Duplicate => string.Format(
                 Localizer.Get("{0}: {1} is duplicated; only the first action using this key is active.", settings),
                 actionName,
-                HotkeyKeyValidator.Format(warning.Keys)),
+                warning.Keys),
             HotkeyRegistrationWarningKind.Invalid => string.Format(
                 Localizer.Get("{0}: {1} is not allowed as a hotkey.", settings),
                 actionName,
-                HotkeyKeyValidator.Format(warning.Keys)),
+                warning.Keys),
             HotkeyRegistrationWarningKind.SystemRegistrationFailed => string.Format(
                 Localizer.Get("{0}: {1} registration failed. It may be used by another program. ({2})", settings),
                 actionName,
-                HotkeyKeyValidator.Format(warning.Keys),
+                warning.Keys,
                 warning.Detail),
             _ => $"{actionName}: {warning.Keys}"
-        };
-    }
-
-    private static string GetActionDisplayName(HotkeyAction action)
-    {
-        return action switch
-        {
-            HotkeyAction.PauseResume => "Pause / Resume",
-            HotkeyAction.Reset => "Reset (Disabled in world)",
-            HotkeyAction.MouseClickThrough => "Mouse passthrough",
-            HotkeyAction.CreateWorld => "Create world (Disabled in world)",
-            HotkeyAction.PracticeWorld => "Load world (Disabled in world)",
-            HotkeyAction.ManualSplit => "Complete next split",
-            _ => action.ToString()
         };
     }
 

@@ -1,9 +1,11 @@
 using System;
 using System.IO;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using System.Windows.Forms;
+using TerrariaSplit.Infrastructure.Windows;
 
 namespace TerrariaSplit.MemoryBridge.Payload
 {
@@ -157,6 +159,7 @@ namespace TerrariaSplit.MemoryBridge.Payload
             string template,
             byte difficulty)
         {
+            LinuxRaceSessionContext session = IsLinuxMonoRuntime() ? RequireLinuxRaceSession() : null;
             Type playerType = RequireType(terraria, "Terraria.Player");
             Type creationType = RequireType(terraria, "Terraria.GameContent.UI.States.UICharacterCreation");
             Type playerFileDataType = RequireType(terraria, "Terraria.IO.PlayerFileData");
@@ -190,6 +193,17 @@ namespace TerrariaSplit.MemoryBridge.Payload
             }
 
             string path = (string)getPath.Invoke(null, new object[] { name, false });
+            if (session != null && !ReferenceEquals(session, linuxRaceSession))
+                throw new IOException("The Linux Race session changed during player creation.");
+            if (session != null)
+            {
+                if (!session.IsHostAlive() || !LinuxSavePathsMatch(session) || !session.IsPlayerLocation(path))
+                    throw new IOException("The Race player path is outside the private Linux player directory.");
+                if (!session.IsNewPlayerPath(path))
+                    path = Path.Combine(session.PlayerRoot, Path.GetFileNameWithoutExtension(path) + "-" + Guid.NewGuid().ToString("N") + ".plr");
+                if (!session.IsNewPlayerPath(path))
+                    throw new IOException("An unused private Linux Race player path could not be selected.");
+            }
             object data = Activator.CreateInstance(playerFileDataType, new object[] { path, false });
             object playerFileType = Enum.Parse(fileType, "Player", false);
             object metadata = RequireMethod(fileMetadataType, "FromCurrentSettings", BindingFlags.Static | BindingFlags.Public)
@@ -210,7 +224,7 @@ namespace TerrariaSplit.MemoryBridge.Payload
 
             save.Invoke(null, new object[] { data, true, false });
             RequireMethod(mainType, "LoadPlayers", BindingFlags.Static | BindingFlags.Public).Invoke(null, null);
-            if (!File.Exists(path))
+            if (!File.Exists(path) || (session != null && !session.IsAllowedPlayer(path)))
             {
                 throw new IOException("Terraria did not create the local player file.");
             }
@@ -247,26 +261,113 @@ namespace TerrariaSplit.MemoryBridge.Payload
 
         private static void ApplyPlayerTemplate(Type creationType, object creation, string template)
         {
-            string previous = string.Empty;
-            bool hadText = false;
+            if (IsLinuxMonoRuntime())
+            {
+                RequireLinuxRaceSession();
+                ApplyLinuxPlayerTemplate(creationType, creation, template);
+                return;
+            }
+            ApplyWindowsPlayerTemplate(creationType, creation, template);
+        }
+
+        private static void ApplyWindowsPlayerTemplate(Type creationType, object creation, string template)
+        {
+            uint before = WindowsClipboardSnapshot.GetClipboardSequenceNumber();
+            IDataObject source = Clipboard.GetDataObject();
+            using (var previous = source == null ? null : WindowsClipboardSnapshot.Capture(source))
+            {
+                if (before != WindowsClipboardSnapshot.GetClipboardSequenceNumber())
+                    throw new InvalidOperationException("The clipboard changed during Race template preparation.");
+                var data = new DataObject();
+                data.SetText(template, TextDataFormat.UnicodeText);
+                Clipboard.SetDataObject(data, true, 2, 50);
+                uint owned = WindowsClipboardSnapshot.GetClipboardSequenceNumber();
+                try
+                {
+                    if (Clipboard.GetText(TextDataFormat.UnicodeText) != template)
+                        throw new InvalidOperationException("The Race player template was replaced before it could be pasted.");
+                    RequireMethod(creationType, "Click_PastePlayerTemplate", BindingFlags.Instance | BindingFlags.NonPublic)
+                        .Invoke(creation, new object[] { null, null });
+                }
+                finally
+                {
+                    if (owned != 0 && owned == WindowsClipboardSnapshot.GetClipboardSequenceNumber() &&
+                        Clipboard.GetText(TextDataFormat.UnicodeText) == template &&
+                        owned == WindowsClipboardSnapshot.GetClipboardSequenceNumber())
+                    {
+                        if (previous != null) Clipboard.SetDataObject(previous.Data, true, 2, 50);
+                        else Clipboard.Clear();
+                    }
+                }
+            }
+        }
+
+        private static void ApplyLinuxPlayerTemplate(Type creationType, object creation, string template)
+        {
+            Assembly relogic = null;
+            foreach (Assembly candidate in AppDomain.CurrentDomain.GetAssemblies())
+                if (candidate.GetName().Name == "ReLogic") { relogic = candidate; break; }
+            if (relogic == null) throw new TypeLoadException("The Terraria ReLogic platform service is unavailable.");
+            Type platform = RequireType(relogic, "ReLogic.OS.Platform");
+            Type clipboardType = RequireType(relogic, "ReLogic.OS.IClipboard");
+            MethodInfo get = null;
+            foreach (MethodInfo method in platform.GetMethods(BindingFlags.Static | BindingFlags.Public))
+                if (method.Name == "Get" && method.IsGenericMethodDefinition && method.GetGenericArguments().Length == 1 &&
+                    method.GetParameters().Length == 0) { get = method; break; }
+            if (get == null) throw new MissingMethodException(platform.FullName, "Get<IClipboard>");
+            object clipboard = get.MakeGenericMethod(clipboardType).Invoke(null, null);
+            PropertyInfo value = clipboardType.GetProperty("Value", BindingFlags.Instance | BindingFlags.Public);
+            if (clipboard == null || value == null || value.PropertyType != typeof(string) || !value.CanRead || !value.CanWrite)
+                throw new MissingMemberException(clipboardType.FullName, "Value");
+            Assembly fna = null;
+            foreach (Assembly candidate in AppDomain.CurrentDomain.GetAssemblies())
+                if (candidate.GetName().Name == "FNA") { fna = candidate; break; }
+            Type sdl = fna == null ? null : fna.GetType("SDL3.SDL", false);
+            const BindingFlags nativeFlags = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
+            MethodInfo readText = sdl == null ? null : sdl.GetMethod("SDL_GetClipboardText", nativeFlags, null, Type.EmptyTypes, null);
+            MethodInfo readFormats = sdl == null ? null : sdl.GetMethod("SDL_GetClipboardMimeTypes", nativeFlags, null,
+                new[] { typeof(UIntPtr).MakeByRefType() }, null);
+            MethodInfo free = sdl == null ? null : sdl.GetMethod("SDL_free", nativeFlags, null, new[] { typeof(IntPtr) }, null);
+            if (readText == null || readText.ReturnType != typeof(string) || readFormats == null ||
+                readFormats.ReturnType != typeof(IntPtr) || free == null)
+                throw new NotSupportedException("FNA does not expose the native clipboard format inspection needed for safe Race template restoration.");
+            // IClipboard.Value sanitizes line breaks on read. SDL's raw text preserves the
+            // complete previous plain-text value; the game's own Value setter/paste remain in use.
+            RaceClipboardScope.Apply(template,
+                delegate { return readText.Invoke(null, null) as string; },
+                delegate(string text) { value.SetValue(clipboard, text, null); },
+                delegate
+                {
+                    RequireMethod(creationType, "Click_PastePlayerTemplate", BindingFlags.Instance | BindingFlags.NonPublic)
+                        .Invoke(creation, new object[] { null, null });
+                },
+                delegate { RequireLinuxPlainTextClipboard(readFormats, free, readText); });
+        }
+
+        private static void RequireLinuxPlainTextClipboard(MethodInfo readFormats, MethodInfo free, MethodInfo readText)
+        {
+            object[] arguments = { UIntPtr.Zero };
+            IntPtr formats = (IntPtr)readFormats.Invoke(null, arguments);
+            if (formats == IntPtr.Zero)
+                throw new InvalidOperationException("The native clipboard formats could not be read; the Race template was not applied.");
             try
             {
-                previous = Clipboard.GetText(TextDataFormat.UnicodeText);
-                hadText = previous.Length > 0;
-                Clipboard.SetText(template, TextDataFormat.UnicodeText);
-                RequireMethod(creationType, "Click_PastePlayerTemplate", BindingFlags.Instance | BindingFlags.NonPublic)
-                    .Invoke(creation, new object[] { null, null });
+                ulong count = ((UIntPtr)arguments[0]).ToUInt64();
+                if (count > 128) throw new InvalidOperationException("The clipboard format list is unsupported.");
+                var names = new string[(int)count];
+                for (int index = 0; index < names.Length; index++)
+                {
+                    IntPtr name = Marshal.ReadIntPtr(formats, checked(index * IntPtr.Size));
+                    if (name == IntPtr.Zero) throw new InvalidOperationException("The clipboard format list is incomplete.");
+                    names[index] = Marshal.PtrToStringAnsi(name);
+                }
+                RaceClipboardScope.RequirePlainTextFormats(names);
+                if (count == 0 && !string.IsNullOrEmpty(readText.Invoke(null, null) as string))
+                    throw new InvalidOperationException("The clipboard text has no verifiable format; the Race template was not applied.");
             }
             finally
             {
-                if (hadText)
-                {
-                    Clipboard.SetText(previous, TextDataFormat.UnicodeText);
-                }
-                else
-                {
-                    Clipboard.Clear();
-                }
+                free.Invoke(null, new object[] { formats });
             }
         }
 

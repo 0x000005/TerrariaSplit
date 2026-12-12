@@ -28,6 +28,7 @@ internal static class RaceWorldUploadFlowTests
         var uploads = new RaceWorldUploadCoordinator(manager, store);
         RaceRoomState created = Success(manager.CreateRoom(new RaceRoomCreateRequest("host", RaceTerrariaCompatibility.Id)));
         string roomCode = created.RoomCode;
+        string key = created.InstanceId;
         byte[] firstWorld = TerrariaIntegrationTests.CreateMinimalWorld("first-world", 1001);
         byte[] secondWorld = TerrariaIntegrationTests.CreateMinimalWorld("second-world", 1002);
         Guid firstOperation = Guid.NewGuid();
@@ -42,7 +43,7 @@ internal static class RaceWorldUploadFlowTests
         Check.True(first.PackageChanged);
         RaceRoomState firstState = Success(first.Result);
         Check.Equal(1L, firstState.PackageRevision);
-        Check.True(store.TryGetPath(roomCode, firstState.WorldFile!, out string firstPath));
+        Check.True(store.TryGetPath(key, firstState.WorldFile!, out string firstPath));
 
         RaceRoomState prepared = Success(manager.UpdatePreparationStatus(
             new RacePreparationStatusRequest(
@@ -77,7 +78,7 @@ internal static class RaceWorldUploadFlowTests
         Check.False(conflict.PackageChanged);
         Check.Equal(RaceErrors.UploadOperationConflict, conflict.Result.ErrorCode);
         Check.True(File.Exists(firstPath));
-        Check.Equal(1, StoredWorldFileCount(worldRoot, roomCode));
+        Check.Equal(1, StoredWorldFileCount(worldRoot, key));
 
         RaceWorldUploadOutcome replacement = await UploadAsync(
             uploads,
@@ -90,7 +91,7 @@ internal static class RaceWorldUploadFlowTests
         RaceRoomState replacementState = Success(replacement.Result);
         Check.Equal(2L, replacementState.PackageRevision);
         Check.False(File.Exists(firstPath));
-        Check.True(store.TryGetPath(roomCode, replacementState.WorldFile!, out string replacementPath));
+        Check.True(store.TryGetPath(key, replacementState.WorldFile!, out string replacementPath));
 
         RaceWorldUploadOutcome lateRetry = await UploadAsync(
             uploads,
@@ -102,7 +103,7 @@ internal static class RaceWorldUploadFlowTests
         Check.False(lateRetry.PackageChanged);
         Check.Equal(2L, Success(lateRetry.Result).PackageRevision);
         Check.True(File.Exists(replacementPath));
-        Check.Equal(1, StoredWorldFileCount(worldRoot, roomCode));
+        Check.Equal(1, StoredWorldFileCount(worldRoot, key));
 
         RaceWorldUploadOutcome invalidRepublish = await UploadAsync(
             uploads,
@@ -136,12 +137,20 @@ internal static class RaceWorldUploadFlowTests
         Check.True(concurrent.All(static outcome => outcome.PackageChanged));
         RaceRoomState finalState = Success(manager.GetRoomState(roomCode));
         Check.Equal(4L, finalState.PackageRevision);
-        Check.True(store.TryGetPath(roomCode, finalState.WorldFile!, out string finalPath));
+        Check.True(store.TryGetPath(key, finalState.WorldFile!, out string finalPath));
         Check.True(File.Exists(finalPath));
-        Check.Equal(1, StoredWorldFileCount(worldRoot, roomCode));
+        Check.Equal(1, StoredWorldFileCount(worldRoot, key));
 
-        await uploads.DeleteRoomAsync(roomCode, cancellationToken);
-        Check.False(Directory.Exists(Path.Combine(worldRoot, roomCode)));
+        var closed = Success(manager.CloseRoom(roomCode, "host"));
+        var replacementRoom = Success(manager.CreateRoom(new("host", RaceTerrariaCompatibility.Id), int.Parse(roomCode)));
+        Check.Equal(roomCode, replacementRoom.RoomCode);
+        Check.True(key.Length > 0 && replacementRoom.InstanceId != key);
+        var republished = await UploadAsync(uploads, firstOperation, roomCode, "first.wld", firstWorld, cancellationToken);
+        Check.True(republished.PackageChanged);
+        Check.False(manager.DisconnectPlayer(roomCode, "host", key).Succeeded);
+        await uploads.DeleteRoomAsync(closed);
+        Check.False(Directory.Exists(Path.Combine(worldRoot, key)));
+        Check.True(store.TryGetPath(replacementRoom.InstanceId, Success(republished.Result).WorldFile!, out _));
     }
 
     private static async Task ClientRetryOperationIdentity(CancellationToken cancellationToken)

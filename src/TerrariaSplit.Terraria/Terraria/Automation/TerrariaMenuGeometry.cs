@@ -8,8 +8,7 @@ public readonly record struct TerrariaMenuGeometry(
     float LogicalHeight,
     TerrariaMenuProfile Profile)
 {
-    // These values mirror Terraria 1.4.5.8's UIElement tree. They are deliberately
-    // expressed as layout inputs instead of measured click coordinates.
+    // Fixed geometry belongs to the legacy 1.4.4 menus. Newer versions use observed UI elements.
     private const float CharacterOuterTop = 220f;
     private const float CharacterOuterWidth = 500f;
     private const float CharacterPanelTop = 50f;
@@ -28,11 +27,6 @@ public readonly record struct TerrariaMenuGeometry(
     private const float WorldOptionHeight = 34f;
     private const float WorldOptionFirstTop = 94f;
     private const float WorldOptionRowSpacing = 48f;
-
-    public static TerrariaMenuGeometry From(Size clientSize)
-    {
-        return From(clientSize, TerrariaMenuProfile.Modern1458);
-    }
 
     public static TerrariaMenuGeometry From(Size clientSize, TerrariaMenuProfile profile)
     {
@@ -61,19 +55,8 @@ public readonly record struct TerrariaMenuGeometry(
         return ToClient(LogicalWidth / 2f + outerWidth / 4f + 5f, LogicalHeight - 70f);
     }
 
-    public Point SelectMenuBackButton()
-    {
-        float outerWidth = GetSelectListOuterWidth();
-        return ToClient(LogicalWidth / 2f - outerWidth / 4f - 5f, LogicalHeight - 70f);
-    }
-
     public Point CreatePlayerButton()
     {
-        if (Profile.UsesLegacyCharacterCreationWizard)
-        {
-            return LegacyMenuButton(top: 220f, spacing: 38f, index: 6, offset: 6f, itemScale: 0.9f);
-        }
-
         return ToClient(LogicalWidth / 2f + 130f, 534f);
     }
 
@@ -82,19 +65,7 @@ public readonly record struct TerrariaMenuGeometry(
         return ToClient(LogicalWidth / 2f, 350f);
     }
 
-    public Point CharacterClothingCategoryButton()
-    {
-        return CharacterCategoryButton(categoryId: 1);
-    }
-
     public Point CharacterTemplateCategoryButton()
-    {
-        return Profile.Kind == TerrariaMenuProfileKind.Legacy1449
-            ? CharacterGenderCategoryButton1449()
-            : CharacterClothingCategoryButton();
-    }
-
-    private Point CharacterGenderCategoryButton1449()
     {
         return ToClient(LogicalWidth / 2f - 170f, 294f);
     }
@@ -106,27 +77,11 @@ public readonly record struct TerrariaMenuGeometry(
 
     public Point CharacterTemplatePasteButton()
     {
-        if (Profile.Kind == TerrariaMenuProfileKind.Legacy1449)
-        {
-            return ToClient(LogicalWidth / 2f, 461f);
-        }
-
-        return ToClient(LogicalWidth / 2f + 110f, 475f);
+        return ToClient(LogicalWidth / 2f, 461f);
     }
 
     public Point PlayerDifficultyButton(string playerDifficulty)
     {
-        if (Profile.UsesLegacyCharacterCreationWizard)
-        {
-            int legacyIndex = AutoCreatePlayerDifficulty.Normalize(playerDifficulty) switch
-            {
-                AutoCreatePlayerDifficulty.Mediumcore => 2,
-                AutoCreatePlayerDifficulty.Hardcore => 3,
-                _ => 1
-            };
-            return LegacyMenuButton(top: 250f, spacing: 50f, index: legacyIndex, offset: 25f, itemScale: 1f);
-        }
-
         int difficultyIndex = AutoCreatePlayerDifficulty.Normalize(playerDifficulty) switch
         {
             AutoCreatePlayerDifficulty.Journey => 0,
@@ -146,22 +101,12 @@ public readonly record struct TerrariaMenuGeometry(
 
     public Point PlayerDifficultyMenuButton()
     {
-        if (Profile.UsesLegacyCharacterCreationWizard)
-        {
-            return LegacyMenuButton(top: 220f, spacing: 38f, index: 5, offset: 0f, itemScale: 0.75f);
-        }
-
         return CharacterInfoCategoryButton();
     }
 
     public Point CreateWorldButton()
     {
         return ToClient(LogicalWidth / 2f + 130f, 534f);
-    }
-
-    public Point CreateWorldBackButton()
-    {
-        return ToClient(LogicalWidth / 2f - 130f, 534f);
     }
 
     public Point WorldSizeButton(string worldSize)
@@ -210,54 +155,12 @@ public readonly record struct TerrariaMenuGeometry(
         return ToClient(LogicalWidth / 2f - 22f, 274f);
     }
 
-    public Point AdvancedSeedRandomizeButton()
-    {
-        return ToClient(LogicalWidth / 2f - 220f, 230f);
-    }
-
-    public Point AdvancedSeedTextButton()
-    {
-        // UIWorldCreationAdvanced: the seed field fills the remaining 436px.
-        return ToClient(LogicalWidth / 2f + 22f, 230f);
-    }
-
-    public Point AdvancedSpecialSeedButton(string specialSeed)
-    {
-        int index = AutoCreateSpecialWorldSeed.MenuIndex(specialSeed);
-        int column = index % 6;
-        int row = index / 6;
-        // The list is 432px wide. Six 60px buttons are aligned from 0 to 1,
-        // leaving 372px between their centers: 372 / 5 = 74.4.
-        return ToClient(LogicalWidth / 2f - 186f + 74.4f * column, 287f + 67f * row);
-    }
-
-    public Point WorldAdvancedApplyButton()
-    {
-        float outerHeight = Math.Clamp(LogicalHeight - 200f, 0f, 400f);
-        return ToClient(LogicalWidth / 2f, 134f + outerHeight);
-    }
-
     public Point PlayerPlayButton(int listIndex)
-    {
-        return SelectListPlayButton(listIndex);
-    }
-
-    public Point WorldPlayButton(int listIndex)
-    {
-        return SelectListPlayButton(listIndex);
-    }
-
-    private Point SelectListPlayButton(int listIndex)
     {
         float outerWidth = GetSelectListOuterWidth();
         float left = LogicalWidth / 2f - outerWidth / 2f;
         float itemTop = 232f + listIndex * 101f;
         return ToClient(left + 33f, itemTop + 79f);
-    }
-
-    private Point LegacyMenuButton(float top, float spacing, int index, float offset, float itemScale)
-    {
-        return ToClient(LogicalWidth / 2f, top + spacing * index + offset + 25f * itemScale);
     }
 
     private Point WorldOptionButton(int index, int optionCount, float pixelWidthReduction, int row)

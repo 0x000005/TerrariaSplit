@@ -1036,6 +1036,7 @@
     },
     "Automation": {
         "AutoCreate": {
+            "FilterLevels": {},
             "PlayerName": "",
             "PlayerTemplateCode": "",
             "PlayerDifficulty": "Softcore",
@@ -1077,6 +1078,7 @@
         }
     },
     "Race": {
+        "WorldSetup": { "FilterLevels": {} },
         "ServerUrl": "http://127.0.0.1:5000",
         "Nickname": "",
         "PreferredRole": "Member",

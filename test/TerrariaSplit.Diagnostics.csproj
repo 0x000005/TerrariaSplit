@@ -15,6 +15,7 @@
     <Compile Include="Diagnostics\Program.cs" />
     <Compile Include="Diagnostics\GlobalUsings.cs" />
     <Compile Include="Diagnostics\Commands\*.cs" />
+    <Compile Include="Support\WorldGeneration\**\*.cs" />
     <ProjectReference Include="..\src\TerrariaSplit.Configuration\TerrariaSplit.Configuration.csproj" />
     <ProjectReference Include="..\src\TerrariaSplit.Terraria\TerrariaSplit.Terraria.csproj" />
     <ProjectReference Include="..\src\TerrariaSplit.WinForms\TerrariaSplit.WinForms.csproj" />

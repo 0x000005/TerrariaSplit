@@ -1,5 +1,3 @@
-using TerrariaSplit.Terraria.Memory;
-
 namespace TerrariaSplit.Terraria.Automation;
 
 internal sealed class EnterWorldWorkflow : IDisposable
@@ -21,14 +19,10 @@ internal sealed class EnterWorldWorkflow : IDisposable
         try
         {
             ApplyTiming(settings.Automation.AutoCreate);
-            OperationResult validation = EnterWorldSaveInstaller.Validate(slot);
+            OperationResult validation = PracticeSaveSources.Resolve(slot, out _);
             if (validation.Failed)
             {
-                AppLog.ForSource().LogInformation(validation.Message);
-                return AutomationResult.Failure(
-                    validation.Message,
-                    $"Enter world automation validation failed: {validation.Message}",
-                    validation.Exception);
+                return AutomationResult.InvalidPracticeSlot(validation);
             }
 
             WindowActivationResult activation = await windowActivation.ActivateAsync(cancellationToken);
@@ -38,19 +32,18 @@ internal sealed class EnterWorldWorkflow : IDisposable
             }
 
             TerrariaMenuProfile menuProfile = await automation.ResolveMenuProfileAsync(cancellationToken);
-            if (menuProfile.Kind == TerrariaMenuProfileKind.Modern1458)
+            if (menuProfile.Kind == TerrariaMenuProfileKind.StateDriven)
                 await automation.ConfigureModernMenuAsync(cancellationToken);
             TerrariaMenuGeometry geometry = TerrariaMenuGeometry.From(activation.ClientSize, menuProfile);
             AppLog.ForSource().LogInformation($"Enter world automation using menu profile: {menuProfile.Name}.");
-            OperationResult install = await InstallPracticeSaveFilesAsync(slot, cancellationToken);
-            if (install.Failed)
+            if (automation.ModernMenu is { } modern)
             {
-                return AutomationResult.Failure(
-                    install.Message,
-                    $"Enter world automation could not install save files: {install.Message}",
-                    install.Exception);
+                var workflow = new ModernCreationWorkflow<Memory.TerrariaMenuSnapshot>(modern);
+                await workflow.OpenPracticeAsync(token => InstallPracticeSaveFilesAsync(slot, token), cancellationToken);
+                return AutomationResult.Success("Practice saves installed; the player selection menu is ready.");
             }
 
+            await InstallPracticeSaveFilesAsync(slot, cancellationToken);
             if (!await automation.ClickAsync("Single Player", geometry, static current => current.MainMenuSinglePlayer(), menuActionDelay, cancellationToken,
                 completion: MenuExpectation.Page(TerrariaMenuPage.Main, TerrariaMenuPage.PlayerSelect), button: new(TerrariaMenuButton.SinglePlayer)))
             {
@@ -67,37 +60,25 @@ internal sealed class EnterWorldWorkflow : IDisposable
         }
         catch (Exception ex)
         {
-            return AutomationResult.Failure(
-                "Enter world automation failed.",
-                "Enter world automation threw an unhandled exception.",
-                ex);
+            return AutomationResult.PracticeFailure(ex);
         }
         finally { automation.EndModernMenu(); }
     }
 
-    private async Task<OperationResult> InstallPracticeSaveFilesAsync(
+    private async Task InstallPracticeSaveFilesAsync(
         PracticeWorldSlot slot,
         CancellationToken cancellationToken)
     {
-        OperationResult result = OperationResult.Success();
-        return await automation.RunStepAsync(
+        await automation.RunStepAsync(
             "install practice save files",
-            _ =>
+            async _ =>
             {
-                result = EnterWorldSaveInstaller.Install(slot);
-                if (result.Failed)
-                {
-                    AppLog.ForSource().LogInformation($"Enter world automation could not install save files: {result.Message}");
-                    return Task.FromResult(false);
-                }
-
-                return Task.FromResult(true);
+                using var session = await WindowsSaveSession.OpenAsync(automation.Session!, cancellationToken);
+                SaveOperationResult installed = session.Files.Install(slot, cancellationToken);
+                if (!installed.Succeeded) throw new IOException(installed.Diagnostic);
+                return true;
             },
-            cancellationToken)
-            ? result
-            : result.Failed
-                ? result
-                : OperationResult.Failure("Could not install practice world save files.");
+            cancellationToken);
     }
 
     private void ApplyTiming(AutoCreateWorldSettings settings)

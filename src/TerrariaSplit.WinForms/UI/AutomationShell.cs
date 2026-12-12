@@ -1,6 +1,7 @@
 using System.Drawing;
 using System.Windows;
 using System.Windows.Forms;
+using TerrariaSplit.Terraria.Automation;
 using TerrariaSplit.UI.Wpf.Dialogs;
 using TerrariaSplit.UI.Wpf.Interop;
 using TerrariaSplit.UI.Wpf.Windows;
@@ -16,9 +17,10 @@ internal sealed class AutomationShell : IDisposable
     private readonly Control owner;
     private readonly Action clearPendingMenuActions;
     private readonly ILogger logger;
+    private bool stopping;
 
     public AutomationShell(
-        WorldPoolStore worldPoolStore,
+        WorldPoolFillService worldPool,
         Func<AppSettings> getSettings,
         ISettingsSnapshotFactory settingsSnapshots,
         ProgramModalWindowCoordinator modalWindows,
@@ -32,7 +34,7 @@ internal sealed class AutomationShell : IDisposable
         this.owner = owner;
         this.clearPendingMenuActions = clearPendingMenuActions;
         this.logger = logger;
-        worldAutomation = new TerrariaWorldAutomation(worldPoolStore, logger);
+        worldAutomation = new TerrariaWorldAutomation(worldPool, logger);
     }
 
     public bool IsCreateWorldRunning => worldAutomation.IsCreateWorldRunning;
@@ -41,9 +43,16 @@ internal sealed class AutomationShell : IDisposable
 
     public async void StartCreateWorld()
     {
+        if (stopping || worldAutomation.IsRunning) return;
         try
         {
             AutomationResult result = await worldAutomation.StartCreateWorldAsync(settingsSnapshots.CreateSnapshot(getSettings()));
+            if (result.FailureCode == PlayerAppearanceTemplate.FailureCode)
+            {
+                if (!owner.IsDisposed && !owner.Disposing)
+                    ShowAutomationFailure("Create World", result.UserMessage, string.Empty);
+                return;
+            }
             await HandleAutomationResultAsync(result, "Create World", "World generation failed.");
         }
         catch (Exception ex)
@@ -60,6 +69,7 @@ internal sealed class AutomationShell : IDisposable
 
     public void ShowPracticeWorldSelector()
     {
+        if (stopping || worldAutomation.IsRunning) return;
         AppSettings settings = getSettings();
         var palette = new PracticeWorldPaletteWindow(settings);
         var window = new TerrariaWindowController();
@@ -91,15 +101,14 @@ internal sealed class AutomationShell : IDisposable
         worldAutomation.Dispose();
     }
 
+    public Task StopAsync()
+    {
+        stopping = true;
+        return worldAutomation.StopAsync();
+    }
+
     private async void StartPracticeWorld(PracticeWorldSlot selectedSlot)
     {
-        OperationResult validation = EnterWorldSaveInstaller.Validate(selectedSlot);
-        if (validation.Failed)
-        {
-            logger.LogInformation(validation.Message);
-            return;
-        }
-
         clearPendingMenuActions();
 
         try
@@ -107,7 +116,7 @@ internal sealed class AutomationShell : IDisposable
             AutomationResult result = await worldAutomation.StartEnterWorldAsync(
                 settingsSnapshots.CreateSnapshot(getSettings()),
                 selectedSlot);
-            await HandleAutomationResultAsync(result, "Practice world", "Failed");
+            await HandleAutomationResultAsync(result, "Practice world", "Could not load the practice world.");
         }
         catch (Exception ex)
         {
@@ -117,7 +126,7 @@ internal sealed class AutomationShell : IDisposable
                     "Unhandled practice world automation error.",
                     ex),
                 "Practice world",
-                "Failed");
+                "Could not load the practice world.");
         }
     }
 
@@ -139,7 +148,7 @@ internal sealed class AutomationShell : IDisposable
         result = result.RecordFailure();
         try { await AppLog.Provider.FlushAsync(TimeSpan.FromMilliseconds(500)); }
         catch (TimeoutException) { }
-        if (owner.IsDisposed || owner.Disposing) return;
+        if (stopping || owner.IsDisposed || owner.Disposing) return;
         if (result.Fault is { } fault) result = result with { Fault = fault with { LogPath = AppLog.Provider.LogPath } };
         string detail = AutomationFailureReport.Build(result);
         ShowAutomationFailure(
@@ -157,7 +166,7 @@ internal sealed class AutomationShell : IDisposable
     {
         AppSettings settings = getSettings();
         string title = Localizer.Get(titleKey, settings);
-        string failureMessage = failureMessageKey;
+        string failureMessage = Localizer.Get(failureMessageKey, settings);
         string message = string.IsNullOrWhiteSpace(detail)
             ? failureMessage
             : failureMessage + Environment.NewLine + detail;

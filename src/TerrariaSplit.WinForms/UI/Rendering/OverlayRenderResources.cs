@@ -65,7 +65,7 @@ internal sealed class OverlayRenderResources : IDisposable
 
         RectangleF visualBounds = OverlayTextMetrics.GetTextVisualBounds(
             graphics,
-            "0123456789:.",
+            TimerTextLayout.Digits,
             font,
             0f,
             0f,
@@ -406,7 +406,7 @@ internal sealed class OverlayFontCache : IDisposable
         float sizeScale = 1f,
         float minimumSize = 6f)
     {
-        float size = GetColumnFontSize(columnSettings, scaleFactor, sizeScale, minimumSize);
+        float size = SplitLayoutCalculator.GetColumnFontSize(columnSettings, scaleFactor, sizeScale, minimumSize);
         bool bold = forceBold || columnSettings.Bold;
         FontStyle style = FontStyle.Regular;
         if (bold)
@@ -429,18 +429,6 @@ internal sealed class OverlayFontCache : IDisposable
         font = fontFactory.CreateFont(familyName, size, style);
         cache[key] = font;
         return font;
-    }
-
-    public static float GetColumnFontSize(
-        UiColumnSettings columnSettings,
-        float scaleFactor,
-        float sizeScale = 1f,
-        float minimumSize = 6f)
-    {
-        return Math.Clamp(
-            columnSettings.FontSize * scaleFactor * Math.Max(0.01f, sizeScale),
-            Math.Clamp(minimumSize, 1f, 144f),
-            144f);
     }
 
     public void Dispose()

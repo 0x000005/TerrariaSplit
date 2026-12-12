@@ -8,7 +8,17 @@ public sealed class AppContextRuntimeDataPaths : IRuntimeDataPaths
 
     public AppContextRuntimeDataPaths(string? baseDirectory = null)
     {
-        this.baseDirectory = baseDirectory ?? AppContext.BaseDirectory;
+        this.baseDirectory = baseDirectory ?? GetUserDirectory();
+    }
+
+    private static string GetUserDirectory()
+    {
+        // LocalApplicationData resolves to XDG_DATA_HOME (or ~/.local/share) on Linux.
+        string root = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData,
+            Environment.SpecialFolderOption.DoNotVerify);
+        if (!Path.IsPathFullyQualified(root))
+            throw new InvalidOperationException("Could not determine the user data directory.");
+        return Path.Combine(root, "TerrariaSplit");
     }
 
     public string DataDirectory => Path.Combine(baseDirectory, "Data");

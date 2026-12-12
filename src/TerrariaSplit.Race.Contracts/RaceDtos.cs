@@ -213,11 +213,21 @@ public static class RaceTerrariaCompatibility
     public const int WorldFileVersion = TerrariaSplit.Compatibility.TerrariaBuilds.RaceWorldFileVersion;
     public const string Id =
         TerrariaSplit.Race.Determinism.RaceDeterminismProtocol.TerrariaCompatibilityId;
+    public const string WindowsId = TerrariaSplit.Compatibility.TerrariaBuilds.WindowsRaceCompatibilityId;
+    public const string LinuxId = TerrariaSplit.Compatibility.TerrariaBuilds.LinuxRaceCompatibilityId;
 
     public static bool IsSupported(string? compatibilityId)
     {
-        return string.Equals(compatibilityId, Id, StringComparison.Ordinal);
+        return TryGetPlatform(compatibilityId, out _);
     }
+
+    public static bool TryGetPlatform(
+        string? compatibilityId,
+        out TerrariaSplit.Compatibility.TerrariaRacePlatform platform) =>
+        TerrariaSplit.Compatibility.TerrariaBuilds.TryGetRacePlatform(compatibilityId, out platform);
+
+    public static string ForPlatform(TerrariaSplit.Compatibility.TerrariaRacePlatform platform) =>
+        TerrariaSplit.Compatibility.TerrariaBuilds.GetRaceCompatibilityId(platform);
 
     public static bool IsSupportedVersion(string? terrariaVersion)
     {
@@ -288,6 +298,8 @@ public sealed record RaceDeathReport(
     DateTimeOffset? ReportedAtUtc = null,
     string DeathMessage = "")
 {
+    public Guid EventId { get; init; }
+
     public long PackageRevision { get; init; }
 
     public string RunId { get; init; } = string.Empty;
@@ -320,6 +332,10 @@ public sealed record RacePlayerState(
     public RaceServerConnectionStatus ServerConnectionStatus { get; init; } = RaceServerConnectionStatus.Connected;
 
     public bool IsReady { get; init; }
+
+    public string TerrariaCompatibilityId { get; init; } = string.Empty;
+
+    public TerrariaSplit.Compatibility.TerrariaRacePlatform TerrariaPlatform { get; init; }
 }
 
 public sealed record RaceLeaderboardEntry(
@@ -350,6 +366,7 @@ public sealed record RaceRoomState(
     DateTimeOffset CreatedAtUtc,
     DateTimeOffset LastUpdatedAtUtc)
 {
+    public string InstanceId { get; init; } = string.Empty;
     public long PackageRevision { get; init; }
 
     public DateTimeOffset? ScheduledStartUtc { get; init; }
@@ -357,6 +374,10 @@ public sealed record RaceRoomState(
     public int StartCountdownMilliseconds { get; init; }
 
     public long StartSequence { get; init; }
+
+    public bool MatchesPackage(string roomCode, string instanceId, long revision) =>
+        InstanceId == instanceId && PackageRevision == revision &&
+        string.Equals(RoomCode, roomCode, StringComparison.OrdinalIgnoreCase);
 }
 
 public enum RaceRoomStateUpdateKind
@@ -398,6 +419,7 @@ public sealed record RaceRoomProgressState(
     IReadOnlyList<RaceLeaderboardEntry> Leaderboard,
     DateTimeOffset LastUpdatedAtUtc)
 {
+    public string InstanceId { get; init; } = string.Empty;
     public long PackageRevision { get; init; }
 }
 
@@ -411,7 +433,10 @@ public sealed record RaceGroupCompleted(
     int SplitIndex,
     string SplitId,
     long ElapsedMilliseconds,
-    long Sequence);
+    long Sequence)
+{
+    public string InstanceId { get; init; } = string.Empty;
+}
 
 public sealed record RacePlayerDied(
     string RoomCode,
@@ -419,13 +444,19 @@ public sealed record RacePlayerDied(
     string RunId,
     string Nickname,
     long Sequence,
-    string DeathMessage = "");
+    string DeathMessage = "")
+{
+    public string InstanceId { get; init; } = string.Empty;
+}
 
 public sealed record RacePlayerProgressReset(
     string RoomCode,
     long PackageRevision,
     string RunId,
-    string Nickname);
+    string Nickname)
+{
+    public string InstanceId { get; init; } = string.Empty;
+}
 
 public sealed record RaceProgressResetRequest(
     string RoomCode,
@@ -448,7 +479,10 @@ public sealed record RaceRoomCreateRequest(
 public sealed record RaceRoomJoinRequest(
     string RoomCode,
     string Nickname,
-    string TerrariaCompatibilityId);
+    string TerrariaCompatibilityId)
+{
+    public string? InstanceId { get; init; }
+}
 
 public sealed record RaceHostActionRequest(
     string RoomCode,

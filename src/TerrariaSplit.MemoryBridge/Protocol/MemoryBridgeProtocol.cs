@@ -9,7 +9,6 @@ internal static class MemoryBridgeCommands
 {
     public const string Inject = "inject";
     public const string RuntimeLayout = "runtime-layout";
-    public const string RandomSeedBatch = "random-seed-batch";
 }
 
 internal sealed record RuntimeLayoutResponse(bool Success, string? Error, RuntimeLayoutDto? Layout,
@@ -19,12 +18,6 @@ internal sealed record RuntimeLayoutResponse(bool Success, string? Error, Runtim
         ? $"MemoryBridge protocol mismatch: expected {MemoryBridgeProtocol.Version}, received {ProtocolVersion}; bridge={BridgeVersion}. Reinstall the matching MemoryBridge component."
         : TargetProcessId != expectedProcessId ? $"MemoryBridge target mismatch: expected PID {expectedProcessId}, received {TargetProcessId}." : null;
 }
-
-internal sealed record RandomSeedBatchResponse(
-    bool Success,
-    string? Error,
-    IReadOnlyList<string>? Seeds,
-    uint? OsThreadId);
 
 internal sealed record RuntimeLayoutDto(
     string? TerrariaVersion,
@@ -83,7 +76,8 @@ internal sealed record MenuAutomationLayoutDto(
 internal sealed record CoreLayoutDto(
     long GameMenuStaticFieldAddress,
     long StatusTextStaticFieldAddress,
-    long MenuUiStaticFieldAddress);
+    long MenuUiStaticFieldAddress,
+    long SavePath = 0, long PlayerPath = 0, long WorldPath = 0, long MenuMode = 0, long GeneratingWorld = 0);
 
 internal sealed record BossLayoutDto(Dictionary<string, long> FactStaticFieldAddresses);
 

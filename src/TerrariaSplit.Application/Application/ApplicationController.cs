@@ -26,8 +26,11 @@ public sealed record TrackSegmentBestDeltaHighlightEffect(int SplitIndex)
 public sealed record StartSplitCompletionAnimationEffect(int SplitIndex)
     : ApplicationEffect;
 
-public sealed record SaveSettingsEffect(AppSettings Settings)
-    : ApplicationEffect;
+public sealed record SaveSettingsEffect(AppSettings Settings, SettingsCommitKind Kind = SettingsCommitKind.PersistOnly)
+    : ApplicationEffect
+{
+    public SettingsSavedSystemEvent Acknowledge() => new(Settings, Kind);
+}
 
 public sealed record ShowPersistenceFailureEffect(OperationResult Result)
     : ApplicationEffect;
@@ -76,6 +79,7 @@ public sealed class ApplicationController
     private AppSettings baseSettings;
     private SettingsRouteOverridePackage? activeRouteOverride;
     private long minimumAcceptedRuntimeCommandSequence;
+    private long minimumMenuSequence;
     private RaceSystemState raceState = new();
 
     public ApplicationController(
@@ -102,9 +106,13 @@ public sealed class ApplicationController
 
     public SystemState SystemState => new(raceState);
 
-    public void AcceptRuntimeCommandSequence(long sequence)
+    public void AcceptRuntimeCommandSequence(long sequence, RuntimeCommandKind kind)
     {
-        minimumAcceptedRuntimeCommandSequence = Math.Max(minimumAcceptedRuntimeCommandSequence, sequence);
+        // Only a reset or replacement invalidates snapshots of a run already in the FIFO.
+        if (kind is RuntimeCommandKind.SetDefinitions or RuntimeCommandKind.Reset)
+            minimumAcceptedRuntimeCommandSequence = Math.Max(minimumAcceptedRuntimeCommandSequence, sequence);
+        if (kind is RuntimeCommandKind.ClearPendingMenuActions or RuntimeCommandKind.QueueMenuAction)
+            minimumMenuSequence = Math.Max(minimumMenuSequence, sequence);
     }
 
     public ApplicationUpdate HandleSystemEvent(SystemEvent systemEvent)
@@ -119,7 +127,8 @@ public sealed class ApplicationController
             RaceModeSystemEvent raceMode => HandleRaceModeEvent(raceMode),
             RaceTimePenaltySystemEvent racePenalty => HandleRaceTimePenaltyEvent(racePenalty),
             PersonalBestFinalizationSystemEvent finalization => HandlePersonalBestFinalization(finalization.Result),
-            SettingsSavedSystemEvent saved => HandleSettingsSaved(saved.Settings),
+            RunStatisticsResultSystemEvent archive => runLifecycle.ArchiveResult(archive),
+            SettingsSavedSystemEvent saved => HandleSettingsSaved(saved),
             _ => throw new NotSupportedException($"Unsupported system event {systemEvent.GetType().Name}.")
         };
     }
@@ -174,8 +183,7 @@ public sealed class ApplicationController
     {
         if (!raceState.IsModeEnabled ||
             !raceState.IsInRoom ||
-            racePenalty.Penalty <= TimeSpan.Zero ||
-            racePenalty.Penalty > TimeSpan.FromMinutes(7.5))
+            racePenalty.Penalty <= TimeSpan.Zero)
         {
             return ApplicationUpdate.Empty;
         }
@@ -185,8 +193,36 @@ public sealed class ApplicationController
             []);
     }
 
-    private ApplicationUpdate HandleSettingsSaved(AppSettings saved)
+    private ApplicationUpdate HandleSettingsSaved(SettingsSavedSystemEvent acknowledgement)
     {
+        AppSettings saved = acknowledgement.Settings;
+        if (acknowledgement.Kind != SettingsCommitKind.PersistOnly)
+        {
+            // The effect executor acknowledges synchronously on the owner thread.
+            // Until then the running route and all of its completion state remain intact.
+            AppSettings next = settingsSnapshots.CreateSnapshot(saved);
+            foreach (RoutePreset route in next.Route.Presets)
+            {
+                if (route.Data is not { } data) continue;
+                data.LoadedFingerprint = RouteComparisonService.Fingerprint(data);
+                data.LoadedComparison = AppSettingsCloner.CloneComparisonSettings(data.Comparison);
+            }
+            var effects = new List<ApplicationEffect>();
+            if (acknowledgement.Kind == SettingsCommitKind.Apply)
+            {
+                bool reset = CommitSettings(next, effects);
+                return new ApplicationUpdate(effects, [DisplayInvalidation.For(
+                    reset ? DisplayRefreshLevel.FullRebuild : DisplayRefreshLevel.DisplaySettings, DisplayInvalidationTarget.All)]);
+            }
+            AppSettings previous = Settings;
+            baseSettings = next;
+            Settings = CreateEffectiveSettings(next);
+            ViewState = ViewState.WithSettings(Settings);
+            bool raceOnly = acknowledgement.Kind == SettingsCommitKind.RacePreferences;
+            effects.Add(raceOnly ? new RefreshTimerOverlaySettingsEffect() : new ApplySettingsToShellEffect(previous, Definitions.Count));
+            return new ApplicationUpdate(effects, [DisplayInvalidation.For(DisplayRefreshLevel.DisplaySettings,
+                raceOnly ? DisplayInvalidationTarget.RaceLeaderboard | DisplayInvalidationTarget.TimerOverlay : DisplayInvalidationTarget.All)]);
+        }
         AppSettings updated = settingsSnapshots.CreateSnapshot(baseSettings);
         bool changed = false;
         foreach (RoutePreset persisted in saved.Route.Presets)
@@ -298,8 +334,9 @@ public sealed class ApplicationController
                 invalidations.Add(DisplayInvalidation.For(DisplayRefreshLevel.DisplaySettings, DisplayInvalidationTarget.All));
                 break;
             case ToggleCheatsCommand:
-                ToggleCheats(effects);
-                invalidations.Add(DisplayInvalidation.For(DisplayRefreshLevel.DisplaySettings, DisplayInvalidationTarget.All));
+                AppSettings toggle = settingsSnapshots.CreateSnapshot(baseSettings);
+                toggle.Automation.AutoCreate.EnableSeedFiltering = !toggle.Automation.AutoCreate.EnableSeedFiltering;
+                effects.Add(new SaveSettingsEffect(toggle, SettingsCommitKind.SeedFiltering));
                 break;
             case QueueMenuActionCommand queueMenuAction:
                 effects.Add(new SubmitRuntimeCommandEffect(
@@ -322,18 +359,17 @@ public sealed class ApplicationController
                 effects.Add(new SubmitRuntimeCommandEffect(RuntimeCommand.CompleteNextSplitManually()));
                 break;
             case ApplySettingsCommand applySettings:
-                bool resetRun = ApplySettings(applySettings.Settings, effects, saveSettings: true);
-                invalidations.Add(DisplayInvalidation.For(resetRun ? DisplayRefreshLevel.FullRebuild : DisplayRefreshLevel.DisplaySettings, DisplayInvalidationTarget.All));
+                effects.Add(new SaveSettingsEffect(PrepareSettings(applySettings.Settings), SettingsCommitKind.Apply));
                 break;
             case ApplyTemporarySettingsCommand applySettings:
-                bool resetTemporaryRun = ApplySettings(applySettings.Settings, effects, saveSettings: false);
+                bool resetTemporaryRun = CommitSettings(PrepareSettings(applySettings.Settings), effects);
                 invalidations.Add(DisplayInvalidation.For(resetTemporaryRun ? DisplayRefreshLevel.RoutePackage : DisplayRefreshLevel.DisplaySettings, DisplayInvalidationTarget.All));
                 break;
             case UpdateRaceSettingsCommand updateRaceSettings:
-                UpdateRaceSettings(updateRaceSettings.Settings, effects);
-                invalidations.Add(DisplayInvalidation.For(
-                    DisplayRefreshLevel.DisplaySettings,
-                    DisplayInvalidationTarget.RaceLeaderboard | DisplayInvalidationTarget.TimerOverlay));
+                AppSettings preferences = settingsSnapshots.CreateSnapshot(baseSettings);
+                preferences.Race = AppSettingsCloner.CloneRaceSettings(updateRaceSettings.Settings);
+                SettingsNormalizer.Normalize(preferences);
+                effects.Add(new SaveSettingsEffect(preferences, SettingsCommitKind.RacePreferences));
                 break;
             case ApplyRouteOverrideCommand applyOverride:
                 ApplyRouteOverride(applyOverride.Package, effects);
@@ -364,14 +400,17 @@ public sealed class ApplicationController
             minimumAcceptedRuntimeCommandSequence,
             notification.RuntimeCommandSequence);
 
+        var events = notification.RuntimeCommandSequence < minimumMenuSequence
+            ? notification.RunEvents.Where(e => e.Kind != RunEventKind.MenuActionRequested).ToArray()
+            : notification.RunEvents;
         IReadOnlyList<ApplicationEffect> effects = RunEventProcessor.Process(
-            notification.RunEvents,
+            events,
             Settings,
             ViewState,
             runLifecycle,
             ResolveMenuActionEffects,
             raceState.IsModeEnabled || raceState.IsInRoom);
-        IReadOnlyList<DisplayInvalidation> invalidations = ResolveRuntimeInvalidations(notification.RunEvents);
+        IReadOnlyList<DisplayInvalidation> invalidations = ResolveRuntimeInvalidations(events);
         return new ApplicationUpdate(effects, invalidations);
     }
 
@@ -435,19 +474,6 @@ public sealed class ApplicationController
         effects.Add(new RefreshRuntimeUiEffect());
     }
 
-    private void ToggleCheats(List<ApplicationEffect> effects)
-    {
-        AppSettings previousSettings = settingsSnapshots.CreateSnapshot(Settings);
-        AppSettings nextBaseSettings = settingsSnapshots.CreateSnapshot(baseSettings);
-        nextBaseSettings.Automation.AutoCreate.EnableCheats = !nextBaseSettings.Automation.AutoCreate.EnableCheats;
-        SettingsNormalizer.Normalize(nextBaseSettings);
-        baseSettings = nextBaseSettings;
-        Settings = CreateEffectiveSettings(baseSettings);
-        ViewState = ViewState.WithSettings(Settings);
-        effects.Add(CreateSaveSettingsEffect(baseSettings));
-        effects.Add(new ApplySettingsToShellEffect(previousSettings, Definitions.Count));
-    }
-
     private void AddStartCreateWorldEffects(List<ApplicationEffect> effects)
     {
         AddResetEffects(effects, recordStats: true, playResetSound: true);
@@ -494,22 +520,23 @@ public sealed class ApplicationController
         ];
     }
 
-    private bool ApplySettings(
-        AppSettings appliedSettings,
-        List<ApplicationEffect> effects,
-        bool saveSettings)
+    private AppSettings PrepareSettings(AppSettings appliedSettings)
     {
-        AppSettings previousSettings = settingsSnapshots.CreateSnapshot(Settings);
         AppSettings nextBaseSettings = settingsSnapshots.CreateSnapshot(appliedSettings);
         SettingsNormalizer.Normalize(nextBaseSettings);
         RouteComparisonService.RefreshUneditedData(baseSettings, nextBaseSettings);
+        return nextBaseSettings;
+    }
+
+    private bool CommitSettings(AppSettings nextBaseSettings, List<ApplicationEffect> effects)
+    {
+        AppSettings previousSettings = settingsSnapshots.CreateSnapshot(Settings);
         if (!SettingsChangePolicy.RequiresRunReset(baseSettings, nextBaseSettings))
         {
             baseSettings = nextBaseSettings;
             Settings = CreateEffectiveSettings(baseSettings);
             Definitions = SplitCatalog.Build(Settings);
             ViewState = ViewState.WithSettings(Settings);
-            if (saveSettings) effects.Add(CreateSaveSettingsEffect(baseSettings));
             effects.Add(new ClearOverlayAnimationEffect());
             effects.Add(new RefreshTimerOverlaySettingsEffect());
             if (previousSettings.Advanced.EnableTerrariaUiScalePatch != Settings.Advanced.EnableTerrariaUiScalePatch)
@@ -528,11 +555,6 @@ public sealed class ApplicationController
         Settings = CreateEffectiveSettings(baseSettings);
         Definitions = SplitCatalog.Build(Settings);
         ViewState = ApplicationViewState.FromDefinitions(Settings, Definitions);
-
-        if (saveSettings)
-        {
-            effects.Add(CreateSaveSettingsEffect(baseSettings));
-        }
 
         AddPersonalBestEffect(effects, finalization, baseSettings);
         effects.Add(new ClearOverlayAnimationEffect());
@@ -606,25 +628,11 @@ public sealed class ApplicationController
         return new SaveSettingsEffect(settingsSnapshots.CreateSnapshot(settings));
     }
 
-    private void UpdateRaceSettings(
-        RaceSettings raceSettings,
-        List<ApplicationEffect> effects)
-    {
-        AppSettings nextBaseSettings = settingsSnapshots.CreateSnapshot(baseSettings);
-        nextBaseSettings.Race = AppSettingsCloner.CloneRaceSettings(raceSettings);
-        SettingsNormalizer.Normalize(nextBaseSettings);
-        baseSettings = nextBaseSettings;
-        Settings = CreateEffectiveSettings(baseSettings);
-        ViewState = ViewState.WithSettings(Settings);
-
-        effects.Add(CreateSaveSettingsEffect(baseSettings));
-        effects.Add(new RefreshTimerOverlaySettingsEffect());
-    }
-
-    private static void AddRunStatisticsEffect(
+    private void AddRunStatisticsEffect(
         List<ApplicationEffect> effects,
         RunFinalizationRequest finalization)
     {
+        effects.AddRange(runLifecycle.FailedArchives);
         if (finalization.Statistics.Count > 0)
         {
             effects.Add(new RecordRunStatisticsEffect(finalization.Statistics, finalization.RouteId, finalization.HistoryRoute));
@@ -719,12 +727,9 @@ internal static class RunEventProcessor
                     queueRaceProgress = true;
                     break;
                 case RunEventKind.RunCompleted:
-                    IReadOnlyList<SplitStatusSnapshot>? runStatistics =
-                        runLifecycle.CaptureRunStatisticsOnce(viewState.DisplayStatuses, isRace || settings.Route.ActiveRouteId == "race");
-                    if (runStatistics is not null)
-                    {
-                        effects.Add(new RecordRunStatisticsEffect(runStatistics, settings.Route.ActiveRouteId, RunHistorySnapshot.Capture(settings)));
-                    }
+                    var archive = runLifecycle.CaptureRunStatisticsOnce(settings, viewState.DisplayStatuses,
+                        isRace || settings.Route.ActiveRouteId == "race");
+                    if (archive is not null) effects.Add(archive);
                     queueRaceProgress = true;
                     raceRunCompleted = true;
                     break;

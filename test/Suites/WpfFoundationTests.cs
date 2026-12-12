@@ -21,6 +21,7 @@ internal static class WpfFoundationTests
     public static IEnumerable<TestCase> All()
     {
         yield return TestCase.Async("wpf theme manager loads all visual and density presets without missing tokens", TestSuite.Windows, ThemeBundlesLoadJourney);
+        yield return TestCase.Async("wpf disabled controls use the pill palette and restore enabled colors", TestSuite.Windows, DisabledControls);
         yield return TestCase.Async("wpf modern window and compact controls enforce contracts and live theme switching", TestSuite.Windows, ModernWindowAndControlsJourney);
         yield return TestCase.Async("wpf modern dialogs, practice palette and statistics window initialize cleanly", TestSuite.Windows, Stage1WindowsJourney);
         yield return TestCase.Async("wpf race window initializes all five pages and reacts to room state updates", TestSuite.Windows, RaceWindowJourney);
@@ -37,6 +38,58 @@ internal static class WpfFoundationTests
         yield return TestCase.Async("wpf practice palette focuses and selects all ten slots with queued top-row and numpad keys", TestSuite.Windows, PracticePaletteDigitsJourney);
         yield return TestCase.Async("advanced seed menu skip UI preserves preferences while disabling incompatible seeds and filters", TestSuite.Windows, SeedMenuSkipSettingsJourney);
     }
+
+    private static Task DisabledControls(CancellationToken token) => StaTestHost.RunAsync(() =>
+    {
+        var host = new System.Windows.Controls.StackPanel();
+        WpfThemeManager.ApplyTheme(host);
+        var chip = new System.Windows.Controls.Primitives.ToggleButton
+        {
+            Style = (Style)host.FindResource("ChipToggleStyle"), Content = "Pyramid", IsChecked = true
+        };
+        var toggle = new System.Windows.Controls.CheckBox
+        {
+            Style = (Style)host.FindResource("ToggleSwitchStyle"), IsChecked = true
+        };
+        var list = new System.Windows.Controls.ComboBox { ItemsSource = new[] { "A" }, SelectedIndex = 0 };
+        var slider = new System.Windows.Controls.Slider { Value = 0.5 };
+        var button = new System.Windows.Controls.Button { Content = "Apply" };
+        var textBox = new System.Windows.Controls.TextBox { Text = "Code" };
+        var hotkey = new HotkeyCaptureBox();
+        var number = new NumericStepper();
+        foreach (var child in new FrameworkElement[] { chip, toggle, list, slider, button, textBox, hotkey, number })
+            host.Children.Add(child);
+        host.IsEnabled = false;
+        var readout = new System.Windows.Controls.TextBlock();
+        host.Children.Add(readout);
+        WpfSettingsUi.SetSliderEnabled(slider, readout, false);
+        host.Measure(new System.Windows.Size(300, 450));
+        host.Arrange(new Rect(0, 0, 300, 450));
+        host.UpdateLayout();
+        static Color BrushColor(Brush brush) => ((SolidColorBrush)brush).Color;
+        Color Palette(string name) => BrushColor((Brush)host.FindResource(name + "Brush"));
+        Color Background(System.Windows.Controls.Control control, string name = "Root") =>
+            BrushColor(((System.Windows.Controls.Border)control.Template.FindName(name, control)).Background);
+        Check.Equal(Palette("DisabledFill"), Background(slider, "TrackBackground"));
+        Check.Equal(Palette("DisabledText"), Background(slider, "PART_SelectedRange"));
+        Check.Equal(Palette("DisabledText"), BrushColor(readout.Foreground));
+        Check.Equal(Palette("DisabledTrack"), Background(list, "ContentBorder"));
+        Check.Equal(Palette("DisabledTrack"), Background(button, "ContentBorder"));
+        Check.Equal(Palette("DisabledSelected"), Background(chip));
+        Check.Equal(Palette("DisabledText"), BrushColor(chip.Foreground));
+        Check.Equal(Palette("DisabledSelected"), Background(toggle, "Track"));
+        foreach (var control in new System.Windows.Controls.Control[] { hotkey, number, textBox })
+            Check.Equal(Palette("DisabledTrack"), Background(control));
+        chip.IsChecked = false;
+        Check.Equal(Palette("DisabledTrack"), Background(chip));
+        chip.IsChecked = true;
+        host.IsEnabled = true;
+        WpfSettingsUi.SetSliderEnabled(slider, readout, true);
+        slider.ApplyTemplate();
+        Check.Equal(Palette("Accent"), Background(slider, "PART_SelectedRange"));
+        Check.Equal(Palette("Accent"), Background(chip));
+        Check.Equal(Palette("Accent"), Background(toggle, "Track"));
+    }, token);
 
     private static Task ThemeBundlesLoadJourney(CancellationToken cancellationToken) => StaTestHost.RunAsync(() =>
     {
@@ -75,7 +128,7 @@ internal static class WpfFoundationTests
         var page = window.PageHost.GetOrCreatePage<WpfAutomationSettingsPage>(SettingsPageId.Automation);
         Check.False(page.AutoCreateSkipAdvancedSeedMenuBox.IsChecked == true);
         Check.False(page.AutoCreateSkipAdvancedSeedMenuBox.IsEnabled);
-        page.AutoCreateCheatsBox.IsChecked = false;
+        page.AutoCreateSeedFilteringBox.IsChecked = false;
         Check.True(page.AutoCreateSkipAdvancedSeedMenuBox.IsEnabled);
         page.AutoCreateSkipAdvancedSeedMenuBox.IsChecked = true;
         foreach (System.Windows.Controls.TextBox field in new[] { page.AutoCreateFixedSeedBox, page.AutoCreateSecretSeedsBox })
@@ -90,7 +143,7 @@ internal static class WpfFoundationTests
         Check.False(page.AutoCreateSkipAdvancedSeedMenuBox.IsEnabled);
         page.AutoCreateSpecialSeedBoxes[AutoCreateSpecialWorldSeed.Zenith].IsChecked = false;
         Check.True(page.AutoCreateSkipAdvancedSeedMenuBox.IsEnabled);
-        page.AutoCreateCheatsBox.IsChecked = true;
+        page.AutoCreateSeedFilteringBox.IsChecked = true;
         Check.False(page.AutoCreateSkipAdvancedSeedMenuBox.IsEnabled);
         Check.True(window.TryApplyForTests(out _));
         Check.True(repository.Save(window.Result).Succeeded);
@@ -192,8 +245,7 @@ internal static class WpfFoundationTests
 
         using var dir = new TestDirectory("wpf-stats-smoke");
         var timeSetRepo = new SplitTimeSetRepository(new AppContextRuntimeDataPaths(dir.Path));
-        var statsRepo = new RunStatsRepository(timeSetRepo);
-        var statsWindow = new StatisticsWindow(settings, statsRepo, timeSetRepo);
+        var statsWindow = new StatisticsWindow(settings, timeSetRepo);
         Check.True(statsWindow.RowCount > 0);
         Check.True(statsWindow.GroupCount > 0);
         Check.True(statsWindow.MultiRowGroupCount >= 1);
@@ -261,6 +313,7 @@ internal static class WpfFoundationTests
         capture.CaptureKey(System.Windows.Input.Key.F8, System.Windows.Input.ModifierKeys.Control | System.Windows.Input.ModifierKeys.Alt);
         Check.Equal(Keys.Control | Keys.Alt | Keys.F8, capture.Hotkey);
         capture.CaptureKey(System.Windows.Input.Key.LeftCtrl, System.Windows.Input.ModifierKeys.Control);
+        capture.CaptureKey(System.Windows.Input.Key.A, System.Windows.Input.ModifierKeys.Windows);
         Check.Equal(3, captured);
         capture.CaptureKey(System.Windows.Input.Key.Escape, System.Windows.Input.ModifierKeys.None);
         Check.Equal(Keys.None, capture.Hotkey);
@@ -304,7 +357,7 @@ internal static class WpfFoundationTests
             using var dir = new TestDirectory("wpf-statistics-totals");
             var timeSets = new SplitTimeSetRepository(new AppContextRuntimeDataPaths(dir.Path));
             timeSets.SaveLastRun(personal);
-            var window = new StatisticsWindow(settings, new RunStatsRepository(timeSets), timeSets);
+            var window = new StatisticsWindow(settings, timeSets);
             Check.Equal("该局", ((System.Windows.Controls.TextBlock)window.FindName("KpiSelectedLabel")).Text);
             Check.Equal("参考", ((System.Windows.Controls.TextBlock)window.FindName("KpiReferenceLabel")).Text);
             Check.Equal("个人最佳", ((System.Windows.Controls.TextBlock)window.FindName("KpiPbLabel")).Text);
@@ -320,7 +373,7 @@ internal static class WpfFoundationTests
             if (mode == "All")
             {
                 settings.Comparison.PersonalBestTimes.Remove(rows[0].Key);
-                var incomplete = new StatisticsWindow(settings, new RunStatsRepository(timeSets), timeSets);
+                var incomplete = new StatisticsWindow(settings, timeSets);
                 Check.Equal("--", incomplete.PersonalBestDisplayText);
                 incomplete.Close();
             }
@@ -369,7 +422,7 @@ internal static class WpfFoundationTests
         using var dir = new TestDirectory("wpf-statistics-comparison");
         var timeSets = new SplitTimeSetRepository(new AppContextRuntimeDataPaths(dir.Path));
         timeSets.SaveLastRun(personal);
-        var window = new StatisticsWindow(settings, new RunStatsRepository(timeSets), timeSets);
+        var window = new StatisticsWindow(settings, timeSets);
         var toggle = (System.Windows.Controls.CheckBox)window.FindName("ShowComparisonToggle");
         var items = (System.Windows.Controls.ItemsControl)window.FindName("RowsItemsControl");
         System.Windows.Controls.TextBlock Label(string name) => (System.Windows.Controls.TextBlock)window.FindName(name);
@@ -494,7 +547,7 @@ internal static class WpfFoundationTests
 
         settings.Comparison.UsePersonalBestAsReferenceTime = true;
         settings.Comparison.PersonalBestSegmentTimes["stats-final"] = "0:00.00";
-        var pbWindow = new StatisticsWindow(settings, new RunStatsRepository(timeSets), timeSets);
+        var pbWindow = new StatisticsWindow(settings, timeSets);
         var pbToggle = (System.Windows.Controls.CheckBox)pbWindow.FindName("ShowComparisonToggle");
         pbToggle.IsChecked = true;
         Check.Equal("-10.00", pbWindow.ReferenceTotalDeltaDisplayText);
@@ -511,7 +564,7 @@ internal static class WpfFoundationTests
         pbWindow.Close();
 
         var emptyTimeSets = new SplitTimeSetRepository(new AppContextRuntimeDataPaths(dir.Combine("empty")));
-        var emptyWindow = new StatisticsWindow(settings, new RunStatsRepository(emptyTimeSets), emptyTimeSets);
+        var emptyWindow = new StatisticsWindow(settings, emptyTimeSets);
         ((System.Windows.Controls.CheckBox)emptyWindow.FindName("ShowComparisonToggle")).IsChecked = true;
         Check.Equal("--", emptyWindow.SelectedTotalDisplayText);
         Check.Equal(string.Empty, emptyWindow.ReferenceTotalDeltaDisplayText);
@@ -842,14 +895,21 @@ internal static class WpfFoundationTests
         public string? LocalWorldPath => null;
         public RaceLeaderboardSettings LeaderboardSettings { get; private set; } = new();
         public RaceBossPenaltySettings BossPenaltySettings { get; private set; } = new();
+        public RaceWorldSetupSettings WorldSetupSettings { get; private set; } = new();
         public RaceVoiceSettings VoiceSettings { get; private set; } = new();
         public IReadOnlyList<RaceVoiceOption> InstalledVoices => [];
         public string Localize(string key) => localizationSettings is null ? key : Localizer.Get(key, localizationSettings);
         public void SaveRaceEnabled(bool enabled) { }
-        public void SaveDraftState(RacePanelDraftState draftState) => DraftState = draftState;
+        public bool SaveDraftState(RacePanelDraftState draftState, RacePanelEdits? edits = null)
+        {
+            DraftState = draftState;
+            if (edits?.World is { } world) WorldSetupSettings = world;
+            return true;
+        }
         public void OpenInGameMenu() { }
         public void SaveLeaderboardSettings(RaceLeaderboardSettings leaderboardSettings) => LeaderboardSettings = leaderboardSettings;
         public void SaveBossPenaltySettings(RaceBossPenaltySettings bossPenaltySettings) => BossPenaltySettings = bossPenaltySettings;
+        public RaceWorldSettings BuildWorldSettings(RaceWorldSetupSettings settings) => throw new NotSupportedException();
         public void SaveVoiceSettings(RaceVoiceSettings voiceSettings) => VoiceSettings = voiceSettings;
         public void PreviewVoice(RaceVoiceSettings voiceSettings) { }
         public Task CreateRoomAsync(string serverUrl, string nickname) => Task.CompletedTask;
@@ -862,6 +922,7 @@ internal static class WpfFoundationTests
         public Task CancelWorldGenerationAsync() => Task.CompletedTask;
         public Task DiscardLocalWorldAsync(string worldPath) => Task.CompletedTask;
         public Task<RaceOperationResult<RaceRoomState>> StartAsync() => throw new NotSupportedException();
+        public Task<RaceOperationResult<RaceRoomState>> SetReadyAsync(bool ready) => throw new NotSupportedException();
         public Task<RaceOperationResult<RaceRoomState>> RestartAsync() => throw new NotSupportedException();
         public Task LeaveAsync() => Task.CompletedTask;
     }

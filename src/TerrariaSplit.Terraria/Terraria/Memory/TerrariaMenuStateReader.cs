@@ -1,9 +1,8 @@
 using TerrariaSplit.MemoryBridge.Protocol;
+using TerrariaSplit.Terraria.Automation;
 using System.Drawing;
 
 namespace TerrariaSplit.Terraria.Memory;
-
-internal enum TerrariaMenuPage { Unknown, Main, PlayerSelect, Character, Keyboard, WorldSelect, World, Advanced, Generating }
 
 internal sealed record TerrariaMenuSnapshot(
     bool Valid, TerrariaMenuPage Page, IntPtr State, bool LayoutDirty, double ClickDisabledMs,
@@ -12,15 +11,17 @@ internal sealed record TerrariaMenuSnapshot(
     string? Text, string? Seed, bool CanSubmit, bool[]? SpecialSeeds,
     IReadOnlyDictionary<string, int> PlayerValues, int[] KeyboardWords, string Detail, PointF? MousePosition = null, float UiScale = 1f,
     int? TextMaximumLength = null, IReadOnlyList<string>? SecretSeeds = null, string? SpecialSeedLayoutError = null,
-    string? ActivePlayerPath = null, Size ScreenSize = default, bool MouseReleased = true, string? ActiveWorldPath = null)
+    string? ActivePlayerPath = null, Size ScreenSize = default, bool MouseReleased = true, string? ActiveWorldPath = null,
+    bool SeedTextIsSpecial = false) : ICreationSnapshot
 {
+    public int Width => WorldWidth;
+    public int Mode => GameMode;
     public bool Ready => Valid && Page != TerrariaMenuPage.Unknown && !LayoutDirty && ClickDisabledMs <= 0 &&
         !MouseDown && (!UsesMenuUi || !UiMouseDown);
     public bool UsesMenuUi => Page is not (TerrariaMenuPage.Main or TerrariaMenuPage.Generating);
     public bool KeyDown(int key) => KeyboardWords.Length == 8 && (KeyboardWords[key / 32] & (1 << (key % 32))) != 0;
-    // UserInterface caches Main.MouseScreen after PlayerInput.SetZoom_UI, in UI units.
-    public bool CursorAt(Point clientPoint) => MousePosition is { } position && UiScale > 0 &&
-        Math.Abs(position.X - clientPoint.X / UiScale) <= 1 && Math.Abs(position.Y - clientPoint.Y / UiScale) <= 1;
+    public MenuPointer<IntPtr> Pointer => new(MousePosition, UiScale, UsesMenuUi, Hover);
+    public bool CursorAt(Point clientPoint) => Pointer.CursorAt(clientPoint);
     public static TerrariaMenuSnapshot Unknown(string detail) => new(false, TerrariaMenuPage.Unknown, IntPtr.Zero, false, 0,
         false, false, IntPtr.Zero, IntPtr.Zero, 0, 0, 0, null, null, null, null, false, null,
         new Dictionary<string, int>(), [], detail);
@@ -125,6 +126,7 @@ internal sealed class TerrariaMenuStateReader
         IntPtr creation = page == TerrariaMenuPage.World ? state : IntPtr.Zero;
         if (page == TerrariaMenuPage.Advanced) Pointer(state, "Advanced._creationState", out creation);
         string? seed = creation != IntPtr.Zero ? Text(creation, "World._optionSeed") : null;
+        bool specialText = Bool(creation, "World._isSpecialSeedText", out bool isSpecial) && isSpecial;
         string? text = null;
         int? textMaximumLength = null;
         if (page == TerrariaMenuPage.Keyboard)
@@ -174,6 +176,9 @@ internal sealed class TerrariaMenuStateReader
                 if (names.Count == entries.Length && Pointer(creation, "World._secretSeedTextsEntered", out IntPtr finalSecretList) &&
                     finalSecretList == secretList) secretSeeds = names;
             }
+            if (Pointer(creation, "World._disabledSecretSeedTextsEntered", out IntPtr disabledSecrets) &&
+                ReferenceList(disabledSecrets) is { Length: > 0 })
+                specialSeedLayoutError = "Disabled secret seeds are present in the live creation state.";
         }
         string? activePlayerPath = page == TerrariaMenuPage.WorldSelect &&
             memory.TryReadPointerValue(Address("ActivePlayerFileData"), out IntPtr activePlayer) ? Text(activePlayer, "FileData._path") : null;
@@ -197,8 +202,8 @@ internal sealed class TerrariaMenuStateReader
             return TerrariaMenuSnapshot.Unknown("Menu changed while reading.");
         return new(true, page, state, dirty, disabled, down, wasDown, hover, lastDown, width, gameMode, evil,
             difficulty, category, text, seed, canSubmit, seeds, playerValues, keys,
-            $"mode={mode}; page={page}; state=0x{state.ToInt64():X}; dirty={dirty}; disabledMs={disabled:F0}; mouse={down}/{wasDown}; released={mouseReleased}; hover=0x{hover.ToInt64():X}; lastDown=0x{lastDown.ToInt64():X}; cursor={mousePosition}; uiScale={uiScale}; gameScreen={screenSize}; width={width}; gameMode={gameMode}; evil={evil}; category={category}; playerDifficulty={difficulty}; canSubmit={canSubmit}; input={text}; maxInput={textMaximumLength}; seed={seed}; specials={(seeds is null ? "unreadable" : string.Join(",", seeds))}; secrets={(secretSeeds is null ? "unreadable" : string.Join("|", secretSeeds))}; layoutError={specialSeedLayoutError}; activePlayer={activePlayerPath}",
+            $"mode={mode}; page={page}; state=0x{state.ToInt64():X}; dirty={dirty}; disabledMs={disabled:F0}; mouse={down}/{wasDown}; released={mouseReleased}; hover=0x{hover.ToInt64():X}; lastDown=0x{lastDown.ToInt64():X}; cursor={mousePosition}; uiScale={uiScale}; gameScreen={screenSize}; width={width}; gameMode={gameMode}; evil={evil}; category={category}; playerDifficulty={difficulty}; canSubmit={canSubmit}; inputLength={text?.Length}; maxInput={textMaximumLength}; seedLength={seed?.Length}; specials={(seeds is null ? "unreadable" : string.Join(",", seeds))}; secretCount={secretSeeds?.Count}; layoutError={specialSeedLayoutError}; playerSelected={activePlayerPath is not null}",
             mousePosition, uiScale, textMaximumLength, secretSeeds, specialSeedLayoutError, activePlayerPath, screenSize, mouseReleased,
-            page is TerrariaMenuPage.Generating or TerrariaMenuPage.WorldSelect ? Text(worldData, "FileData._path") : null);
+            page is TerrariaMenuPage.Generating or TerrariaMenuPage.WorldSelect ? Text(worldData, "FileData._path") : null, specialText);
     }
 }

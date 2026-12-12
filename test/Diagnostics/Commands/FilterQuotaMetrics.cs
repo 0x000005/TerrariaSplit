@@ -23,7 +23,7 @@ internal static class FilterQuotaMetrics
         string output = Path.GetFullPath(args[3]); Directory.CreateDirectory(output);
         int target = group switch { "pyramid" => 100, "shallow" => 30, "screenshot" => 5, _ => throw new ArgumentException("Unknown group") };
         var settings = new AutoCreateWorldSettings {
-            EnableCheats = true, EnablePyramidFilter = true,
+            EnableSeedFiltering = true, EnablePyramidFilter = true,
             WorldSize = AutoCreateWorldSize.Small, WorldEvil = AutoCreateWorldEvil.Crimson,
             WorldDifficulty = AutoCreateWorldDifficulty.Classic,
             PyramidFilterItemMask = group == "pyramid" ? 7 : 1,
@@ -35,7 +35,7 @@ internal static class FilterQuotaMetrics
         };
         var requirements = WorldSeedFilterEvaluator.RequestedRequirements(settings);
         string library = args[4];
-        var native = new JungleSeedJudgeNativeClient(library);
+        var native = new ResourceJudgeNativeClient(library);
         using var current = new WorldSeedFilterEvaluator(native);
         var options = new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase, WriteIndented = true, Converters = {new JsonStringEnumConverter()} };
         var lineOptions = new JsonSerializerOptions(options) { WriteIndented = false };
@@ -59,8 +59,8 @@ internal static class FilterQuotaMetrics
                 {
                     try
                     {
-                        var result=await native.AnalyzeAsync(seed,JungleSeedJudgeGameMode.Classic,CancellationToken.None,requirements,threads:0);
-                        accepted=result.Decision==JungleSeedJudgeDecision.Accepted;reason=result.Reason??result.Detail??result.Status.ToString();pass=result.CheckpointPassIndex;
+                        var result=await native.AnalyzeAsync(seed,ResourceJudgeGameMode.Classic,CancellationToken.None,requirements,threads:0);
+                        accepted=result.Decision==ResourceJudgeDecision.Accepted;reason=result.Reason??result.Detail??result.Status.ToString();pass=result.CheckpointPassIndex;
                         if(!result.Complete)state.Errors++;
                     }
                     catch(TimeoutException ex) { accepted=false;reason=ex.Message;state.Errors++; }

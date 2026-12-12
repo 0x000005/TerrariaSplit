@@ -12,6 +12,7 @@ internal static class ModernMenuTests
     public static IEnumerable<TestCase> All()
     {
         yield return TestCase.Async("1458 menus acknowledge down and release and wait for target readiness", TestSuite.Core, ClickJourney);
+        yield return TestCase.Async("invalid player template stops creation before game discovery and save cleanup", TestSuite.Core, PlayerTemplateJourney);
         yield return TestCase.Async("1458 menus acknowledge moved UI objects and completed mouse-down callbacks without repeating clicks", TestSuite.Core, MovedClickJourney);
         yield return TestCase.Async("1458 random clicks cannot be acknowledged by a previously nonempty seed", TestSuite.Core, RandomClickJourney);
         yield return TestCase.Async("1458 settings skip satisfied targets and retry only readable unsatisfied values", TestSuite.Core, EnsureJourney);
@@ -43,7 +44,7 @@ internal static class ModernMenuTests
         AutoCreateWorldSettings options = settings.Automation.AutoCreate;
         Check.False(options.SkipAdvancedSeedMenu);
         Check.False(AutoCreateSeedMenuPolicy.CanSkip(options));
-        options.EnableCheats = false;
+        options.EnableSeedFiltering = false;
         Check.True(AutoCreateSeedMenuPolicy.CanSkip(options));
         string signature = WorldPoolSignature.From(settings);
         options.SkipAdvancedSeedMenu = true;
@@ -62,7 +63,7 @@ internal static class ModernMenuTests
             Check.True(changed.SkipAdvancedSeedMenu);
             Check.False(AutoCreateSeedMenuPolicy.CanSkip(changed));
         }
-        options.EnableCheats = true;
+        options.EnableSeedFiltering = true;
         options.EnablePyramidFilter = false;
         options.RequireCrimsonBetweenDungeonAndSpawn = false;
         options.JungleRouteDepth = AutoCreateJungleRouteDepth.None;
@@ -91,7 +92,7 @@ internal static class ModernMenuTests
             AutoCreateWorldSettings changed = AppSettingsCloner.CloneAutoCreateWorldSettings(options);
             set(changed);
             Check.False(AutoCreateSeedMenuPolicy.CanSkip(changed));
-            changed.EnableCheats = false;
+            changed.EnableSeedFiltering = false;
             Check.True(AutoCreateSeedMenuPolicy.CanSkip(changed));
         }
         options.RequireCrimsonBetweenDungeonAndSpawn = true;
@@ -107,6 +108,7 @@ internal static class ModernMenuTests
         public bool ButtonAvailable = true;
         public int ButtonReads;
         public TerrariaMenuSnapshot Read() => State;
+        public bool IsHoveredChild(TerrariaMenuSnapshot menu, IntPtr element) => false;
         public bool TryReadButton(TerrariaMenuSnapshot menu, TerrariaMenuTarget target, out TerrariaMenuButtonPosition position, out string detail)
         {
             ButtonReads++;
@@ -133,6 +135,7 @@ internal static class ModernMenuTests
             observer.State = observer.State with { MousePosition = new PointF((int)(point.X / observer.State.UiScale), (int)(point.Y / observer.State.UiScale)) };
             detail = ""; return true;
         }
+        public bool Scroll(int direction) => throw new InvalidOperationException("Unexpected scroll.");
         public bool Mouse(bool down)
         { if (down) Downs++; else Ups++; OnMouse?.Invoke(down); return MouseResult?.Invoke(down) ?? true; }
         public void Key(Keys key, bool down)
@@ -372,8 +375,25 @@ internal static class ModernMenuTests
             Check.Equal(batches, input.TextBatches.Count);
             await Check.ThrowsAsync<InvalidDataException>(() => menu.EnterTextAsync("bad\ntext", token));
         }
-        Check.True(ModernMenuAutomation.TemplateMatches("{\"hairStyle\":4,\"hairColor\":\"123456\"}")(
-            Snapshot(TerrariaMenuPage.Character) with { PlayerValues = new Dictionary<string, int> { ["hair"] = 4, ["hairColor"] = 0x563412 } }));
+    }
+
+    private static async Task PlayerTemplateJourney(CancellationToken token)
+    {
+        Check.True(PlayerAppearanceTemplate.TryParse("   ", out var empty) && empty is null);
+        Check.True(PlayerAppearanceTemplate.TryParse("Terraria {\"hairStyle\":4,\"hairColor\":\"123456\"}", out var parsed));
+        Check.True(parsed!.Matches(new Dictionary<string, int> { ["hair"] = 4, ["hairColor"] = 0x563412 }));
+        Check.True(PlayerAppearanceTemplate.TryParse("{\"voicePitch\":0.25,\"eyeColor\":\"#ABCDEF\"}", out _));
+        foreach (string invalid in new[] { "hijijij", "{bad}", "{}", "{\"version\":1}", "{\"hairStyle\":\"bad\"}",
+            "{\"hairColor\":\"#HHHHHH\"}", "{\"hairColor\":null}", "{\"voicePitch\":1e999}", "{\"hairStyle\":999999999999}" })
+            Check.False(PlayerAppearanceTemplate.TryParse(invalid, out _));
+
+        var settings = AppSettingsDefaults.Create();
+        settings.Automation.AutoCreate.PlayerTemplateCode = "hijijij";
+        using var workflow = new CreateWorldWorkflow();
+        var result = await workflow.RunAsync(settings, token);
+        Check.True(result.Failed && result.Exception is null);
+        Check.Equal(PlayerAppearanceTemplate.FailureCode, result.FailureCode);
+        Check.Equal("validate player template", result.Stage);
     }
 
     private static async Task RandomClickJourney(CancellationToken token)
@@ -406,8 +426,7 @@ internal static class ModernMenuTests
                 ? new(TerrariaMenuPage.Advanced, TerrariaMenuPage.Advanced, s => !string.IsNullOrEmpty(s.Seed))
                 : MenuExpectation.Page(TerrariaMenuPage.Advanced, TerrariaMenuPage.Advanced);
             await menu.ClickAsync("random seed", new(TerrariaMenuButton.AdvancedMenu), expected, token);
-            PyramidVisibleSeedReadResult result = await menu.WaitForSeedAfterRandomizeAsync("old", token);
-            Check.True(result.Success); Check.Equal("new", result.SeedText);
+            Check.Equal("new", (await menu.WaitAsync("changed seed", s => s.Seed == "new", token)).Seed);
             Check.Equal(1, input.Downs); Check.Equal(1, input.Ups);
         }
     }
@@ -444,6 +463,10 @@ internal static class ModernMenuTests
 
     private static void SeedSubmissionJourney()
     {
+        static bool Matches(TerrariaMenuSnapshot snapshot, string input) =>
+            ModernCreationPlan.SeedSubmissionMatches(input, snapshot.Seed, snapshot.WorldWidth, snapshot.GameMode,
+                snapshot.Evil, snapshot.SpecialSeeds, snapshot.SecretSeeds, snapshot.SpecialSeedLayoutError);
+
         TerrariaMenuSnapshot parsed = Snapshot(TerrariaMenuPage.World) with
         {
             WorldWidth = 4200, GameMode = 0, Evil = 0,
@@ -451,18 +474,18 @@ internal static class ModernMenuTests
         };
         parsed.SpecialSeeds![0] = true;
         string bootstrap = "1.1.1.0.Abandoned manors|Arachnophobia|";
-        Check.True(WorldCreationMenuDriver.SeedSubmissionMatches(parsed, bootstrap));
-        Check.False(WorldCreationMenuDriver.SeedSubmissionMatches(parsed with { SecretSeeds = new[] { "Abandoned manors" } }, bootstrap));
-        Check.False(WorldCreationMenuDriver.SeedSubmissionMatches(parsed with { WorldWidth = 6400 }, bootstrap));
-        Check.True(WorldCreationMenuDriver.SeedSubmissionMatches(parsed with { Seed = "123" }, bootstrap + "123"));
-        Check.True(WorldCreationMenuDriver.SeedSubmissionMatches(parsed with { Seed = "fixed" }, "fixed"));
-        Check.False(WorldCreationMenuDriver.SeedSubmissionMatches(parsed with { Seed = "old" }, "fixed"));
-        Check.True(WorldCreationMenuDriver.SeedSubmissionMatches(parsed with
+        Check.True(Matches(parsed, bootstrap));
+        Check.False(Matches(parsed with { SecretSeeds = new[] { "Abandoned manors" } }, bootstrap));
+        Check.False(Matches(parsed with { WorldWidth = 6400 }, bootstrap));
+        Check.True(Matches(parsed with { Seed = "123" }, bootstrap + "123"));
+        Check.True(Matches(parsed with { Seed = "fixed" }, "fixed"));
+        Check.False(Matches(parsed with { Seed = "old" }, "fixed"));
+        Check.True(Matches(parsed with
             { WorldWidth = 6400, GameMode = 1, Evil = 1, SecretSeeds = Array.Empty<string>(), Seed = "123" }, "2.2.2.123"));
         var zenith = new bool[10]; Array.Fill(zenith, true, 1, 8);
-        Check.True(WorldCreationMenuDriver.SeedSubmissionMatches(parsed with
+        Check.True(Matches(parsed with
             { SpecialSeeds = zenith, SecretSeeds = Array.Empty<string>(), Seed = "123" }, "1.1.1.128.123"));
-        Check.False(WorldCreationMenuDriver.SeedSubmissionMatches(parsed with
+        Check.False(Matches(parsed with
             { SecretSeeds = Array.Empty<string>(), Seed = "123" }, "1.1.1.128.123"));
     }
 
@@ -676,13 +699,12 @@ internal static class ModernMenuTests
             return Task.CompletedTask;
         });
         await menu.InitializeAsync(token);
-        IPyramidVisibleSeedReader seeds = menu;
-        Check.Equal("111", seeds.ReadCurrentSeed());
-        PyramidVisibleSeedReadResult changed = await seeds.WaitForSeedAfterRandomizeAsync("111", token);
-        Check.True(changed.Success); Check.Equal("222", changed.SeedText); Check.Equal(2, changed.ReadAttempts);
-        Check.Equal("222", seeds.ReadCurrentSeed()); Check.Equal(1, observer.Initializations);
-        observer.State = observer.State with { Page = TerrariaMenuPage.Keyboard };
-        Check.True(seeds.ReadCurrentSeed() is null);
+        var before = await menu.WaitAsync("source", s => s.Page == TerrariaMenuPage.Advanced && s.Seed is not null, token);
+        Check.Equal("111", before.Seed);
+        var changed = await menu.WaitAsync("changed", s => s.Page == TerrariaMenuPage.Advanced &&
+            ModernCreationPlan.SeedChanged(before.Seed, s.Seed), token);
+        Check.Equal("222", changed.Seed);
+        Check.Equal(1, observer.Initializations);
         Check.Equal(0, input.Downs);
     }
 

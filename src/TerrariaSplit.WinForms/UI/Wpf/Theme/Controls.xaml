@@ -63,6 +63,13 @@
         <Setter Property="HorizontalAlignment" Value="Stretch" />
         <Setter Property="VerticalAlignment" Value="Center" />
         <Setter Property="Cursor" Value="Hand" />
+        <Style.Triggers>
+            <Trigger Property="IsEnabled" Value="False">
+                <Setter Property="Background" Value="{DynamicResource DisabledTrackBrush}" />
+                <Setter Property="BorderBrush" Value="{DynamicResource DisabledFillBrush}" />
+                <Setter Property="Foreground" Value="{DynamicResource DisabledTextBrush}" />
+            </Trigger>
+        </Style.Triggers>
     </Style>
 
     <Style x:Key="AccentButtonStyle" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
@@ -92,7 +99,9 @@
                             <Setter TargetName="Root" Property="Background" Value="{DynamicResource AccentPressedBrush}" />
                         </Trigger>
                         <Trigger Property="IsEnabled" Value="False">
-                            <Setter TargetName="Root" Property="Opacity" Value="0.38" />
+                            <Setter TargetName="Root" Property="Background" Value="{DynamicResource DisabledSelectedBrush}" />
+                            <Setter TargetName="Root" Property="BorderBrush" Value="{DynamicResource DisabledFillBrush}" />
+                            <Setter Property="Foreground" Value="{DynamicResource DisabledTextBrush}" />
                         </Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
@@ -125,7 +134,9 @@
                             <Setter TargetName="Root" Property="Background" Value="{DynamicResource ControlPressedBrush}" />
                         </Trigger>
                         <Trigger Property="IsEnabled" Value="False">
-                            <Setter TargetName="Root" Property="Opacity" Value="0.4" />
+                            <Setter TargetName="Root" Property="Background" Value="{DynamicResource DisabledTrackBrush}" />
+                            <Setter TargetName="Root" Property="BorderBrush" Value="{DynamicResource DisabledFillBrush}" />
+                            <Setter Property="Foreground" Value="{DynamicResource DisabledTextBrush}" />
                         </Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
@@ -159,7 +170,9 @@
                             <Setter Property="Foreground" Value="#FFFFFFFF" />
                         </Trigger>
                         <Trigger Property="IsEnabled" Value="False">
-                            <Setter TargetName="Root" Property="Opacity" Value="0.4" />
+                            <Setter TargetName="Root" Property="Background" Value="{DynamicResource DisabledTrackBrush}" />
+                            <Setter TargetName="Root" Property="BorderBrush" Value="{DynamicResource DisabledFillBrush}" />
+                            <Setter Property="Foreground" Value="{DynamicResource DisabledTextBrush}" />
                         </Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
@@ -292,7 +305,11 @@
                             <Setter TargetName="BottomLine" Property="Opacity" Value="0.25" />
                         </Trigger>
                         <Trigger Property="IsEnabled" Value="False">
-                            <Setter TargetName="Root" Property="Opacity" Value="0.45" />
+                            <Setter TargetName="Root" Property="Background" Value="{DynamicResource DisabledTrackBrush}" />
+                            <Setter TargetName="Root" Property="BorderBrush" Value="{DynamicResource DisabledFillBrush}" />
+                            <Setter Property="Foreground" Value="{DynamicResource DisabledTextBrush}" />
+                            <Setter TargetName="PlaceholderText" Property="Foreground" Value="{DynamicResource DisabledTextBrush}" />
+                            <Setter TargetName="BottomLine" Property="Background" Value="{DynamicResource DisabledFillBrush}" />
                         </Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
@@ -374,8 +391,18 @@
                             <Setter TargetName="Track" Property="BorderBrush" Value="{DynamicResource AccentHoverBrush}" />
                         </MultiTrigger>
                         <Trigger Property="IsEnabled" Value="False">
-                            <Setter Property="Opacity" Value="0.42" />
+                            <Setter TargetName="Track" Property="Background" Value="{DynamicResource DisabledTrackBrush}" />
+                            <Setter TargetName="Track" Property="BorderBrush" Value="{DynamicResource DisabledFillBrush}" />
+                            <Setter Property="Foreground" Value="{DynamicResource DisabledTextBrush}" />
+                            <Setter TargetName="Thumb" Property="Background" Value="{DynamicResource DisabledTextBrush}" />
                         </Trigger>
+                        <MultiTrigger>
+                            <MultiTrigger.Conditions>
+                                <Condition Property="IsEnabled" Value="False" />
+                                <Condition Property="IsChecked" Value="True" />
+                            </MultiTrigger.Conditions>
+                            <Setter TargetName="Track" Property="Background" Value="{DynamicResource DisabledSelectedBrush}" />
+                        </MultiTrigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
             </Setter.Value>
@@ -456,8 +483,18 @@
                             <Setter TargetName="Box" Property="BorderBrush" Value="{DynamicResource AccentPressedBrush}" />
                         </MultiTrigger>
                         <Trigger Property="IsEnabled" Value="False">
-                            <Setter Property="Opacity" Value="0.42" />
+                            <Setter TargetName="Box" Property="Background" Value="{DynamicResource DisabledTrackBrush}" />
+                            <Setter TargetName="Box" Property="BorderBrush" Value="{DynamicResource DisabledFillBrush}" />
+                            <Setter Property="Foreground" Value="{DynamicResource DisabledTextBrush}" />
+                            <Setter TargetName="CheckGlyph" Property="Foreground" Value="{DynamicResource DisabledTextBrush}" />
                         </Trigger>
+                        <MultiTrigger>
+                            <MultiTrigger.Conditions>
+                                <Condition Property="IsEnabled" Value="False" />
+                                <Condition Property="IsChecked" Value="True" />
+                            </MultiTrigger.Conditions>
+                            <Setter TargetName="Box" Property="Background" Value="{DynamicResource DisabledSelectedBrush}" />
+                        </MultiTrigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
             </Setter.Value>
@@ -480,6 +517,13 @@
         <Setter Property="Padding" Value="{DynamicResource ComboBoxPadding}" />
         <Setter Property="VerticalContentAlignment" Value="Center" />
         <Setter Property="Cursor" Value="Hand" />
+        <Style.Triggers>
+            <Trigger Property="IsEnabled" Value="False">
+                <Setter Property="Background" Value="{DynamicResource DisabledTrackBrush}" />
+                <Setter Property="BorderBrush" Value="{DynamicResource DisabledFillBrush}" />
+                <Setter Property="Foreground" Value="{DynamicResource DisabledTextBrush}" />
+            </Trigger>
+        </Style.Triggers>
     </Style>
 
     <!-- ==================== Fluent 2 Chip ToggleButton ==================== -->
@@ -522,8 +566,17 @@
                             <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
                         </MultiTrigger>
                         <Trigger Property="IsEnabled" Value="False">
-                            <Setter Property="Opacity" Value="0.42" />
+                            <Setter TargetName="Root" Property="Background" Value="{DynamicResource DisabledTrackBrush}" />
+                            <Setter TargetName="Root" Property="BorderBrush" Value="{DynamicResource DisabledFillBrush}" />
+                            <Setter Property="Foreground" Value="{DynamicResource DisabledTextBrush}" />
                         </Trigger>
+                        <MultiTrigger>
+                            <MultiTrigger.Conditions>
+                                <Condition Property="IsEnabled" Value="False" />
+                                <Condition Property="IsChecked" Value="True" />
+                            </MultiTrigger.Conditions>
+                            <Setter TargetName="Root" Property="Background" Value="{DynamicResource DisabledSelectedBrush}" />
+                        </MultiTrigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
             </Setter.Value>
@@ -566,8 +619,17 @@
                             <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
                         </MultiTrigger>
                         <Trigger Property="IsEnabled" Value="False">
-                            <Setter Property="Opacity" Value="0.42" />
+                            <Setter TargetName="Root" Property="Background" Value="{DynamicResource DisabledTrackBrush}" />
+                            <Setter TargetName="Root" Property="BorderBrush" Value="{DynamicResource DisabledFillBrush}" />
+                            <Setter Property="Foreground" Value="{DynamicResource DisabledTextBrush}" />
                         </Trigger>
+                        <MultiTrigger>
+                            <MultiTrigger.Conditions>
+                                <Condition Property="IsEnabled" Value="False" />
+                                <Condition Property="IsChecked" Value="True" />
+                            </MultiTrigger.Conditions>
+                            <Setter TargetName="Root" Property="Background" Value="{DynamicResource DisabledSelectedBrush}" />
+                        </MultiTrigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
             </Setter.Value>
@@ -646,6 +708,13 @@
                             <ItemsPresenter />
                         </ScrollViewer>
                     </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsEnabled" Value="False">
+                            <Setter Property="Background" Value="{DynamicResource DisabledTrackBrush}" />
+                            <Setter Property="BorderBrush" Value="{DynamicResource DisabledFillBrush}" />
+                            <Setter Property="Foreground" Value="{DynamicResource DisabledTextBrush}" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
                 </ControlTemplate>
             </Setter.Value>
         </Setter>
@@ -685,6 +754,18 @@
                             <Setter TargetName="Root" Property="Background" Value="{DynamicResource SurfaceRaisedBrush}" />
                             <Setter TargetName="SelectedPill" Property="Visibility" Value="Visible" />
                         </Trigger>
+                        <Trigger Property="IsEnabled" Value="False">
+                            <Setter TargetName="Root" Property="Background" Value="{DynamicResource DisabledTrackBrush}" />
+                            <Setter TargetName="SelectedPill" Property="Background" Value="{DynamicResource DisabledTextBrush}" />
+                            <Setter Property="Foreground" Value="{DynamicResource DisabledTextBrush}" />
+                        </Trigger>
+                        <MultiTrigger>
+                            <MultiTrigger.Conditions>
+                                <Condition Property="IsEnabled" Value="False" />
+                                <Condition Property="IsSelected" Value="True" />
+                            </MultiTrigger.Conditions>
+                            <Setter TargetName="Root" Property="Background" Value="{DynamicResource DisabledSelectedBrush}" />
+                        </MultiTrigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
             </Setter.Value>
@@ -826,7 +907,7 @@
                                      FontFamily="{TemplateBinding FontFamily}"
                                      FontSize="{TemplateBinding FontSize}"
                                      Foreground="{TemplateBinding Foreground}" />
-                            <TextBlock Grid.Column="1"
+                            <TextBlock x:Name="SuffixLabel" Grid.Column="1"
                                        Text="{TemplateBinding Suffix}"
                                        FontSize="{DynamicResource FontSizeSub}"
                                        Foreground="{DynamicResource TextMutedBrush}"
@@ -839,14 +920,14 @@
                                         <RowDefinition Height="*" />
                                         <RowDefinition Height="*" />
                                     </Grid.RowDefinitions>
-                                    <RepeatButton x:Name="PART_IncrementButton" Grid.Row="0" Focusable="False" Cursor="Hand">
+                                    <RepeatButton x:Name="PART_IncrementButton" Grid.Row="0" Foreground="{DynamicResource TextSecondaryBrush}" Focusable="False" Cursor="Hand">
                                         <RepeatButton.Template>
                                             <ControlTemplate TargetType="RepeatButton">
                                                 <Border x:Name="Btn" Background="Transparent">
                                                     <TextBlock Text="&#xE70E;"
                                                                FontFamily="{DynamicResource SymbolThemeFontFamily}"
                                                                FontSize="7"
-                                                               Foreground="{DynamicResource TextSecondaryBrush}"
+                                                               Foreground="{TemplateBinding Foreground}"
                                                                HorizontalAlignment="Center"
                                                                VerticalAlignment="Center" />
                                                 </Border>
@@ -858,14 +939,14 @@
                                             </ControlTemplate>
                                         </RepeatButton.Template>
                                     </RepeatButton>
-                                    <RepeatButton x:Name="PART_DecrementButton" Grid.Row="1" Focusable="False" Cursor="Hand">
+                                    <RepeatButton x:Name="PART_DecrementButton" Grid.Row="1" Foreground="{DynamicResource TextSecondaryBrush}" Focusable="False" Cursor="Hand">
                                         <RepeatButton.Template>
                                             <ControlTemplate TargetType="RepeatButton">
                                                 <Border x:Name="Btn" Background="Transparent">
                                                     <TextBlock Text="&#xE70D;"
                                                                FontFamily="{DynamicResource SymbolThemeFontFamily}"
                                                                FontSize="7"
-                                                               Foreground="{DynamicResource TextSecondaryBrush}"
+                                                               Foreground="{TemplateBinding Foreground}"
                                                                HorizontalAlignment="Center"
                                                                VerticalAlignment="Center" />
                                                 </Border>
@@ -893,7 +974,13 @@
                             <Setter TargetName="BottomLine" Property="Background" Value="{DynamicResource AccentBrush}" />
                         </Trigger>
                         <Trigger Property="IsEnabled" Value="False">
-                            <Setter Property="Opacity" Value="0.42" />
+                            <Setter TargetName="Root" Property="Background" Value="{DynamicResource DisabledTrackBrush}" />
+                            <Setter TargetName="Root" Property="BorderBrush" Value="{DynamicResource DisabledFillBrush}" />
+                            <Setter Property="Foreground" Value="{DynamicResource DisabledTextBrush}" />
+                            <Setter TargetName="BottomLine" Property="Background" Value="{DynamicResource DisabledFillBrush}" />
+                            <Setter TargetName="SuffixLabel" Property="Foreground" Value="{DynamicResource DisabledTextBrush}" />
+                            <Setter TargetName="PART_IncrementButton" Property="Foreground" Value="{DynamicResource DisabledTextBrush}" />
+                            <Setter TargetName="PART_DecrementButton" Property="Foreground" Value="{DynamicResource DisabledTextBrush}" />
                         </Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
@@ -942,7 +1029,11 @@
                             <Setter TargetName="LabelText" Property="Foreground" Value="{DynamicResource AccentBrush}" />
                         </Trigger>
                         <Trigger Property="IsEnabled" Value="False">
-                            <Setter Property="Opacity" Value="0.42" />
+                            <Setter TargetName="Root" Property="Background" Value="{DynamicResource DisabledTrackBrush}" />
+                            <Setter TargetName="Root" Property="BorderBrush" Value="{DynamicResource DisabledFillBrush}" />
+                            <Setter Property="Foreground" Value="{DynamicResource DisabledTextBrush}" />
+                            <Setter TargetName="LabelText" Property="Foreground" Value="{DynamicResource DisabledTextBrush}" />
+                            <Setter TargetName="BottomLine" Property="Background" Value="{DynamicResource DisabledFillBrush}" />
                         </Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
@@ -965,14 +1056,14 @@
                             CornerRadius="4"
                             Padding="5,0,8,0">
                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                            <Border Width="14"
+                            <Border x:Name="Swatch" Width="14"
                                     Height="14"
                                     CornerRadius="3"
                                     Background="{TemplateBinding SwatchBrush}"
                                     BorderBrush="{DynamicResource BorderStrongBrush}"
                                     BorderThickness="1"
                                     Margin="0,0,7,0" />
-                            <TextBlock Text="{TemplateBinding ColorHex}"
+                            <TextBlock x:Name="ColorText" Text="{TemplateBinding ColorHex}"
                                        FontFamily="{DynamicResource MonoFontFamily}"
                                        FontSize="{DynamicResource FontSizeSub}"
                                        Foreground="{DynamicResource TextPrimaryBrush}"
@@ -984,7 +1075,11 @@
                             <Setter TargetName="Root" Property="Background" Value="{DynamicResource FieldHoverBrush}" />
                         </Trigger>
                         <Trigger Property="IsEnabled" Value="False">
-                            <Setter Property="Opacity" Value="0.42" />
+                            <Setter TargetName="Root" Property="Background" Value="{DynamicResource DisabledTrackBrush}" />
+                            <Setter TargetName="Root" Property="BorderBrush" Value="{DynamicResource DisabledFillBrush}" />
+                            <Setter Property="Foreground" Value="{DynamicResource DisabledTextBrush}" />
+                            <Setter TargetName="Swatch" Property="Background" Value="{DynamicResource DisabledSelectedBrush}" />
+                            <Setter TargetName="ColorText" Property="Foreground" Value="{DynamicResource DisabledTextBrush}" />
                         </Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>

@@ -59,7 +59,9 @@ internal readonly record struct TerrariaLayoutReadiness(bool CoreReady, bool Eng
 internal sealed record TerrariaCoreMemoryLayout(
     IntPtr GameMenuStaticFieldAddress,
     IntPtr StatusTextStaticFieldAddress,
-    IntPtr MenuUiStaticFieldAddress);
+    IntPtr MenuUiStaticFieldAddress,
+    IntPtr SavePath = default, IntPtr PlayerPath = default, IntPtr WorldPath = default,
+    IntPtr MenuMode = default, IntPtr GeneratingWorld = default);
 
 internal sealed class TerrariaBossMemoryLayout
 {

@@ -16,6 +16,7 @@ internal sealed class ModernMenuWindowInput(TerrariaWindowController window) : I
         return success;
     }
     public bool Mouse(bool down) => window.SetLeftMouse(down);
+    public bool Scroll(int direction) => window.ScrollSaveList(direction);
     public void Key(Keys key, bool down) => window.SetKey(key, down);
     public void UnicodeText(string text)
     {

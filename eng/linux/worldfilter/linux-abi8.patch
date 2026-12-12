@@ -1,0 +1,88 @@
+diff --git a/cmake/ResourceJudge.cmake b/cmake/ResourceJudge.cmake
+--- a/cmake/ResourceJudge.cmake
++++ b/cmake/ResourceJudge.cmake
+@@ -10,4 +10,7 @@
+     src/judge/ThreadPolicy.cpp src/judge/WorldFilterEngine.cpp src/judge/DungeonEntranceFilter.cpp src/judge/SpawnTreeScore.cpp)
+ target_link_libraries(resource-judge-core PUBLIC worldgen-core)
++if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
++    set_target_properties(worldgen-core resource-judge-core PROPERTIES POSITION_INDEPENDENT_CODE ON)
++endif()
+ target_compile_options(resource-judge-core PRIVATE ${WORLDGEN_COMPILE_OPTIONS})
+ add_executable(TerrariaResourceJudge src/judge/WorkerMain.cpp)
+diff --git a/src/judge/WorldFilterApi.cpp b/src/judge/WorldFilterApi.cpp
+--- a/src/judge/WorldFilterApi.cpp
++++ b/src/judge/WorldFilterApi.cpp
+@@ -7,4 +7,12 @@
+ #include <string>
+ #include <string_view>
+-
++
++#ifdef _WIN32
++#define RESOURCEJUDGE_EXPORT __declspec(dllexport)
++#define RESOURCEJUDGE_CALL __cdecl
++#else
++#define RESOURCEJUDGE_EXPORT __attribute__((visibility("default")))
++#define RESOURCEJUDGE_CALL
++#endif
++
+ namespace {
+@@ -62,2 +70,2 @@
+-extern "C" __declspec(dllexport) std::int32_t __cdecl
++extern "C" RESOURCEJUDGE_EXPORT std::int32_t RESOURCEJUDGE_CALL
+ TerrariaSplitWorldFilterGetAbiVersion() noexcept {
+@@ -67,2 +75,2 @@
+-extern "C" __declspec(dllexport) std::int32_t __cdecl
++extern "C" RESOURCEJUDGE_EXPORT std::int32_t RESOURCEJUDGE_CALL
+ TerrariaSplitWorldFilterAnalyze(
+@@ -124,2 +132,2 @@
+-extern "C" __declspec(dllexport) void __cdecl
++extern "C" RESOURCEJUDGE_EXPORT void RESOURCEJUDGE_CALL
+ TerrariaSplitWorldFilterFree(void* response_utf8) noexcept {
+diff --git a/src/judge/ThreadPolicy.cpp b/src/judge/ThreadPolicy.cpp
+--- a/src/judge/ThreadPolicy.cpp
++++ b/src/judge/ThreadPolicy.cpp
+@@ -1,12 +1,21 @@
+ #include "resourcejudge/ThreadPolicy.h"
++#ifdef _WIN32
+ #define WIN32_LEAN_AND_MEAN
+ #define NOMINMAX
+ #include <Windows.h>
++#else
++#include <sched.h>
++#include <fstream>
++#include <set>
++#include <string>
++#include <utility>
++#endif
+ #include <cstdint>
+ #include <array>
+ #include <cstring>
+ #include <vector>
+ namespace resourcejudge {
+ std::size_t available_generation_threads() noexcept {
++#ifdef _WIN32
+     DWORD_PTR process_mask{},system_mask{};
+     if(!GetProcessAffinityMask(GetCurrentProcess(),&process_mask,&system_mask) || process_mask==0)return 1;
+@@ -42,6 +51,22 @@
+             offset+=size;
+         }
+         return std::max(std::size_t{1},count);
++#else
++    cpu_set_t permitted{};
++    if(::sched_getaffinity(0,sizeof(permitted),&permitted)!=0)return 1;
++    try {
++        std::set<std::pair<int,int>> cores;
++        for(int cpu=0;cpu<CPU_SETSIZE;++cpu) {
++            if(!CPU_ISSET(cpu,&permitted))continue;
++            const auto base=std::string("/sys/devices/system/cpu/cpu")+std::to_string(cpu)+"/topology/";
++            std::ifstream package_file(base+"physical_package_id");
++            std::ifstream core_file(base+"core_id");
++            int package{},core{};
++            if(!(package_file>>package) || !(core_file>>core) || package<0 || core<0)return 1;
++            cores.emplace(package,core);
++        }
++        return std::max(std::size_t{1},cores.size());
++#endif
+     } catch(...) {}
+     // Unknown topology must never cause an oversized pool.
+     return 1;

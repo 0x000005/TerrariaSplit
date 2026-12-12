@@ -93,7 +93,7 @@ internal sealed class WpfAdvancedSettingsPage : WpfSettingsPageBase
         settings.Advanced.MinimumLogLevel = DiagnosticLogLevels.All.ElementAtOrDefault(minimumLogLevelBox.SelectedIndex)
             ?? DiagnosticLogLevels.Default;
         settings.Advanced.EnableManualSplit = enableManualSplitBox.IsChecked == true;
-        settings.Hotkeys.ManualSplitKey = manualSplitKeyBox.Hotkey.ToString();
+        HotkeyBindings.ManualSplit.Write(settings.Hotkeys, HotkeyKeyValidator.ToSettingsValue(manualSplitKeyBox.Hotkey));
         settings.Advanced.EnableTerrariaUiScalePatch = enableTerrariaUiScalePatchBox.IsChecked == true;
         settings.Advanced.EnableRtssOverlay = enableRtssOverlay;
         settings.Advanced.RtssExecutablePath = rtssExecutablePath;
@@ -118,7 +118,7 @@ internal sealed class WpfAdvancedSettingsPage : WpfSettingsPageBase
     {
         // Manual split
         enableManualSplitBox = WpfSettingsUi.CreateToggleSwitch(Draft.Advanced?.EnableManualSplit == true);
-        manualSplitKeyBox = WpfSettingsUi.CreateHotkeyBox(Draft.GetManualSplitKeys());
+        manualSplitKeyBox = WpfSettingsUi.CreateHotkeyBox(Draft.GetEditorKeys(HotkeyBindings.ManualSplit));
         enableManualSplitBox.Checked += (_, _) => UpdateManualSplitControlsEnabled();
         enableManualSplitBox.Unchecked += (_, _) => UpdateManualSplitControlsEnabled();
 

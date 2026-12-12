@@ -407,6 +407,7 @@ public static class AppSettingsCloner
         source ??= new AutoCreateWorldSettings();
         return new AutoCreateWorldSettings
         {
+            FilterLevels = source.FilterLevels is { } levels ? levels with { } : new(),
             PlayerName = source.PlayerName,
             PlayerTemplateCode = source.PlayerTemplateCode,
             PlayerDifficulty = source.PlayerDifficulty,
@@ -421,7 +422,7 @@ public static class AppSettingsCloner
             EnableZenithStarCatch = source.EnableZenithStarCatch,
             ZenithStarCatchStopStage = source.ZenithStarCatchStopStage,
             ZenithStarCatchSpeedSliderValue = source.ZenithStarCatchSpeedSliderValue,
-            EnableCheats = source.EnableCheats,
+            EnableSeedFiltering = source.EnableSeedFiltering,
             EnablePyramidFilter = source.EnablePyramidFilter,
             PyramidFilterItemMask = source.PyramidFilterItemMask,
             PyramidFilterCoinPileMinimum = source.PyramidFilterCoinPileMinimum,
@@ -459,25 +460,26 @@ public static class AppSettingsCloner
             PreferredRole = source.PreferredRole,
             PreferredWorldSource = source.PreferredWorldSource,
             PlayerTemplateCode = source.PlayerTemplateCode,
-            WorldSetup = Clone(source.WorldSetup),
+            WorldSetup = CloneRaceWorldSetup(source.WorldSetup),
             BossPenalty = Clone(source.BossPenalty),
             Leaderboard = Clone(source.Leaderboard),
             Voice = Clone(source.Voice)
         };
     }
 
-    private static RaceWorldSetupSettings Clone(RaceWorldSetupSettings? source)
+    public static RaceWorldSetupSettings CloneRaceWorldSetup(RaceWorldSetupSettings? source)
     {
         source ??= new RaceWorldSetupSettings();
         return new RaceWorldSetupSettings
         {
+            FilterLevels = source.FilterLevels is { } levels ? levels with { } : new(),
             Source = source.Source,
-            SeedText = source.SeedText,
+            SeedText = source.SeedText ?? string.Empty,
             WorldSize = source.WorldSize,
             WorldDifficulty = source.WorldDifficulty,
             WorldEvil = source.WorldEvil,
-            SpecialSeeds = source.SpecialSeeds,
-            SecretSeeds = source.SecretSeeds,
+            SpecialSeeds = source.SpecialSeeds ?? string.Empty,
+            SecretSeeds = source.SecretSeeds ?? string.Empty,
             RngControlEnabled = source.RngControlEnabled,
             BossFailurePenaltyEnabled = source.BossFailurePenaltyEnabled,
             BossPenaltyEnabledKinds = source.BossPenaltyEnabledKinds,
@@ -600,8 +602,8 @@ public static class AppSettingsCloner
             RankGradient = Clone(source.RankGradient),
             Rank = Clone(source.Rank),
             Player = Clone(source.Player),
-            PlayerSelf = Clone(source.PlayerSelf),
-            PlayerOther = Clone(source.PlayerOther),
+            PlayerSelf = Clone(source.PlayerSelf ?? source.Player),
+            PlayerOther = Clone(source.PlayerOther ?? source.Player),
             Icon = Clone(source.Icon),
             Time = Clone(source.Time)
         };

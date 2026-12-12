@@ -38,12 +38,12 @@ internal sealed partial class MainForm : Form
                 appLogger);
             monitorCoordinator.WatcherPollCompleted += HandleWatcherPollCompleted;
             AutomationShell nextAutomationShell = MainShellCompositionRoot.CreateAutomationShell(
-                preparation.WorldPoolStore,
+                preparation.WorldPoolFillService,
                 () => settings,
                 settingsSnapshots,
                 modalWindows,
                 this,
-                () => AcceptRuntimeCommandSequence(monitorCoordinator.ClearPendingMenuActions()),
+                () => applicationController.AcceptRuntimeCommandSequence(monitorCoordinator.ClearPendingMenuActions(), RuntimeCommandKind.ClearPendingMenuActions),
                 appLogger);
             SettingsShell nextSettingsShell = MainShellCompositionRoot.CreateSettingsShell(
                 () => editableSettings,
@@ -52,7 +52,7 @@ internal sealed partial class MainForm : Form
                 settingsSnapshots,
                 callback => BeginInvoke(callback),
                 ApplySettings,
-                () => AcceptRuntimeCommandSequence(monitorCoordinator.ClearPendingMenuActions()),
+                () => applicationController.AcceptRuntimeCommandSequence(monitorCoordinator.ClearPendingMenuActions(), RuntimeCommandKind.ClearPendingMenuActions),
                 hotkeyShell.Unregister,
                 hotkeyShell.Register,
                 () => IsHandleCreated,
@@ -138,7 +138,7 @@ internal sealed partial class MainForm : Form
                 controlScheduler,
                 statusPaintScheduler);
 
-            AcceptRuntimeCommandSequence(monitorCoordinator.SetRuntimeDefinitions(applicationController.Definitions));
+            applicationController.AcceptRuntimeCommandSequence(monitorCoordinator.SetRuntimeDefinitions(applicationController.Definitions), RuntimeCommandKind.SetDefinitions);
             runtimeShell.UpdateControlTickInterval(ResolveControlTickInterval());
             runtimeShell.UpdateStatusPaintInterval(ResolveRunningStatusPaintInterval());
             monitorCoordinator.UpdateReadyWatcherPollInterval(ResolveReadyWatcherPollInterval());
@@ -154,6 +154,7 @@ internal sealed partial class MainForm : Form
             StartupDiagnostics.FlushTrace();
             StartupDiagnostics.SignalFullyReady();
             startupCommandGate.Open(ExecuteAppCommandNow);
+            ApplicationUpdateCommandLine.NotifyDesktopReady();
         }
         catch (OperationCanceledException) when (
             runtimeBootstrapper.Phase == StartupPhase.Stopping ||

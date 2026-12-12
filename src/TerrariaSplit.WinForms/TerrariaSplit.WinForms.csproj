@@ -1,9 +1,14 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
 
+  <ItemGroup>
+    <ProjectReference Include="../TerrariaSplit.Client/TerrariaSplit.Client.csproj" />
+    <ProjectReference Include="../TerrariaSplit.Presentation/TerrariaSplit.Presentation.csproj" />
+    <ProjectReference Include="../TerrariaSplit.Terraria.Core/TerrariaSplit.Terraria.Core.csproj" />
+  </ItemGroup>
   <PropertyGroup>
     <Version>$(TerrariaSplitProductVersion)</Version>
-    <FileVersion>$(TerrariaSplitProductVersion)</FileVersion>
-    <AssemblyVersion>$(TerrariaSplitProductVersion)</AssemblyVersion>
+    <FileVersion>$(TerrariaSplitNumericVersion)</FileVersion>
+    <AssemblyVersion>$(TerrariaSplitNumericVersion)</AssemblyVersion>
     <AssemblyName>TerrariaSplit</AssemblyName>
     <RootNamespace>TerrariaSplit</RootNamespace>
     <OutputType>WinExe</OutputType>
@@ -28,7 +33,7 @@
     <PublishAot>false</PublishAot>
     <DebugType>embedded</DebugType>
     <DebugSymbols>true</DebugSymbols>
-    <PublishDir>$([MSBuild]::NormalizeDirectory('$(MSBuildProjectDirectory)', '..\..\publish\TerrariaSplit-v$(FileVersion)-$(RuntimeIdentifier)'))</PublishDir>
+    <PublishDir>$([MSBuild]::NormalizeDirectory('$(MSBuildProjectDirectory)', '..\..\publish\TerrariaSplit-v$(TerrariaSplitProductVersion)-$(RuntimeIdentifier)'))</PublishDir>
   </PropertyGroup>
 
   <ItemGroup>
@@ -38,6 +43,8 @@
 
   <ItemGroup>
     <PackageReference Include="System.Speech" Version="10.0.9" />
+    <PackageReference Include="NAudio.Wasapi" Version="2.2.1" />
+    <PackageReference Include="NAudio.Vorbis" Version="1.5.0" />
     <ProjectReference Include="..\TerrariaSplit.Application\TerrariaSplit.Application.csproj" />
     <ProjectReference Include="..\TerrariaSplit.Configuration\TerrariaSplit.Configuration.csproj" />
     <ProjectReference Include="..\TerrariaSplit.Domain\TerrariaSplit.Domain.csproj" />

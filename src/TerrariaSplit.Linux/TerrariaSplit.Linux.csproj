@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <ItemGroup>
+    <ProjectReference Include="../TerrariaSplit.Terraria.Core/TerrariaSplit.Terraria.Core.csproj" />
+  </ItemGroup>
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\TerrariaSplit.Application\TerrariaSplit.Application.csproj" />
+    <ProjectReference Include="..\TerrariaSplit.Compatibility\TerrariaSplit.Compatibility.csproj" />
+    <ProjectReference Include="..\TerrariaSplit.Configuration\TerrariaSplit.Configuration.csproj" />
+    <ProjectReference Include="..\TerrariaSplit.Domain\TerrariaSplit.Domain.csproj" />
+    <ProjectReference Include="..\TerrariaSplit.Infrastructure\TerrariaSplit.Infrastructure.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="TerrariaSplit.Configuration" />
+    <InternalsVisibleTo Include="TerrariaSplit.Desktop" />
+    <InternalsVisibleTo Include="TerrariaSplit.Linux.Zenith.Smoke" />
+    <Compile Include="../TerrariaSplit.MemoryBridge.Payload/TerrariaRaceHookContract.cs" Link="Shared/TerrariaRaceHookContract.cs" />
+    <InternalsVisibleTo Include="TerrariaSplit.Linux.Observation.Smoke" />
+    <InternalsVisibleTo Include="TerrariaSplit.Linux.Foreground.Smoke" />
+    <InternalsVisibleTo Include="TerrariaSplit.Linux.Automation.Smoke" />
+  </ItemGroup>
+
+</Project>

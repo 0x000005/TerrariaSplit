@@ -12,4 +12,8 @@
     <ProjectReference Include="..\TerrariaSplit.Infrastructure\TerrariaSplit.Infrastructure.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="TerrariaSplit.Linux.Observation.Smoke" />
+  </ItemGroup>
+
 </Project>

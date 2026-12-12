@@ -62,6 +62,18 @@ internal static class Program
 
         StartupDiagnostics.RecordTrace("ManagedEntry");
         ApplicationConfiguration.Initialize();
+        try
+        {
+            LegacyClientData.ImportIfNeeded(AppContext.BaseDirectory, AppContextRuntimeDataPaths.Default);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            AppFault fault = AppLog.Failure("App", "data.import", "Could not import previous user data.",
+                "The original files are unchanged. Restart to retry.", ex);
+            TerrariaSplit.UI.Settings.SettingsMessageDialog.ShowThemed(null, "TerrariaSplit", fault.ToReport(),
+                MessageBoxButtons.OK, MessageBoxIcon.Error, text => text, selectableMessage: true, fault: fault);
+            return 1;
+        }
         StartupDiagnostics.RecordTrace("ApplicationConfigured");
         System.Windows.Forms.Application.Run(new MainForm());
         return 0;

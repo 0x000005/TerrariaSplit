@@ -2,18 +2,14 @@ namespace TerrariaSplit.Terraria.Automation;
 
 internal sealed class WorldPoolInstallWorkflow
 {
-    private readonly IWorldPoolStore? worldPool;
-    private readonly TerrariaWorldFilePyramidScanner worldFileScanner;
+    private readonly WorldPoolFillService? worldPool;
 
-    public WorldPoolInstallWorkflow(
-        IWorldPoolStore? worldPool,
-        TerrariaWorldFilePyramidScanner? worldFileScanner = null)
+    public WorldPoolInstallWorkflow(WorldPoolFillService? worldPool)
     {
         this.worldPool = worldPool;
-        this.worldFileScanner = worldFileScanner ?? new TerrariaWorldFilePyramidScanner();
     }
 
-    public WorldPoolInstallResult TryInstall(AutoCreateWorldSettings settings, string signature)
+    public WorldPoolInstallResult TryInstall(AutoCreateWorldSettings settings, string signature, GameSaveFiles files, CancellationToken token)
     {
         if (worldPool is null ||
             !settings.EnableWorldPool)
@@ -21,44 +17,17 @@ internal sealed class WorldPoolInstallWorkflow
             return WorldPoolInstallResult.NotInstalled();
         }
 
-        while (worldPool.TryPeekFirst(signature, out WorldPoolItem item))
+        using var lease = worldPool.Acquire(signature);
+        if (lease is not null)
         {
-            TerrariaWorldSeedMetadata storedMetadata = item.Metadata;
-            if (!storedMetadata.MatchesWorldOptions(settings))
-            {
-                AppLog.ForSource().LogInformation(
-                    $"World pool discarded world {item.WorldFileName}: stored metadata " +
-                    $"({storedMetadata.FormatWorldOptions()}) does not match current settings " +
-                    $"({TerrariaWorldSeedMetadata.FormatExpectedWorldOptions(settings)}).");
-                worldPool.RemoveFirst(signature, item);
-                continue;
-            }
-
-            if (!worldPool.TryGetWorldPath(item, out string pooledWorldPath))
-            {
-                AppLog.ForSource().LogInformation($"World pool discarded world {item.WorldFileName}: pooled world file is missing.");
-                worldPool.RemoveFirst(signature, item);
-                continue;
-            }
-
-            if (!worldFileScanner.TryReadWorldSeedMetadata(pooledWorldPath, out TerrariaWorldSeedMetadata actualMetadata, out string detail) ||
-                !actualMetadata.Equals(storedMetadata) ||
-                !actualMetadata.MatchesWorldOptions(settings))
-            {
-                AppLog.ForSource().LogInformation(
-                    $"World pool discarded world {item.WorldFileName}: actual metadata " +
-                    $"({(detail.Length > 0 ? detail : actualMetadata.FormatWorldOptions())}) does not match stored/current settings " +
-                    $"({TerrariaWorldSeedMetadata.FormatExpectedWorldOptions(settings)}).");
-                worldPool.RemoveFirst(signature, item);
-                continue;
-            }
-
-            string worldsPath = Path.Combine(TerrariaSavePaths.SaveRoot(), "Worlds");
-            if (worldPool.TryInstallWorld(item, worldsPath, out string installedPath, out string message))
+            WorldPoolItem item = lease.Item;
+            SaveOperationResult result = lease.Install(files, token);
+            string message = result.Diagnostic;
+            if (result.Succeeded && result.InstalledWorldPath is string installedPath)
             {
                 AppLog.ForSource().LogInformation(
                     $"Create world automation installed pooled world {item.WorldFileName} " +
-                    $"to '{Path.GetFileName(installedPath)}' ({actualMetadata.FormatWorldOptions()}).");
+                    $"to '{Path.GetFileName(installedPath)}' ({item.Metadata.FormatWorldOptions()}).");
                 return WorldPoolInstallResult.Installed(item, installedPath);
             }
 
@@ -71,10 +40,6 @@ internal sealed class WorldPoolInstallWorkflow
         return WorldPoolInstallResult.NotInstalled();
     }
 
-    public void RemoveInstalled(string signature, WorldPoolItem installedWorld)
-    {
-        worldPool?.RemoveFirst(signature, installedWorld);
-    }
 }
 
 internal readonly record struct WorldPoolInstallResult(

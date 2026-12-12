@@ -8,24 +8,31 @@ internal sealed partial class MainForm : Form
 {
     private bool ConfirmSettingsTimingChange(AppSettings appliedSettings)
     {
-        if (!SettingsChangePolicy.RequiresRunReset(editableSettings, appliedSettings) ||
-            timerPhase == SplitTimerPhase.NotStarted ||
-            splitStatuses.Where(status => !status.Definition.IsAttached).All(status => status.IsCompleted || status.IsSkipped))
+        if (!TerrariaSplit.Client.SettingsEditSession.RequiresConfirmation(applicationController, appliedSettings))
             return true;
+        return ConfirmUpdate(Localizer.Get("TerrariaSplit Settings", settings),
+            Localizer.Get("The timing route has changed. End the current run and apply these settings?", settings));
+    }
+
+    private bool ConfirmPersonalBestUpdate(string prompt) => ConfirmUpdate("TerrariaSplit", prompt);
+
+    private bool ConfirmUpdate(string title, string prompt)
+    {
         IntPtr handle = settingsShell.DialogWindowHandle;
         IWin32Window owner = handle != IntPtr.Zero
             ? new SettingsConfirmationOwner(handle) : this;
         return TerrariaSplit.UI.Wpf.Dialogs.ModernMessageDialog.Show(
-            owner, Localizer.Get("TerrariaSplit Settings", settings),
-            Localizer.Get("The timing route has changed. End the current run and apply these settings?", settings),
+            owner, title, prompt,
             MessageBoxButtons.YesNo, MessageBoxIcon.Question, key => Localizer.Get(key, settings)) == DialogResult.Yes;
     }
 
     private sealed record SettingsConfirmationOwner(IntPtr Handle) : IWin32Window;
 
-    private void ApplySettings(AppSettings appliedSettings)
+    private bool ApplySettings(AppSettings appliedSettings)
     {
+        AppSettings before = applicationController.BaseSettings;
         ExecuteAppCommand(AppCommand.ApplySettings(appliedSettings));
+        return !ReferenceEquals(before, applicationController.BaseSettings);
     }
 
     private void ApplyTemporarySettings(AppSettings appliedSettings)
@@ -33,9 +40,11 @@ internal sealed partial class MainForm : Form
         ExecuteAppCommand(AppCommand.ApplyTemporarySettings(appliedSettings));
     }
 
-    private void UpdateRaceSettings(RaceSettings raceSettings)
+    private bool UpdateRaceSettings(RaceSettings raceSettings)
     {
+        AppSettings before = applicationController.BaseSettings;
         ExecuteAppCommand(AppCommand.UpdateRaceSettings(raceSettings));
+        return !ReferenceEquals(before, applicationController.BaseSettings);
     }
 
     private void ApplyRouteOverride(SettingsRouteOverridePackage package)

@@ -28,7 +28,9 @@ internal static class MemoryBridgeProtocolConversions
         return new TerrariaCoreMemoryLayout(
             ToIntPtr(layout.GameMenuStaticFieldAddress),
             ToIntPtr(layout.StatusTextStaticFieldAddress),
-            ToIntPtr(layout.MenuUiStaticFieldAddress));
+            ToIntPtr(layout.MenuUiStaticFieldAddress),
+            ToIntPtr(layout.SavePath), ToIntPtr(layout.PlayerPath), ToIntPtr(layout.WorldPath),
+            ToIntPtr(layout.MenuMode), ToIntPtr(layout.GeneratingWorld));
     }
 
     private static TerrariaBossMemoryLayout ToBossLayout(this BossLayoutDto layout)

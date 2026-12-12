@@ -9,39 +9,70 @@ public sealed class WorldPoolStore : IWorldPoolStore
 {
     private readonly object sync = new();
     private readonly string filePath;
+    private readonly string poolRoot;
     private readonly string worldDirectory;
-    private WorldPoolData data;
 
     public WorldPoolStore(IRuntimeDataPaths? paths = null)
     {
         paths ??= AppContextRuntimeDataPaths.Default;
-        filePath = Path.Combine(paths.WorldPoolDirectory, "world-pool.json");
-        worldDirectory = Path.Combine(paths.WorldPoolDirectory, "worlds");
-        data = JsonFileStore.Read<WorldPoolData>(filePath, "world pool") ?? new WorldPoolData();
+        poolRoot = paths.WorldPoolDirectory;
+        filePath = Path.Combine(poolRoot, "world-pool.json");
+        worldDirectory = Path.Combine(poolRoot, "worlds");
+    }
+
+    private WorldPoolData ReadCurrent()
+    {
+        var data = File.Exists(filePath)
+            ? System.Text.Json.JsonSerializer.Deserialize<WorldPoolData>(File.ReadAllText(filePath), JsonFileStore.JsonOptions)
+                ?? throw new InvalidDataException("Invalid world pool index.")
+            : new WorldPoolData();
         data.Signature ??= string.Empty;
         data.Worlds ??= new List<PersistedWorldPoolEntry>();
-        PruneMissingFiles(persist: true);
+        data.Worlds.RemoveAll(entry => entry is null || TryGetEntryPath(entry.WorldFileName) is null);
+        return data;
     }
 
     public int Count(string signature)
     {
         lock (sync)
         {
-            PruneMissingFiles(persist: true);
-            return SignatureMatches(signature) ? data.Worlds.Count : 0;
+            var data = ReadCurrent();
+            return data.Signature == signature ? data.Worlds.Count : 0;
         }
     }
 
-    public void EnsureSignature(string signature)
+    public IDisposable? TryReserveInstallation()
+    {
+        Directory.CreateDirectory(poolRoot);
+        try
+        {
+            return new FileStream(Path.Combine(poolRoot, ".installation.lock"), FileMode.OpenOrCreate,
+                FileAccess.ReadWrite, FileShare.None);
+        }
+        catch (IOException ex) when ((ex.HResult & 0xffff) is 32 or 11) { return null; }
+    }
+
+    public bool HasCapacity(string signature, int targetCount)
     {
         lock (sync)
         {
-            if (!SignatureMatches(signature))
-            {
-                DeletePoolFiles();
-                data = new WorldPoolData { Signature = signature };
-                Persist();
-            }
+            var data = ReadCurrent();
+            return data.Signature == signature && data.Worlds.Count < targetCount;
+        }
+    }
+
+    public bool EnsureSignature(string signature)
+    {
+        if (string.IsNullOrWhiteSpace(signature)) return false;
+        lock (sync)
+        {
+            using var write = SettingsFileGuard.Acquire(poolRoot);
+            if (ReadCurrent().Signature == signature) return true;
+            using var reserve = TryReserveInstallation();
+            if (reserve is null) return false;
+            Persist(new WorldPoolData { Signature = signature });
+            DeletePoolFiles();
+            return true;
         }
     }
 
@@ -49,7 +80,8 @@ public sealed class WorldPoolStore : IWorldPoolStore
         string signature,
         string sourceWorldPath,
         TerrariaWorldSeedMetadata metadata,
-        out WorldPoolItem item)
+        out WorldPoolItem item,
+        int targetCount = WorldPoolCapacity.Maximum)
     {
         item = default;
         if (string.IsNullOrWhiteSpace(sourceWorldPath) || !File.Exists(sourceWorldPath))
@@ -59,28 +91,33 @@ public sealed class WorldPoolStore : IWorldPoolStore
 
         lock (sync)
         {
-            if (!SignatureMatches(signature))
-            {
-                return false;
-            }
-
+            string? copied = null;
             try
             {
+                using var write = SettingsFileGuard.Acquire(poolRoot);
+                var data = ReadCurrent();
+                if (data.Signature != signature || data.Worlds.Count >= targetCount) return false;
                 Directory.CreateDirectory(worldDirectory);
                 string fileName = CreateWorldFileName();
                 string targetPath = Path.Combine(worldDirectory, fileName);
                 File.Copy(sourceWorldPath, targetPath, overwrite: false);
+                copied = targetPath;
                 CopyBackupIfPresent(sourceWorldPath, targetPath);
 
                 PersistedWorldPoolEntry entry = PersistedWorldPoolEntry.From(fileName, metadata);
                 data.Worlds.Add(entry);
-                Persist();
+                Persist(data);
                 item = entry.ToItem();
                 return true;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                AppLog.ForSource().LogError(ex, "World pool failed to bank generated world file.");
+                if (copied is not null)
+                {
+                    TryDeleteFile(copied);
+                    TryDeleteFile(copied + ".bak");
+                }
+                AppLog.ForSource().LogWarning(ex, "World pool failed to bank generated world file.");
                 return false;
             }
         }
@@ -90,8 +127,8 @@ public sealed class WorldPoolStore : IWorldPoolStore
     {
         lock (sync)
         {
-            PruneMissingFiles(persist: true);
-            if (SignatureMatches(signature) && data.Worlds.Count > 0)
+            var data = ReadCurrent();
+            if (data.Signature == signature && data.Worlds.Count > 0)
             {
                 item = data.Worlds[0].ToItem();
                 return true;
@@ -106,49 +143,16 @@ public sealed class WorldPoolStore : IWorldPoolStore
     {
         lock (sync)
         {
-            if (SignatureMatches(signature) &&
+            using var write = SettingsFileGuard.Acquire(poolRoot);
+            var data = ReadCurrent();
+            if (data.Signature == signature &&
                 data.Worlds.Count > 0 &&
                 string.Equals(data.Worlds[0].WorldFileName, item.WorldFileName, StringComparison.OrdinalIgnoreCase))
             {
-                DeleteEntryFiles(data.Worlds[0]);
+                var removed = data.Worlds[0];
                 data.Worlds.RemoveAt(0);
-                Persist();
-            }
-        }
-    }
-
-    public bool TryInstallWorld(
-        WorldPoolItem item,
-        string worldsPath,
-        out string installedPath,
-        out string message)
-    {
-        installedPath = string.Empty;
-        message = string.Empty;
-
-        lock (sync)
-        {
-            string? sourcePath = TryGetEntryPath(item.WorldFileName);
-            if (sourcePath is null)
-            {
-                message = "pooled world file is missing";
-                return false;
-            }
-
-            Directory.CreateDirectory(worldsPath);
-            installedPath = Path.Combine(worldsPath, Path.GetFileName(sourcePath));
-
-            try
-            {
-                File.Copy(sourcePath, installedPath, overwrite: true);
-                CopyBackupIfPresent(sourcePath, installedPath);
-                return true;
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                message = ex.Message;
-                AppLog.ForSource().LogError(ex, "World pool failed to install pooled world file.");
-                return false;
+                Persist(data);
+                DeleteEntryFiles(removed);
             }
         }
     }
@@ -174,11 +178,6 @@ public sealed class WorldPoolStore : IWorldPoolStore
         return File.Exists(path) ? path : null;
     }
 
-    private bool SignatureMatches(string signature)
-    {
-        return string.Equals(data.Signature, signature, StringComparison.Ordinal);
-    }
-
     private string CreateWorldFileName()
     {
         string timestamp = DateTime.Now.ToString("yyyyMMdd_HHmmss_fff", CultureInfo.InvariantCulture);
@@ -200,15 +199,6 @@ public sealed class WorldPoolStore : IWorldPoolStore
         return $"TerrariaSplit_{timestamp}_{Guid.NewGuid():N}.wld";
     }
 
-    private void PruneMissingFiles(bool persist)
-    {
-        int removed = data.Worlds.RemoveAll(entry => TryGetEntryPath(entry.WorldFileName) is null);
-        if (removed > 0 && persist)
-        {
-            Persist();
-        }
-    }
-
     private static void CopyBackupIfPresent(string sourcePath, string targetPath)
     {
         string sourceBackupPath = sourcePath + ".bak";
@@ -220,7 +210,7 @@ public sealed class WorldPoolStore : IWorldPoolStore
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                AppLog.ForSource().LogError(ex, $"World pool failed to copy optional backup file: {sourceBackupPath}");
+                AppLog.ForSource().LogWarning(ex, "World pool failed to copy optional backup file: {Path}", sourceBackupPath);
             }
         }
     }
@@ -258,13 +248,14 @@ public sealed class WorldPoolStore : IWorldPoolStore
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            AppLog.ForSource().LogError(ex, $"World pool failed to delete file: {path}");
+            AppLog.ForSource().LogWarning(ex, "World pool failed to delete file: {Path}", path);
         }
     }
 
-    private void Persist()
+    private void Persist(WorldPoolData data)
     {
-        JsonFileStore.Write(filePath, data, "world pool");
+        OperationResult result = JsonFileStore.TryWrite(filePath, data, "world pool");
+        if (result.Failed) throw new IOException(result.Message, result.Exception);
     }
 
     internal sealed class WorldPoolData

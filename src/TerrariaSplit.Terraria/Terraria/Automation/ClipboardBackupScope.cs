@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
+using TerrariaSplit.Infrastructure.Windows;
 
 namespace TerrariaSplit.Terraria.Automation;
 
@@ -39,30 +40,12 @@ internal sealed class ClipboardBackupScope : IDisposable, IAsyncDisposable
                 try { scope.Prepare(recoverMismatch: attempt > 1); return scope; }
                 catch (ExternalException ex) when (attempt < MaxAttempts)
                 {
-                    AppLog.ForSource().LogInformation($"Clipboard prepare attempt {attempt}/{MaxAttempts} failed; retryDelayMs=50; {ex.Message}");
+                    AppLog.ForSource().LogDebug($"Clipboard prepare attempt {attempt}/{MaxAttempts} failed; retryDelayMs=50; {ex.Message}");
                     await delay(RetryDelay, token);
                 }
             }
         }
         catch { await scope.DisposeAsync(); throw; }
-    }
-
-    public static AutomationResult TrySetText(string text, out ClipboardBackupScope? scope)
-    {
-        scope = new ClipboardBackupScope(text, SystemAutomationClipboard.Instance, Task.Delay);
-        try
-        {
-            for (int attempt = 1; ; attempt++)
-            {
-                try { scope.Prepare(recoverMismatch: attempt > 1); return AutomationResult.Success("Clipboard text was verified for automation."); }
-                catch (ExternalException) when (attempt < MaxAttempts) { Thread.Sleep(RetryDelay); }
-            }
-        }
-        catch (Exception ex)
-        {
-            scope.Dispose(); scope = null;
-            return AutomationResult.Failure("Could not write to the Windows clipboard.", "Automation failed to set and verify clipboard text.", ex);
-        }
     }
 
     private void Prepare(bool recoverMismatch)
@@ -120,7 +103,7 @@ internal sealed class ClipboardBackupScope : IDisposable, IAsyncDisposable
             }
             catch (ExternalException ex) when (attempt < MaxAttempts)
             {
-                AppLog.ForSource().LogInformation($"Clipboard verification attempt {attempt}/{MaxAttempts} failed; retryDelayMs=50; {ex.Message}");
+                AppLog.ForSource().LogDebug($"Clipboard verification attempt {attempt}/{MaxAttempts} failed; retryDelayMs=50; {ex.Message}");
                 await delay(RetryDelay, token);
             }
         }
@@ -171,7 +154,8 @@ internal sealed class ClipboardBackupScope : IDisposable, IAsyncDisposable
 internal sealed class SystemAutomationClipboard : IAutomationClipboard
 {
     public static SystemAutomationClipboard Instance { get; } = new();
-    public uint Sequence => GetClipboardSequenceNumber();
+    public uint Sequence => WindowsClipboardSnapshot.GetClipboardSequenceNumber();
+    internal static WindowsClipboardSnapshot CaptureSnapshot(IDataObject source) => WindowsClipboardSnapshot.Capture(source);
     public string Text => Clipboard.GetText(TextDataFormat.UnicodeText);
 
     public object? Capture()
@@ -179,45 +163,6 @@ internal sealed class SystemAutomationClipboard : IAutomationClipboard
         IDataObject? source = Clipboard.GetDataObject();
         if (source is null) return null;
         return CaptureSnapshot(source);
-    }
-
-    internal static SavedClipboard CaptureSnapshot(IDataObject source)
-    {
-        var saved = new SavedClipboard();
-        try
-        {
-            string[] formats = source.GetFormats(autoConvert: false);
-            int captured = 0;
-            foreach (string format in formats)
-            {
-                object? sourceValue;
-                try { sourceValue = source.GetData(format, autoConvert: false); }
-                catch (ExternalException ex)
-                {
-                    AppLog.ForSource().LogInformation($"Clipboard backup skipped unavailable format {format}: {ex.Message}");
-                    continue;
-                }
-                if (sourceValue is null)
-                {
-                    AppLog.ForSource().LogInformation($"Clipboard backup skipped unavailable format {format}.");
-                    continue;
-                }
-                object value = sourceValue switch
-                {
-                    System.Drawing.Image image => image.Clone(),
-                    MemoryStream stream => new MemoryStream(stream.ToArray()),
-                    Array array => array.Clone(),
-                    _ => sourceValue
-                };
-                if (!ReferenceEquals(value, sourceValue) && value is IDisposable owned) saved.Owned.Add(owned);
-                saved.Data.SetData(format, autoConvert: false, data: value);
-                captured++;
-            }
-            if (formats.Length > 0 && captured == 0)
-                throw new ExternalException("The clipboard advertises data, but none of its formats could be backed up. The original clipboard was not overwritten.");
-            return saved;
-        }
-        catch { saved.Dispose(); throw; }
     }
 
     public void SetText(string text)
@@ -229,17 +174,8 @@ internal sealed class SystemAutomationClipboard : IAutomationClipboard
 
     public void Restore(object? saved)
     {
-        if (saved is SavedClipboard snapshot) Clipboard.SetDataObject(snapshot.Data, copy: true, retryTimes: 0, retryDelay: 0);
+        if (saved is WindowsClipboardSnapshot snapshot) Clipboard.SetDataObject(snapshot.Data, copy: true, retryTimes: 0, retryDelay: 0);
         else Clipboard.Clear();
     }
 
-    internal sealed class SavedClipboard : IDisposable
-    {
-        public DataObject Data { get; } = new();
-        public List<IDisposable> Owned { get; } = [];
-        public void Dispose() { foreach (IDisposable value in Owned) value.Dispose(); }
-    }
-
-    [DllImport("user32.dll")]
-    private static extern uint GetClipboardSequenceNumber();
 }

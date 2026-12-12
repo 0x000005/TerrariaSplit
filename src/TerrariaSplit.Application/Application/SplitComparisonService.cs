@@ -80,20 +80,32 @@ public static class SplitComparisonService
         SplitDefinition definition,
         out TimeSpan segment)
     {
-        return SplitTimingComparisons.TryGetPersonalBestSegment(settings, definition, out segment);
+        segment = TimeSpan.Zero;
+        if (!settings.Comparison.PersonalBestSegmentTimes.TryGetValue(definition.Id, out var value) ||
+            !TimeText.TryParse(value, out var parsed)) return false;
+        segment = TimeText.ToRecordPrecision(parsed);
+        return true;
     }
 
     public static bool TryGetCompletedSegmentTime(
-        AppSettings settings,
         IReadOnlyList<SplitStatusSnapshot> statuses,
         int completedIndex,
         out TimeSpan segmentTime)
     {
-        return SplitTimingComparisons.TryGetCompletedSegmentTime(settings, statuses, completedIndex, out segmentTime);
-    }
-
-    public static string GetSplitCompletionGroupKey(AppSettings settings, SplitDefinition definition)
-    {
-        return SplitTimingComparisons.GetSplitCompletionGroupKey(settings, definition);
+        segmentTime = TimeSpan.Zero;
+        if ((uint)completedIndex >= statuses.Count || statuses[completedIndex].Time is not TimeSpan current)
+            return false;
+        bool attached = statuses[completedIndex].Definition.IsAttached;
+        var baseline = TimeSpan.Zero;
+        for (int i = completedIndex - 1; i >= 0; i--)
+        {
+            if (!attached && statuses[i].Definition.IsAttached) continue;
+            if (statuses[i].Time is not TimeSpan previous) continue;
+            baseline = TimeText.ToRecordPrecision(previous);
+            break;
+        }
+        var elapsed = TimeText.ToRecordPrecision(current) - baseline;
+        if (elapsed > TimeSpan.Zero) segmentTime = elapsed;
+        return true;
     }
 }

@@ -1,0 +1,17 @@
+TerrariaSplit.Desktop
+TerrariaSplit.Desktop.dll
+TerrariaSplit.Desktop.deps.json
+TerrariaSplit.Desktop.runtimeconfig.json
+TerrariaSplit.Client.dll
+TerrariaSplit.Presentation.dll
+TerrariaSplit.Terraria.Core.dll
+TerrariaSplit.Linux.dll
+libcoreclr.so
+TerrariaSplit.WorldFilter.so
+Assets/Icons/
+Runtime/Race/TerrariaSplit.RaceHost.exe
+Runtime/Race/TerrariaSplit.MemoryBridge.Payload.dll
+Runtime/Race/0Harmony.dll
+Runtime/Race/TerrariaSplit.Race.InGame.dll
+Runtime/Race/TerrariaSplit.Compatibility.dll
+Runtime/Race/TerrariaSplit.Race.Determinism.dll

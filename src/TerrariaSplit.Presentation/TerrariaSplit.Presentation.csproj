@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../TerrariaSplit.Application/TerrariaSplit.Application.csproj" />
+    <ProjectReference Include="../TerrariaSplit.Configuration/TerrariaSplit.Configuration.csproj" />
+    <ProjectReference Include="../TerrariaSplit.Domain/TerrariaSplit.Domain.csproj" />
+    <ProjectReference Include="../TerrariaSplit.Statistics/TerrariaSplit.Statistics.csproj" />
+    <ProjectReference Include="../TerrariaSplit.Race.Contracts/TerrariaSplit.Race.Contracts.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="TerrariaSplit" />
+    <InternalsVisibleTo Include="TerrariaSplit.Desktop" />
+    <InternalsVisibleTo Include="TerrariaSplit.Client" />
+    <InternalsVisibleTo Include="TerrariaSplit.Tests" />
+    <InternalsVisibleTo Include="TerrariaSplit.Diagnostics" />
+    <InternalsVisibleTo Include="TerrariaSplit.LinuxOverlay.Render" />
+    <InternalsVisibleTo Include="TerrariaSplit.Linux.Management.Smoke" />
+    <InternalsVisibleTo Include="TerrariaSplit.Linux.VisualSettings.Smoke" />
+    <InternalsVisibleTo Include="TerrariaSplit.Linux.Race.Smoke" />
+  </ItemGroup>
+</Project>

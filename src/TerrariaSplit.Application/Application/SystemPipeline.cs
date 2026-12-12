@@ -54,7 +54,11 @@ public sealed record RaceTimePenaltySystemEvent(TimeSpan Penalty) : SystemEvent;
 
 public sealed record PersonalBestFinalizationSystemEvent(PersonalBestFinalizationResult Result) : SystemEvent;
 
-public sealed record SettingsSavedSystemEvent(AppSettings Settings) : SystemEvent;
+public sealed record RunStatisticsResultSystemEvent(RecordRunStatisticsEffect Request, bool Saved) : SystemEvent;
+
+public enum SettingsCommitKind { PersistOnly, Apply, SeedFiltering, RacePreferences }
+
+public sealed record SettingsSavedSystemEvent(AppSettings Settings, SettingsCommitKind Kind) : SystemEvent;
 
 public sealed record SystemState(RaceSystemState Race);
 

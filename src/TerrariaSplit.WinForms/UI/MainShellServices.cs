@@ -16,7 +16,6 @@ internal sealed record StartupCore(
     ApplicationController ApplicationController);
 
 internal sealed record RuntimeServicePreparation(
-    WorldPoolStore WorldPoolStore,
     WorldPoolFillService WorldPoolFillService,
     MainFormContextMenuBuilder ContextMenuBuilder,
     SoundPlayerService SoundPlayer) : IDisposable
@@ -24,6 +23,7 @@ internal sealed record RuntimeServicePreparation(
     public void Dispose()
     {
         WorldPoolFillService.Dispose();
+        SoundPlayer.Dispose();
     }
 }
 
@@ -38,8 +38,6 @@ internal sealed record RuntimeServices(
     HighPrecisionScheduler StatusPaintScheduler,
     ContextMenuStrip ContextMenu)
 {
-    public WorldPoolStore WorldPoolStore => Preparation.WorldPoolStore;
-
     public WorldPoolFillService WorldPoolFillService => Preparation.WorldPoolFillService;
 
     public MainFormContextMenuBuilder ContextMenuBuilder => Preparation.ContextMenuBuilder;

@@ -17,12 +17,11 @@ public sealed class RaceRouteOverrideController
 
     public RaceRouteOverrideController(
         ISettingsSnapshotFactory settingsSnapshots,
-        string? iconCacheDirectory = null)
+        string iconCacheDirectory)
     {
         this.settingsSnapshots = settingsSnapshots;
-        this.iconCacheDirectory = string.IsNullOrWhiteSpace(iconCacheDirectory)
-            ? Path.Combine(AppContext.BaseDirectory, "Data", "RaceIcons")
-            : iconCacheDirectory;
+        ArgumentException.ThrowIfNullOrWhiteSpace(iconCacheDirectory);
+        this.iconCacheDirectory = iconCacheDirectory;
     }
 
     public bool HasOverride => appliedRouteKey is not null;

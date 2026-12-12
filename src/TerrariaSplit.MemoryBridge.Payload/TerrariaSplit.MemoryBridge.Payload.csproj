@@ -3,8 +3,8 @@
   <PropertyGroup>
     <TargetFramework>net40</TargetFramework>
     <Version>$(TerrariaSplitProductVersion)</Version>
-    <FileVersion>$(TerrariaSplitProductVersion)</FileVersion>
-    <AssemblyVersion>$(TerrariaSplitProductVersion)</AssemblyVersion>
+    <FileVersion>$(TerrariaSplitNumericVersion)</FileVersion>
+    <AssemblyVersion>$(TerrariaSplitNumericVersion)</AssemblyVersion>
     <OutputType>Library</OutputType>
     <AssemblyName>TerrariaSplit.MemoryBridge.Payload</AssemblyName>
     <RootNamespace>TerrariaSplit.MemoryBridge.Payload</RootNamespace>
@@ -17,6 +17,9 @@
   <ItemGroup>
     <ProjectReference Include="..\TerrariaSplit.Compatibility\TerrariaSplit.Compatibility.csproj" />
     <Reference Include="System.Windows.Forms" />
+    <Reference Include="System.Drawing" />
+    <Compile Include="..\TerrariaSplit.Infrastructure.Windows\Infrastructure\Windows\WindowsClipboardSnapshot.cs"
+             Link="WindowsClipboardSnapshot.cs" />
     <PackageReference Include="Lib.Harmony" Version="2.4.2" />
     <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="All" />
     <ProjectReference Include="..\TerrariaSplit.Race.Determinism\TerrariaSplit.Race.Determinism.csproj" />

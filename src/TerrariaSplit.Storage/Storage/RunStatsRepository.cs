@@ -24,19 +24,9 @@ public sealed class RunStatsRepository
             return;
         }
 
-        var lastRunSplits = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        SplitStatusSnapshot? lastCompleted = null;
-
-        foreach (SplitStatusSnapshot status in statuses)
-        {
-            if (status.Time is not TimeSpan splitTime)
-            {
-                continue;
-            }
-
-            lastCompleted = status;
-            lastRunSplits[status.Definition.Id] = TimeText.FormatRecord(splitTime);
-        }
+        var lastRunSplits = SplitConditionDataRows.RecordedTimes(statuses, includeSplitTotals: true);
+        if (lastRunSplits.Count == 0) return;
+        var lastCompleted = statuses.Last(status => status.Time.HasValue && !status.IsSkipped);
 
         (string.IsNullOrEmpty(routeId) ? splitTimeSets : splitTimeSets.ForRoute(routeId))
             .SaveLastRun(lastRunSplits, lastCompleted?.Definition.DisplayName, lastCompleted?.Time, route);

@@ -17,7 +17,6 @@ global using TerrariaSplit.Terraria.Automation;
 global using TerrariaSplit.Terraria.Memory;
 global using TerrariaSplit.Terraria.Processes;
 global using TerrariaSplit.Terraria.WorldGeneration;
-global using TerrariaSplit.Terraria.WorldGeneration.Simulation;
 global using TerrariaSplit.UI;
 global using TerrariaSplit.UI.Input;
 global using TerrariaSplit.UI.Rendering;

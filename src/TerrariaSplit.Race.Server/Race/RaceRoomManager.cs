@@ -33,7 +33,10 @@ public sealed class RaceRoomManager
         this.timeProvider = timeProvider ?? TimeProvider.System;
     }
 
-    public RaceOperationResult<RaceRoomState> CreateRoom(RaceRoomCreateRequest request)
+    public RaceOperationResult<RaceRoomState> CreateRoom(RaceRoomCreateRequest request) =>
+        CreateRoom(request, RandomNumberGenerator.GetInt32(MaximumActiveRooms));
+
+    internal RaceOperationResult<RaceRoomState> CreateRoom(RaceRoomCreateRequest request, int firstRoomNumber)
     {
         if (!RaceTerrariaCompatibility.IsSupported(request.TerrariaCompatibilityId))
         {
@@ -51,20 +54,25 @@ public sealed class RaceRoomManager
         }
 
         string nickname = NormalizeNickname(request.Nickname);
-        int firstRoomNumber = RandomNumberGenerator.GetInt32(MaximumActiveRooms);
         for (int attempt = 0; attempt < MaximumActiveRooms; attempt++)
         {
             string code = CreateRoomCode(firstRoomNumber, attempt);
             DateTimeOffset now = timeProvider.GetUtcNow();
             var room = new RaceRoom(code, nickname, now, timeProvider.GetUtcNow);
-            room.Players[nickname] = RacePlayer.Create(nickname, isHost: true, now, timeProvider.GetUtcNow);
-            if (rooms.TryAdd(code, room))
+            room.Players[nickname] = RacePlayer.Create(
+                nickname,
+                request.TerrariaCompatibilityId,
+                isHost: true,
+                now,
+                timeProvider.GetUtcNow);
+            lock (room.Sync)
             {
-                return RaceOperationResult<RaceRoomState>.Success(room.ToState());
+                if (rooms.TryAdd(code, room))
+                    return RaceOperationResult<RaceRoomState>.Success(room.ToState());
             }
         }
 
-        throw new InvalidOperationException("Could not create a unique race room code.");
+        return Failure(RaceErrors.ServerCapacity, "The Race server has reached its active-room limit.");
     }
 
     public RaceOperationResult<RaceRoomState> JoinRoom(RaceRoomJoinRequest request)
@@ -109,6 +117,7 @@ public sealed class RaceRoomManager
                 activeRoom.Players.Values.All(static player => !player.IsHost);
             RacePlayer joinedPlayer = RacePlayer.Create(
                 nickname,
+                request.TerrariaCompatibilityId,
                 isHost: returningHost,
                 timeProvider.GetUtcNow(),
                 timeProvider.GetUtcNow);
@@ -130,10 +139,12 @@ public sealed class RaceRoomManager
 
     public RaceOperationResult<RaceRoomState> PublishWorldFile(
         RaceWorldFilePublishRequest request,
-        out RaceWorldFileInfo? replacedWorldFile)
+        out RaceWorldFileInfo? replacedWorldFile,
+        string? instanceId = null)
     {
         replacedWorldFile = null;
-        if (!TryGetHostRoom(request.RoomCode, request.Nickname, out RaceRoom? room, out RaceOperationResult<RaceRoomState> failure))
+        if (!TryGetHostRoom(request.RoomCode, request.Nickname,
+                out RaceRoom? room, out RaceOperationResult<RaceRoomState> failure, instanceId))
         {
             return failure;
         }
@@ -224,9 +235,10 @@ public sealed class RaceRoomManager
         }
     }
 
-    public RaceOperationResult<RaceWorldFileInfo> AuthorizeWorldDownload(string roomCode, string nickname)
+    public RaceOperationResult<RaceWorldFileInfo> AuthorizeWorldDownload(string roomCode, string nickname, out string instanceId)
     {
-        if (!TryGetPlayerRoom(roomCode, nickname, out RaceRoom? room, out _, out RaceOperationResult<RaceRoomState> failure))
+        instanceId = string.Empty;
+        if (!TryGetPlayerRoom(roomCode, nickname, out RaceRoom? room, out var player, out RaceOperationResult<RaceRoomState> failure))
         {
             return RaceOperationResult<RaceWorldFileInfo>.Failure(failure.ErrorCode, failure.Message);
         }
@@ -234,20 +246,20 @@ public sealed class RaceRoomManager
         RaceRoom activeRoom = room!;
         lock (activeRoom.Sync)
         {
-            if (activeRoom.Status == RaceRoomStatus.Closed)
-            {
-                return RaceOperationResult<RaceWorldFileInfo>.Failure(RaceErrors.RoomClosed, "Room is closed.");
-            }
+            if (!activeRoom.ValidateMember(player!, out failure))
+                return RaceOperationResult<RaceWorldFileInfo>.Failure(failure.ErrorCode, failure.Message);
 
+            instanceId = activeRoom.InstanceId;
             return activeRoom.WorldFile is RaceWorldFileInfo worldFile
                 ? RaceOperationResult<RaceWorldFileInfo>.Success(worldFile)
                 : RaceOperationResult<RaceWorldFileInfo>.Failure(RaceErrors.WorldRequired, "The room host has not uploaded a world file.");
         }
     }
 
-    public RaceOperationResult<RaceRoomState> UpdatePreparationStatus(RacePreparationStatusRequest request)
+    public RaceOperationResult<RaceRoomState> UpdatePreparationStatus(RacePreparationStatusRequest request, string? instanceId = null)
     {
-        if (!TryGetPlayerRoom(request.RoomCode, request.Nickname, out RaceRoom? room, out RacePlayer? player, out RaceOperationResult<RaceRoomState> failure))
+        if (!TryGetPlayerRoom(request.RoomCode, request.Nickname,
+                out RaceRoom? room, out RacePlayer? player, out RaceOperationResult<RaceRoomState> failure, instanceId))
         {
             return failure;
         }
@@ -256,10 +268,7 @@ public sealed class RaceRoomManager
         RacePlayer activePlayer = player!;
         lock (activeRoom.Sync)
         {
-            if (activeRoom.Status == RaceRoomStatus.Closed)
-            {
-                return Failure(RaceErrors.RoomClosed, "Room is closed.");
-            }
+            if (!activeRoom.ValidateMember(activePlayer, out failure)) return failure;
 
             if (request.PackageRevision != activeRoom.PackageRevision)
             {
@@ -300,9 +309,10 @@ public sealed class RaceRoomManager
         }
     }
 
-    public RaceOperationResult<RaceRoomState> SetPlayerReady(RacePlayerReadyRequest request)
+    public RaceOperationResult<RaceRoomState> SetPlayerReady(RacePlayerReadyRequest request, string? instanceId = null)
     {
-        if (!TryGetPlayerRoom(request.RoomCode, request.Nickname, out RaceRoom? room, out RacePlayer? player, out RaceOperationResult<RaceRoomState> failure))
+        if (!TryGetPlayerRoom(request.RoomCode, request.Nickname,
+                out RaceRoom? room, out RacePlayer? player, out RaceOperationResult<RaceRoomState> failure, instanceId))
         {
             return failure;
         }
@@ -311,10 +321,7 @@ public sealed class RaceRoomManager
         RacePlayer activePlayer = player!;
         lock (activeRoom.Sync)
         {
-            if (activeRoom.Status == RaceRoomStatus.Closed)
-            {
-                return Failure(RaceErrors.RoomClosed, "Room is closed.");
-            }
+            if (!activeRoom.ValidateMember(activePlayer, out failure)) return failure;
 
             if (activePlayer.IsHost)
             {
@@ -346,9 +353,10 @@ public sealed class RaceRoomManager
         }
     }
 
-    public RaceOperationResult<RaceRoomState> ReportStart(RaceRunStartReport report)
+    public RaceOperationResult<RaceRoomState> ReportStart(RaceRunStartReport report, string? instanceId = null)
     {
-        if (!TryGetPlayerRoom(report.RoomCode, report.Nickname, out RaceRoom? room, out RacePlayer? player, out RaceOperationResult<RaceRoomState> failure))
+        if (!TryGetPlayerRoom(report.RoomCode, report.Nickname,
+                out RaceRoom? room, out RacePlayer? player, out RaceOperationResult<RaceRoomState> failure, instanceId))
         {
             return failure;
         }
@@ -357,10 +365,7 @@ public sealed class RaceRoomManager
         RacePlayer activePlayer = player!;
         lock (activeRoom.Sync)
         {
-            if (activeRoom.Status == RaceRoomStatus.Closed)
-            {
-                return Failure(RaceErrors.RoomClosed, "Room is closed.");
-            }
+            if (!activeRoom.ValidateMember(activePlayer, out failure)) return failure;
 
             if (activeRoom.WorldFile is null)
             {
@@ -396,7 +401,8 @@ public sealed class RaceRoomManager
 
     public RaceOperationResult<RaceRoomState> ReportDeath(
         RaceDeathReport report,
-        out RacePlayerDied? playerDied)
+        out RacePlayerDied? playerDied,
+        string? instanceId = null)
     {
         playerDied = null;
         string deathMessage = RaceDeathMessageRules.Normalize(report.DeathMessage);
@@ -410,7 +416,7 @@ public sealed class RaceRoomManager
                 report.Nickname,
                 out RaceRoom? room,
                 out RacePlayer? player,
-                out RaceOperationResult<RaceRoomState> failure))
+                out RaceOperationResult<RaceRoomState> failure, instanceId))
         {
             return failure;
         }
@@ -419,10 +425,7 @@ public sealed class RaceRoomManager
         RacePlayer activePlayer = player!;
         lock (activeRoom.Sync)
         {
-            if (activeRoom.Status == RaceRoomStatus.Closed)
-            {
-                return Failure(RaceErrors.RoomClosed, "Room is closed.");
-            }
+            if (!activeRoom.ValidateMember(activePlayer, out failure)) return failure;
 
             if (activeRoom.ScheduledStartUtc is not DateTimeOffset scheduledStartUtc ||
                 timeProvider.GetUtcNow() < scheduledStartUtc)
@@ -441,6 +444,8 @@ public sealed class RaceRoomManager
                 return identityFailure;
             }
 
+            if (report.EventId != Guid.Empty && !activePlayer.DeathEvents.Add(report.EventId))
+                return RaceOperationResult<RaceRoomState>.Success(activeRoom.ToState());
             activePlayer.Touch();
             activeRoom.Touch();
             playerDied = new RacePlayerDied(
@@ -449,7 +454,7 @@ public sealed class RaceRoomManager
                 report.RunId,
                 activePlayer.Nickname,
                 activeRoom.NextCompletionSequence(),
-                deathMessage);
+                deathMessage) { InstanceId = activeRoom.InstanceId };
             return RaceOperationResult<RaceRoomState>.Success(activeRoom.ToState());
         }
     }
@@ -461,10 +466,12 @@ public sealed class RaceRoomManager
 
     public RaceOperationResult<RaceRoomState> ReportSplit(
         RaceSplitReport report,
-        out RaceGroupCompleted? completedGroup)
+        out RaceGroupCompleted? completedGroup,
+        string? instanceId = null)
     {
         completedGroup = null;
-        if (!TryGetPlayerRoom(report.RoomCode, report.Nickname, out RaceRoom? room, out RacePlayer? player, out RaceOperationResult<RaceRoomState> failure))
+        if (!TryGetPlayerRoom(report.RoomCode, report.Nickname,
+                out RaceRoom? room, out RacePlayer? player, out RaceOperationResult<RaceRoomState> failure, instanceId))
         {
             return failure;
         }
@@ -478,10 +485,7 @@ public sealed class RaceRoomManager
         RacePlayer activePlayer = player!;
         lock (activeRoom.Sync)
         {
-            if (activeRoom.Status == RaceRoomStatus.Closed)
-            {
-                return Failure(RaceErrors.RoomClosed, "Room is closed.");
-            }
+            if (!activeRoom.ValidateMember(activePlayer, out failure)) return failure;
 
             if (activeRoom.ScheduledStartUtc is not DateTimeOffset scheduledStartUtc ||
                 timeProvider.GetUtcNow() < scheduledStartUtc)
@@ -540,16 +544,21 @@ public sealed class RaceRoomManager
                     normalizedReport.SplitIndex,
                     routeSplit.Id,
                     normalizedReport.ElapsedMilliseconds,
-                    activeRoom.NextCompletionSequence());
+                    activeRoom.NextCompletionSequence()) { InstanceId = activeRoom.InstanceId };
             }
 
             return RaceOperationResult<RaceRoomState>.Success(activeRoom.ToState());
         }
     }
 
-    public RaceOperationResult<RaceRoomState> ResetPlayerProgress(RaceProgressResetRequest request)
+    public RaceOperationResult<RaceRoomState> ResetPlayerProgress(RaceProgressResetRequest request) =>
+        ResetPlayerProgress(request, out _);
+
+    public RaceOperationResult<RaceRoomState> ResetPlayerProgress(RaceProgressResetRequest request, out bool changed, string? instanceId = null)
     {
-        if (!TryGetPlayerRoom(request.RoomCode, request.Nickname, out RaceRoom? room, out RacePlayer? player, out RaceOperationResult<RaceRoomState> failure))
+        changed = false;
+        if (!TryGetPlayerRoom(request.RoomCode, request.Nickname,
+                out RaceRoom? room, out RacePlayer? player, out RaceOperationResult<RaceRoomState> failure, instanceId))
         {
             return failure;
         }
@@ -558,10 +567,7 @@ public sealed class RaceRoomManager
         RacePlayer activePlayer = player!;
         lock (activeRoom.Sync)
         {
-            if (activeRoom.Status == RaceRoomStatus.Closed)
-            {
-                return Failure(RaceErrors.RoomClosed, "Room is closed.");
-            }
+            if (!activeRoom.ValidateMember(activePlayer, out failure)) return failure;
 
             if (request.PackageRevision != activeRoom.PackageRevision)
             {
@@ -574,7 +580,12 @@ public sealed class RaceRoomManager
                 return Failure(RaceErrors.InvalidRequest, "Run id is required.");
             }
 
-            activePlayer.ClearProgress();
+            if (activePlayer.RunId == runId) return RaceOperationResult<RaceRoomState>.Success(activeRoom.ToState());
+            if (activePlayer.PreviousRuns.Contains(runId))
+                return Failure(RaceErrors.StaleRun, "Race run is no longer current.");
+            if (activePlayer.RunId.Length > 0) activePlayer.PreviousRuns.Add(activePlayer.RunId);
+            activePlayer.ClearProgress(newPackage: false);
+            changed = true;
             activePlayer.RunId = runId;
             activePlayer.LastError = null;
             activePlayer.Status = activePlayer.IsTechnicallyReady(IsRngControlEnabled(activeRoom))
@@ -587,47 +598,37 @@ public sealed class RaceRoomManager
         }
     }
 
-    public RaceOperationResult<RaceRoomState> LeaveRoom(string roomCode, string nickname)
+    public RaceOperationResult<RaceRoomState> LeaveRoom(string roomCode, string nickname, string? instanceId = null)
     {
-        if (!TryGetPlayerRoom(roomCode, nickname, out RaceRoom? room, out RacePlayer? player, out RaceOperationResult<RaceRoomState> failure))
+        if (!TryGetPlayerRoom(roomCode, nickname,
+                out RaceRoom? room, out RacePlayer? player, out RaceOperationResult<RaceRoomState> failure, instanceId))
         {
             return failure;
         }
 
         RaceRoom activeRoom = room!;
         RacePlayer activePlayer = player!;
-        bool removeRoom;
         RaceRoomState state;
         lock (activeRoom.Sync)
         {
+            if (!activeRoom.ValidateMember(activePlayer, out failure)) return failure;
             bool wasHost = activePlayer.IsHost;
             activeRoom.Players.Remove(activePlayer.Nickname);
-            if (wasHost)
-            {
-                activeRoom.Status = RaceRoomStatus.Closed;
-                SaveRecord(activeRoom);
-            }
-            else
-            {
-                activeRoom.Status = ResolveRaceStatus(activeRoom);
-            }
+            if (wasHost || activeRoom.Players.Count == 0)
+                return RaceOperationResult<RaceRoomState>.Success(CloseLocked(activeRoom));
 
+            activeRoom.Status = ResolveRaceStatus(activeRoom);
             activeRoom.Touch();
             state = activeRoom.ToState();
-            removeRoom = wasHost || activeRoom.Players.Count == 0;
-        }
-
-        if (removeRoom)
-        {
-            rooms.TryRemove(activeRoom.RoomCode, out _);
         }
 
         return RaceOperationResult<RaceRoomState>.Success(state);
     }
 
-    public RaceOperationResult<RaceRoomState> DisconnectPlayer(string roomCode, string nickname)
+    public RaceOperationResult<RaceRoomState> DisconnectPlayer(string roomCode, string nickname, string? instanceId = null)
     {
-        if (!TryGetPlayerRoom(roomCode, nickname, out RaceRoom? room, out RacePlayer? player, out RaceOperationResult<RaceRoomState> failure))
+        if (!TryGetPlayerRoom(roomCode, nickname,
+                out RaceRoom? room, out RacePlayer? player, out RaceOperationResult<RaceRoomState> failure, instanceId))
         {
             return failure;
         }
@@ -636,6 +637,7 @@ public sealed class RaceRoomManager
         RacePlayer activePlayer = player!;
         lock (activeRoom.Sync)
         {
+            if (!activeRoom.ValidateMember(activePlayer, out failure)) return failure;
             activePlayer.ServerConnectionStatus = RaceServerConnectionStatus.Disconnected;
             activePlayer.IsReady = false;
             activePlayer.Touch();
@@ -645,9 +647,10 @@ public sealed class RaceRoomManager
         }
     }
 
-    public RaceOperationResult<RaceRoomState> StartRace(RaceHostActionRequest request)
+    public RaceOperationResult<RaceRoomState> StartRace(RaceHostActionRequest request, string? instanceId = null)
     {
-        if (!TryGetHostRoom(request.RoomCode, request.Nickname, out RaceRoom? room, out RaceOperationResult<RaceRoomState> failure))
+        if (!TryGetHostRoom(request.RoomCode, request.Nickname,
+                out RaceRoom? room, out RaceOperationResult<RaceRoomState> failure, instanceId))
         {
             return failure;
         }
@@ -688,9 +691,10 @@ public sealed class RaceRoomManager
         }
     }
 
-    public RaceOperationResult<RaceRoomState> RestartRace(RaceHostActionRequest request)
+    public RaceOperationResult<RaceRoomState> RestartRace(RaceHostActionRequest request, string? instanceId = null)
     {
-        if (!TryGetHostRoom(request.RoomCode, request.Nickname, out RaceRoom? room, out RaceOperationResult<RaceRoomState> failure))
+        if (!TryGetHostRoom(request.RoomCode, request.Nickname,
+                out RaceRoom? room, out RaceOperationResult<RaceRoomState> failure, instanceId))
         {
             return failure;
         }
@@ -736,9 +740,10 @@ public sealed class RaceRoomManager
         }
     }
 
-    public RaceOperationResult<RaceRoomState> KickPlayer(RacePlayerKickRequest request)
+    public RaceOperationResult<RaceRoomState> KickPlayer(RacePlayerKickRequest request, string? instanceId = null)
     {
-        if (!TryGetHostRoom(request.RoomCode, request.Nickname, out RaceRoom? room, out RaceOperationResult<RaceRoomState> failure))
+        if (!TryGetHostRoom(request.RoomCode, request.Nickname,
+                out RaceRoom? room, out RaceOperationResult<RaceRoomState> failure, instanceId))
         {
             return failure;
         }
@@ -776,7 +781,22 @@ public sealed class RaceRoomManager
 
     public RaceOperationResult<RaceRoomState> ResumeRoom(string roomCode, string nickname)
     {
-        if (!TryGetPlayerRoom(roomCode, nickname, out RaceRoom? room, out RacePlayer? player, out RaceOperationResult<RaceRoomState> failure))
+        return ResumeRoomWithCompatibility(new RaceRoomJoinRequest(
+            roomCode,
+            nickname,
+            RaceTerrariaCompatibility.WindowsId));
+    }
+
+    public RaceOperationResult<RaceRoomState> ResumeRoomWithCompatibility(RaceRoomJoinRequest request)
+    {
+        if (!RaceTerrariaCompatibility.IsSupported(request.TerrariaCompatibilityId))
+        {
+            return IncompatibleTerrariaFailure();
+        }
+
+        if (!TryGetPlayerRoom(request.RoomCode, request.Nickname,
+                out RaceRoom? room, out RacePlayer? player, out RaceOperationResult<RaceRoomState> failure,
+                string.IsNullOrEmpty(request.InstanceId) ? null : request.InstanceId))
         {
             return failure;
         }
@@ -785,9 +805,14 @@ public sealed class RaceRoomManager
         RacePlayer activePlayer = player!;
         lock (activeRoom.Sync)
         {
-            if (activeRoom.Status == RaceRoomStatus.Closed)
+            if (!activeRoom.ValidateMember(activePlayer, out failure)) return failure;
+
+            if (!string.Equals(
+                    activePlayer.TerrariaCompatibilityId,
+                    request.TerrariaCompatibilityId,
+                    StringComparison.Ordinal))
             {
-                return Failure(RaceErrors.RoomClosed, "Room is closed.");
+                return IncompatibleTerrariaFailure();
             }
 
             if (activePlayer.ServerConnectionStatus != RaceServerConnectionStatus.Disconnected)
@@ -806,26 +831,34 @@ public sealed class RaceRoomManager
         }
     }
 
-    public RaceOperationResult<RaceRoomState> CloseRoom(string roomCode, string nickname)
+    public RaceOperationResult<RaceRoomState> CloseRoom(string roomCode, string nickname, string? instanceId = null)
     {
-        if (!TryGetHostRoom(roomCode, nickname, out RaceRoom? room, out RaceOperationResult<RaceRoomState> failure))
+        if (!TryGetHostRoom(roomCode, nickname,
+                out RaceRoom? room, out RaceOperationResult<RaceRoomState> failure, instanceId))
         {
             return failure;
         }
 
         RaceRoom activeRoom = room!;
-        RaceRoomState state;
         lock (activeRoom.Sync)
         {
-            activeRoom.Status = RaceRoomStatus.Closed;
-            activeRoom.Touch();
-            SaveRecord(activeRoom);
-            state = activeRoom.ToState();
+            if (activeRoom.Status == RaceRoomStatus.Closed)
+                return Failure(RaceErrors.RoomClosed, "Room is closed.");
+            return RaceOperationResult<RaceRoomState>.Success(CloseLocked(activeRoom));
         }
-
-        rooms.TryRemove(activeRoom.RoomCode, out _);
-        return RaceOperationResult<RaceRoomState>.Success(state);
     }
+
+    private RaceRoomState CloseLocked(RaceRoom room)
+    {
+        room.Status = RaceRoomStatus.Closed;
+        room.Touch();
+        SaveRecord(room);
+        rooms.TryRemove(new KeyValuePair<string, RaceRoom>(room.RoomCode, room));
+        return room.ToState();
+    }
+
+    internal bool IsCurrent(RaceRoomState state) =>
+        rooms.TryGetValue(state.RoomCode, out var room) && room.InstanceId == state.InstanceId;
 
     public RaceOperationResult<RaceRoomState> GetRoomState(string roomCode)
     {
@@ -879,7 +912,6 @@ public sealed class RaceRoomManager
         var closed = new List<RaceRoomState>();
         foreach (RaceRoom room in rooms.Values)
         {
-            RaceRoomState? state = null;
             lock (room.Sync)
             {
                 if (room.Status == RaceRoomStatus.Closed || room.LastUpdatedAtUtc >= inactiveBeforeUtc)
@@ -887,15 +919,7 @@ public sealed class RaceRoomManager
                     continue;
                 }
 
-                room.Status = RaceRoomStatus.Closed;
-                room.Touch();
-                SaveRecord(room);
-                state = room.ToState();
-            }
-
-            if (state is not null && rooms.TryRemove(room.RoomCode, out _))
-            {
-                closed.Add(state);
+                closed.Add(CloseLocked(room));
             }
         }
 
@@ -1025,7 +1049,8 @@ public sealed class RaceRoomManager
         string nickname,
         out RaceRoom? room,
         out RacePlayer? player,
-        out RaceOperationResult<RaceRoomState> failure)
+        out RaceOperationResult<RaceRoomState> failure,
+        string? instanceId = null)
     {
         room = null;
         player = null;
@@ -1037,6 +1062,11 @@ public sealed class RaceRoomManager
         RaceRoom activeRoom = room!;
         lock (activeRoom.Sync)
         {
+            if (instanceId is not null && instanceId != activeRoom.InstanceId)
+            {
+                failure = Failure(RaceErrors.RoomClosed, "The original room was closed.");
+                return false;
+            }
             if (!activeRoom.Players.TryGetValue(NormalizeNickname(nickname), out player))
             {
                 failure = Failure(RaceErrors.PlayerNotFound, "Player is not in this room.");
@@ -1051,9 +1081,10 @@ public sealed class RaceRoomManager
         string roomCode,
         string nickname,
         out RaceRoom? room,
-        out RaceOperationResult<RaceRoomState> failure)
+        out RaceOperationResult<RaceRoomState> failure,
+        string? instanceId = null)
     {
-        if (!TryGetPlayerRoom(roomCode, nickname, out room, out RacePlayer? player, out failure))
+        if (!TryGetPlayerRoom(roomCode, nickname, out room, out RacePlayer? player, out failure, instanceId))
         {
             return false;
         }
@@ -1227,6 +1258,7 @@ public sealed class RaceRoomManager
         }
 
         public object Sync { get; } = new();
+        public string InstanceId { get; } = Guid.NewGuid().ToString("N").ToUpperInvariant();
 
         public string RoomCode { get; }
 
@@ -1251,6 +1283,20 @@ public sealed class RaceRoomManager
         public long StartSequence { get; set; }
 
         public Dictionary<string, RacePlayer> Players { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+        public bool ValidateMember(RacePlayer player, out RaceOperationResult<RaceRoomState> failure)
+        {
+            if (Status == RaceRoomStatus.Closed)
+                failure = Failure(RaceErrors.RoomClosed, "Room is closed.");
+            else if (!Players.TryGetValue(player.Nickname, out var current) || !ReferenceEquals(current, player))
+                failure = Failure(RaceErrors.PlayerNotFound, "The player left this room.");
+            else
+            {
+                failure = null!;
+                return true;
+            }
+            return false;
+        }
 
         public bool RecordSaved { get; set; }
 
@@ -1290,6 +1336,7 @@ public sealed class RaceRoomManager
                 CreatedAtUtc,
                 LastUpdatedAtUtc)
             {
+                InstanceId = InstanceId,
                 PackageRevision = PackageRevision,
                 ScheduledStartUtc = ScheduledStartUtc,
                 StartCountdownMilliseconds = ScheduledStartUtc is null
@@ -1379,11 +1426,13 @@ public sealed class RaceRoomManager
 
         private RacePlayer(
             string nickname,
+            string terrariaCompatibilityId,
             bool isHost,
             DateTimeOffset now,
             Func<DateTimeOffset> getUtcNow)
         {
             Nickname = nickname;
+            TerrariaCompatibilityId = terrariaCompatibilityId;
             IsHost = isHost;
             JoinedAtUtc = now;
             LastUpdatedAtUtc = now;
@@ -1391,6 +1440,8 @@ public sealed class RaceRoomManager
         }
 
         public string Nickname { get; }
+
+        public string TerrariaCompatibilityId { get; }
 
         public bool IsHost { get; }
 
@@ -1416,6 +1467,8 @@ public sealed class RaceRoomManager
         public string? LastError { get; set; }
 
         public string RunId { get; set; } = string.Empty;
+        public HashSet<Guid> DeathEvents { get; } = [];
+        public HashSet<string> PreviousRuns { get; } = new(StringComparer.Ordinal);
 
         public Dictionary<RaceProgressKey, RaceSplitReport> ProgressReports { get; } = new();
 
@@ -1429,11 +1482,12 @@ public sealed class RaceRoomManager
 
         public static RacePlayer Create(
             string nickname,
+            string terrariaCompatibilityId,
             bool isHost,
             DateTimeOffset now,
             Func<DateTimeOffset> getUtcNow)
         {
-            return new RacePlayer(nickname, isHost, now, getUtcNow);
+            return new RacePlayer(nickname, terrariaCompatibilityId, isHost, now, getUtcNow);
         }
 
         public void Touch()
@@ -1459,8 +1513,10 @@ public sealed class RaceRoomManager
             return false;
         }
 
-        public void ClearProgress()
+        public void ClearProgress(bool newPackage = true)
         {
+            if (newPackage) PreviousRuns.Clear();
+            DeathEvents.Clear();
             ProgressReports.Clear();
             CompletedReports.Clear();
             CompletedSplitIndexes.Clear();
@@ -1553,7 +1609,11 @@ public sealed class RaceRoomManager
                 WorldFileStatus = WorldFileStatus,
                 RngControlStatus = RngControlStatus,
                 ServerConnectionStatus = ServerConnectionStatus,
-                IsReady = IsReady
+                IsReady = IsReady,
+                TerrariaCompatibilityId = TerrariaCompatibilityId,
+                TerrariaPlatform = RaceTerrariaCompatibility.TryGetPlatform(TerrariaCompatibilityId, out var platform)
+                    ? platform
+                    : throw new InvalidOperationException("The player Terraria compatibility id is not supported.")
             };
         }
     }

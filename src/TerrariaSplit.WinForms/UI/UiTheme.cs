@@ -58,59 +58,6 @@ internal static class UiTheme
         ApplyStyledButtonPaint(button);
     }
 
-    public static void StyleTextBox(TextBox textBox)
-    {
-        textBox.AutoSize = false;
-        textBox.BackColor = Field;
-        textBox.BorderStyle = BorderStyle.None;
-        textBox.ForeColor = Text;
-        textBox.Height = 36;
-        textBox.Margin = new Padding(0, 8, 2, 8);
-        textBox.MinimumSize = new Size(0, 36);
-        textBox.TextAlign = HorizontalAlignment.Center;
-    }
-
-    public static void StyleComboBox(ComboBox comboBox)
-    {
-        comboBox.BackColor = Field;
-        comboBox.DrawMode = DrawMode.OwnerDrawFixed;
-        comboBox.DropDownStyle = ComboBoxStyle.DropDownList;
-        comboBox.FlatStyle = FlatStyle.Flat;
-        comboBox.Font = FormFont(9f);
-        comboBox.ForeColor = Text;
-        comboBox.Height = 38;
-        comboBox.ItemHeight = 28;
-        comboBox.Margin = new Padding(0, 7, 2, 7);
-        comboBox.MinimumSize = new Size(0, 38);
-        comboBox.DrawItem += PaintComboBoxItem;
-    }
-
-    public static void StyleNumericBox(NumericUpDown numericBox)
-    {
-        numericBox.BackColor = Field;
-        numericBox.BorderStyle = BorderStyle.None;
-        numericBox.ForeColor = Text;
-        numericBox.Height = 36;
-        numericBox.Margin = new Padding(0, 8, 2, 8);
-        numericBox.MinimumSize = new Size(0, 36);
-        numericBox.TextAlign = HorizontalAlignment.Right;
-    }
-
-    public static void StyleCheckBox(CheckBox checkBox)
-    {
-        checkBox.Appearance = Appearance.Normal;
-        checkBox.BackColor = Surface;
-        checkBox.FlatStyle = FlatStyle.Flat;
-        checkBox.ForeColor = Text;
-        checkBox.Margin = new Padding(0, 9, 0, 9);
-        checkBox.Padding = Padding.Empty;
-        checkBox.UseVisualStyleBackColor = false;
-        checkBox.FlatAppearance.BorderSize = 0;
-        checkBox.Paint += PaintCheckBox;
-        checkBox.CheckedChanged += (_, _) => checkBox.Invalidate();
-        checkBox.EnabledChanged += (_, _) => checkBox.Invalidate();
-    }
-
     private static void PaintCheckBox(object? sender, PaintEventArgs e)
     {
         if (sender is not CheckBox checkBox)

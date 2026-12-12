@@ -35,7 +35,7 @@ internal static class SettingsSerializer
         }
     }
 
-    public static OperationResult WriteSettings(string path, AppSettings settings)
+    public static string SerializeProfile(AppSettings settings)
     {
         JsonNode document = JsonSerializer.SerializeToNode(
             new SettingsDocument(settings),
@@ -50,8 +50,7 @@ internal static class SettingsSerializer
             }
         }
 
-        string json = document.ToJsonString(JsonFileStore.JsonOptions);
-        return JsonFileStore.TryWriteText(path, json, "settings");
+        return document.ToJsonString(JsonFileStore.JsonOptions);
     }
 
     public static AppSettings? ReadSettingsWithDefaults(
@@ -110,7 +109,7 @@ internal static class SettingsSerializer
         }
         catch (Exception ex)
         {
-            AppLog.ForSource().LogError(ex, $"Failed to read {description} with embedded defaults.");
+            AppLog.ForSource().LogWarning(ex, $"Failed to read {description} with embedded defaults.");
             shouldWriteDefaults = true;
             return DeserializeSettings(CreateEmbeddedDefaultsNode());
         }
@@ -200,7 +199,7 @@ internal static class SettingsSerializer
         catch (Exception ex)
         {
             json = string.Empty;
-            AppLog.ForSource().LogError(ex, $"Ignored invalid settings file: {path}");
+            AppLog.ForSource().LogWarning(ex, $"Ignored invalid settings file: {path}");
             return false;
         }
     }
@@ -218,7 +217,7 @@ internal static class SettingsSerializer
         }
         catch (Exception ex)
         {
-            AppLog.ForSource().LogError(ex, "Failed to read settings JSON object.");
+            AppLog.ForSource().LogWarning(ex, "Failed to read settings JSON object.");
             return null;
         }
     }

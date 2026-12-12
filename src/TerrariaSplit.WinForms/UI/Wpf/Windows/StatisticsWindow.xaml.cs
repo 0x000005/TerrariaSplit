@@ -1,4 +1,5 @@
 using System.Globalization;
+using TerrariaSplit.Client;
 using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -12,34 +13,27 @@ namespace TerrariaSplit.UI.Wpf.Windows;
 
 internal sealed partial class StatisticsWindow : ModernWindow
 {
-    private readonly AppSettings sourceSettings;
-    private AppSettings settings;
+    private readonly StatisticsSelection selection;
+    private AppSettings settings => selection.Settings;
     private readonly RunStats stats;
     private readonly SplitTimeSetRepository historyRepository;
-    private readonly List<StatisticsRunChoice> runs = [];
-    private readonly Dictionary<string, string> referenceChoices = new(StringComparer.OrdinalIgnoreCase);
-    private List<ReferenceSplitSet> referenceTimeSets = [];
     private Dictionary<string, SplitDefinition> definitionsById;
-    private string? selectedRouteId;
     private bool updatingReferenceSelection;
     private int totalConditionRowCount;
 
     public StatisticsWindow(
         AppSettings settings,
-        RunStatsRepository? runStatsRepository = null,
-        SplitTimeSetRepository? splitTimeSets = null)
+        SplitTimeSetRepository? splitTimeSets = null,
+        StatisticsHistoryIndex? history = null)
     {
         InitializeComponent();
 
         splitTimeSets ??= new SplitTimeSetRepository();
-        runStatsRepository ??= new RunStatsRepository(splitTimeSets);
-        sourceSettings = settings;
-        this.settings = settings.Route.ActiveRouteId == "race" ? AppSettingsCloner.Clone(settings) : settings;
-        if (settings.Route.ActiveRouteId == "race") this.settings.Comparison = new ComparisonSettings();
+        selection = new StatisticsSelection(settings);
         historyRepository = splitTimeSets;
-        stats = settings.Route.ActiveRouteId == "race" ? new RunStats() : runStatsRepository.Load(settings.Route.ActiveRouteId);
+        history ??= StatisticsHistoryIndex.Load(settings, splitTimeSets);
+        stats = history.Fallback;
         definitionsById = WpfIconHelper.BuildDefinitionMap(settings);
-        LoadHistories();
 
         RowsScrollViewer.ScrollChanged += (_, _) => SyncHeaderPaddingWithScrollBar();
         RowsScrollViewer.SizeChanged += (_, _) => SyncHeaderPaddingWithScrollBar();
@@ -47,8 +41,7 @@ internal sealed partial class StatisticsWindow : ModernWindow
         ApplyLocalizedLabels();
         ShowComparisonToggle.Checked += (_, _) => RefreshTable();
         ShowComparisonToggle.Unchecked += (_, _) => RefreshTable();
-        PopulateSelectors();
-        RefreshTable();
+        PopulateSelectors(history.Runs);
     }
 
     internal int RowCount => totalConditionRowCount;
@@ -151,120 +144,47 @@ internal sealed partial class StatisticsWindow : ModernWindow
         header.ToolTip = text;
     }
 
-    private void PopulateSelectors()
+    private void PopulateSelectors(IReadOnlyList<HistoricalRun> runs)
     {
         ReferenceRunComboBox.SelectionChanged += (_, _) =>
         {
             if (updatingReferenceSelection) return;
-            if (selectedRouteId is not null && ReferenceRunComboBox.SelectedItem is string name)
-                referenceChoices[selectedRouteId] = name;
+            if (ReferenceRunComboBox.SelectedItem is string name) selection.SelectReference(name);
             RefreshTable();
         };
-        foreach (StatisticsRunChoice run in runs) SelectedRunComboBox.Items.Add(run);
-        SelectedRunComboBox.SelectionChanged += (_, _) => SelectHistoricalRun();
+        SelectedRunComboBox.ItemsSource = runs;
         if (SelectedRunComboBox.Items.Count > 0) SelectedRunComboBox.SelectedIndex = 0;
-        else PopulateReferences();
-    }
-
-    private void LoadHistories()
-    {
-        var ids = historyRepository.GetHistoryRouteIds().Concat(sourceSettings.Route.Presets.Select(route => route.Id))
-            .Append(sourceSettings.Route.ActiveRouteId).Where(id => !string.IsNullOrEmpty(id) && id != "race").Distinct(StringComparer.OrdinalIgnoreCase);
-        foreach (string id in ids)
-        {
-            RoutePreset? route = sourceSettings.Route.Presets.FirstOrDefault(route => route.Id == id);
-            foreach (RunHistoryRecord run in historyRepository.ForRoute(id).LoadRunHistories())
-            {
-                if (run.Route?.Id == "race") continue;
-                string? name = route?.Name ?? (id == sourceSettings.Route.ActiveRouteId ? sourceSettings.Route.ActiveRouteName : run.Route?.Name);
-                if (string.IsNullOrWhiteSpace(name)) name = Localizer.Get("Unavailable route", sourceSettings);
-                runs.Add(new StatisticsRunChoice(id, name, run));
-            }
-        }
-        foreach (RunHistoryRecord run in historyRepository.LoadRunHistories())
-        {
-            if (run.Route?.Id == "race") continue;
-            // Successfully assigned legacy records remain in the old directory as backups.
-            if (runs.Any(item => item.Run.Name == run.Name && item.Run.Splits.Count == run.Splits.Count &&
-                run.Splits.All(pair => item.Run.Splits.TryGetValue(pair.Key, out string? value) && value == pair.Value))) continue;
-            string name = string.IsNullOrEmpty(sourceSettings.Route.ActiveRouteId) ? sourceSettings.Route.ActiveRouteName : Localizer.Get("Unassigned route", sourceSettings);
-            runs.Add(new StatisticsRunChoice(string.Empty, name, run));
-        }
-        runs.Sort((left, right) =>
-        {
-            int result = StringComparer.OrdinalIgnoreCase.Compare(right.Run.Name, left.Run.Name);
-            return result != 0 ? result : StringComparer.OrdinalIgnoreCase.Compare(left.RouteName, right.RouteName);
-        });
+        SelectedRunComboBox.SelectionChanged += (_, _) => SelectHistoricalRun();
+        SelectHistoricalRun();
     }
 
     private void SelectHistoricalRun()
     {
-        if (SelectedRunComboBox.SelectedItem is not StatisticsRunChoice selected) return;
-        settings = ResolveStatisticsSettings(selected);
-        selectedRouteId = selected.RouteId;
+        selection.SelectRun(SelectedRunComboBox.SelectedItem as HistoricalRun,
+            id => new RouteDataRepository(historyRepository).Load(id));
         definitionsById = WpfIconHelper.BuildDefinitionMap(settings);
         PopulateReferences();
         RefreshTable();
-    }
-
-    private AppSettings ResolveStatisticsSettings(StatisticsRunChoice selected)
-    {
-        if (selected.RouteId == sourceSettings.Route.ActiveRouteId && selected.RouteId != "race") return sourceSettings;
-        RoutePreset? route = sourceSettings.Route.Presets.FirstOrDefault(route => route.Id == selected.RouteId);
-        RouteComparisonData? data = route?.Data;
-        if (data is null && !string.IsNullOrEmpty(selected.RouteId) && selected.RouteId != "race")
-            data = new RouteDataRepository(historyRepository).Load(selected.RouteId);
-        ComparisonSettings comparison = data is null ? new() : AppSettingsCloner.CloneComparisonSettings(data.Comparison);
-        ReferenceSplitSet? archivedReference = selected.Run.Route?.Reference;
-        if (archivedReference is null && selected.RouteId == sourceSettings.Route.ActiveRouteId)
-            archivedReference = ReferenceSplitSetService.GetActiveReferenceSet(sourceSettings);
-        if (data is null && archivedReference is { } reference)
-        {
-            comparison.ReferenceSplitSets = [new ReferenceSplitSet { Name = reference.Name, Splits = new(reference.Splits, StringComparer.OrdinalIgnoreCase) }];
-            comparison.ActiveReferenceSplitSet = reference.Name;
-        }
-        List<SplitRouteEntry> entries = route is not null ? AppSettingsCloner.CloneRouteEntries(route.SplitRoute)
-            : selected.Run.Route is { } archived ? AppSettingsCloner.CloneRouteEntries(archived.Entries)
-            : selected.RouteId == sourceSettings.Route.ActiveRouteId ? AppSettingsCloner.CloneRouteEntries(sourceSettings.Route.SplitRoute)
-            : selected.Run.Splits.Keys.Select(id => new SplitRouteEntry { Id = id, DisplayName = id, Condition = SplitCondition.Fact(id) }).ToList();
-        // Display preferences are read-only here; route and comparison state are private to this window.
-        return new AppSettings(sourceSettings.General, sourceSettings.Hotkeys,
-            new RouteSettings { ActiveRouteId = selected.RouteId, ActiveRouteName = selected.RouteName, SplitRoute = entries },
-            comparison, sourceSettings.Overlay, sourceSettings.Automation, sourceSettings.Race, sourceSettings.PracticeWorlds, sourceSettings.Advanced);
     }
 
     private void PopulateReferences()
     {
         updatingReferenceSelection = true;
         ReferenceRunComboBox.Items.Clear();
-        referenceTimeSets = settings.Comparison.UsePersonalBestAsReferenceTime
-            ? [ReferenceSplitSetService.CreatePersonalBestReferenceSet(settings)]
-            : settings.Comparison.ReferenceSplitSets.ToList();
-        if (referenceTimeSets.Count == 0) referenceTimeSets.Add(new ReferenceSplitSet { Name = Localizer.Get("No reference", settings) });
-        foreach (ReferenceSplitSet set in referenceTimeSets)
+        foreach (ReferenceSplitSet set in selection.References)
         {
             ReferenceRunComboBox.Items.Add(set.Name);
         }
 
-        string defaultName = settings.Comparison.UsePersonalBestAsReferenceTime ? ReferenceSplitSetService.PersonalBestReferenceSetName : settings.Comparison.ActiveReferenceSplitSet;
-        ReferenceRunComboBox.SelectedItem = selectedRouteId is not null && referenceChoices.TryGetValue(selectedRouteId, out string? previous)
-            ? previous : defaultName;
-        if (ReferenceRunComboBox.SelectedIndex < 0 && ReferenceRunComboBox.Items.Count > 0)
-        {
-            ReferenceRunComboBox.SelectedIndex = 0;
-        }
-
-        ReferenceRunComboBox.IsEnabled = !settings.Comparison.UsePersonalBestAsReferenceTime;
+        ReferenceRunComboBox.SelectedItem = selection.ReferenceName;
+        ReferenceRunComboBox.IsEnabled = selection.CanSelectReference;
         updatingReferenceSelection = false;
     }
 
     private void RefreshTable()
     {
-        ReferenceSplitSet referenceSet = GetSelectedReferenceSet();
-        Dictionary<string, string> personalSplits = GetSelectedPersonalSplits();
-
-        List<StatisticsTableRow> rawRows = StatisticsTableBuilder.Build(settings, referenceSet, personalSplits);
-        totalConditionRowCount = rawRows.Count;
+        StatisticsReport report = selection.BuildReport(stats);
+        totalConditionRowCount = report.Rows.Count;
 
         WpfBrush warningBrush = ResolveBrush("WarningBrush");
         WpfBrush primaryBrush = ResolveBrush("TextPrimaryBrush");
@@ -272,34 +192,19 @@ internal sealed partial class StatisticsWindow : ModernWindow
         UiPalette palette = UiPalette.From(settings.Overlay.Colors);
         bool showComparison = ShowComparisonToggle.IsChecked == true;
 
-        bool hidePb = settings.Comparison.UsePersonalBestAsReferenceTime;
+        bool hidePb = !report.ShowPersonalBest;
         GridLength pbColLength = hidePb ? new GridLength(0) : new GridLength(120);
         Visibility pbColVisibility = hidePb ? Visibility.Collapsed : Visibility.Visible;
 
         var rawGroups = new List<(List<(string DisplayName, BitmapSource? Icon, string PersonalTime, WpfBrush PersonalTimeFg, string RefTime, string PbTime)> SubRows, string PersonalSeg, WpfBrush PersonalSegFg, FontWeight PersonalSegWeight, string RefSeg, string PbSeg)>();
-        var pendingSubRows = new List<(string DisplayName, BitmapSource? Icon, string PersonalTime, WpfBrush PersonalTimeFg, string RefTime, string PbTime)>();
-        TimeSpan sumOfBest = TimeSpan.Zero;
-        int mainGroupCount = 0;
-        int validSobSegments = 0;
-
-        int index = 0;
-        while (index < rawRows.Count)
+        foreach (StatisticsRowGroup group in report.Groups)
         {
-            StatisticsTableRow first = rawRows[index];
-            int chunkSize = Math.Max(1, Math.Min(first.GroupRowCount, rawRows.Count - index));
-            bool attached = IsAttachedRow(first);
-
-            for (int offset = 0; offset < chunkSize; offset++)
+            var pendingSubRows = new List<(string DisplayName, BitmapSource? Icon, string PersonalTime, WpfBrush PersonalTimeFg, string RefTime, string PbTime)>();
+            foreach (StatisticsTableRow row in group.Rows)
             {
-                StatisticsTableRow row = rawRows[index + offset];
-                BitmapSource? icon = ResolveRowIcon(row.ConditionRow.SplitId, offset);
-                WpfBrush personalTimeBrush = primaryBrush;
-                if (showComparison &&
-                    TimeText.TryParse(row.PersonalTimeText, out TimeSpan personalTime) &&
-                    TimeText.TryParse(row.ReferenceTimeText, out TimeSpan referenceTime))
-                {
-                    personalTimeBrush = CreateComparisonBrush(personalTime - referenceTime, palette);
-                }
+                BitmapSource? icon = ResolveRowIcon(row.ConditionRow.SplitId, Math.Max(0, row.ConditionRow.ConditionIndex));
+                WpfBrush personalTimeBrush = showComparison && row.Delta is { } delta
+                    ? CreateComparisonBrush(delta, palette) : primaryBrush;
 
                 pendingSubRows.Add((
                     row.DisplayName,
@@ -310,43 +215,15 @@ internal sealed partial class StatisticsWindow : ModernWindow
                     row.PersonalBestText));
             }
 
-            if (!attached)
-            {
-                mainGroupCount++;
-                if (TimeText.TryParse(first.PersonalBestSegmentText, out TimeSpan bestSeg))
-                {
-                    sumOfBest += bestSeg;
-                    validSobSegments++;
-                }
-
-                bool isGoldSegment =
-                    showComparison &&
-                    TimeText.TryParse(first.PersonalSegmentText, out TimeSpan personalSeg) &&
-                    TimeText.TryParse(first.PersonalBestSegmentText, out TimeSpan pbSegment) &&
-                    personalSeg <= pbSegment;
-
-                rawGroups.Add((
-                    pendingSubRows,
-                    first.PersonalSegmentText,
-                    isGoldSegment ? warningBrush : primaryBrush,
-                    isGoldSegment ? FontWeights.SemiBold : FontWeights.Normal,
-                    first.ReferenceSegmentText,
-                    first.PersonalBestSegmentText));
-                pendingSubRows = [];
-            }
-
-            index += chunkSize;
-        }
-
-        if (pendingSubRows.Count > 0)
-        {
+            StatisticsTableRow? main = group.Main;
+            bool isGoldSegment = showComparison && main?.IsBestSegment == true;
             rawGroups.Add((
                 pendingSubRows,
-                "--",
-                mutedBrush,
-                FontWeights.Normal,
-                "--",
-                "--"));
+                main?.PersonalSegmentText ?? "--",
+                isGoldSegment ? warningBrush : main is null ? mutedBrush : primaryBrush,
+                isGoldSegment ? FontWeights.SemiBold : FontWeights.Normal,
+                main?.ReferenceSegmentText ?? "--",
+                main?.PersonalBestSegmentText ?? "--"));
         }
 
         if (rawGroups.Count == 0)
@@ -361,7 +238,7 @@ internal sealed partial class StatisticsWindow : ModernWindow
                 "--"));
         }
 
-        bool hidePbSegment = validSobSegments == 0;
+        bool hidePbSegment = !report.ShowBestSegment;
         GridLength pbSegmentColLength = hidePbSegment ? new GridLength(0) : new GridLength(120);
         Visibility pbSegmentColVisibility = hidePbSegment ? Visibility.Collapsed : Visibility.Visible;
         HeaderPbTimeCol.Width = pbColLength;
@@ -425,7 +302,7 @@ internal sealed partial class StatisticsWindow : ModernWindow
         }
 
         RowsItemsControl.ItemsSource = groups;
-        UpdateKpiCards(referenceSet, personalSplits, sumOfBest, mainGroupCount, validSobSegments, palette);
+        UpdateKpiCards(report, palette);
         SyncHeaderPaddingWithScrollBar();
     }
 
@@ -440,34 +317,17 @@ internal sealed partial class StatisticsWindow : ModernWindow
         return WpfIconHelper.TryGetSplitIcon(definition, iconIndex);
     }
 
-    private void UpdateKpiCards(
-        ReferenceSplitSet referenceSet,
-        IReadOnlyDictionary<string, string> personalSplits,
-        TimeSpan sumOfBest,
-        int mainGroupCount,
-        int validSobSegments,
-        UiPalette palette)
+    private void UpdateKpiCards(StatisticsReport report, UiPalette palette)
     {
-        SplitRouteEntry? finalMain = settings.Route.SplitRoute.LastOrDefault(entry => entry.Enabled && !entry.IsAttached);
-        bool hasSelected = TryGetFinalMainTime(personalSplits, finalMain, out TimeSpan selectedTotal);
-        bool hasReference = TryGetFinalMainTime(referenceSet.Splits, finalMain, out TimeSpan referenceTotal);
-        bool hasPb = TryGetFinalMainTime(settings.Comparison.PersonalBestTimes, finalMain, out TimeSpan pbTotal);
-        KpiSelectedValue.Text = hasSelected ? TimeText.FormatRecord(selectedTotal) : "--";
-        KpiPbValue.Text = hasPb ? TimeText.FormatRecord(pbTotal) : "--";
-        KpiReferenceValue.Text = hasReference ? TimeText.FormatRecord(referenceTotal) : "--";
-        bool hasCompleteSob = mainGroupCount > 0 && validSobSegments == mainGroupCount;
-        KpiSobValue.Text = hasCompleteSob
-            ? TimeText.FormatRecord(sumOfBest)
-            : "--";
-
-        UpdateKpiStripLayout(
-            hidePb: settings.Comparison.UsePersonalBestAsReferenceTime,
-            hideSob: !hasCompleteSob);
-
-        TimeSpan? selected = hasSelected ? selectedTotal : null;
-        UpdateTotalComparison(KpiReferenceDeltaText, selected, hasReference ? referenceTotal : null, palette);
-        UpdateTotalComparison(KpiPbDeltaText, selected, hasPb ? pbTotal : null, palette);
-        UpdateTotalComparison(KpiSobDeltaText, selected, hasCompleteSob ? sumOfBest : null, palette);
+        static string Format(TimeSpan? total) => total is { } value ? TimeText.FormatRecord(value) : "--";
+        KpiSelectedValue.Text = Format(report.RunTotal);
+        KpiPbValue.Text = Format(report.PersonalBestTotal);
+        KpiReferenceValue.Text = Format(report.ReferenceTotal);
+        KpiSobValue.Text = Format(report.SumOfBest);
+        UpdateKpiStripLayout(hidePb: !report.ShowPersonalBest, hideSob: report.SumOfBest is null);
+        UpdateTotalComparison(KpiReferenceDeltaText, report.RunTotal, report.ReferenceTotal, palette);
+        UpdateTotalComparison(KpiPbDeltaText, report.RunTotal, report.PersonalBestTotal, palette);
+        UpdateTotalComparison(KpiSobDeltaText, report.RunTotal, report.SumOfBest, palette);
     }
 
     private void UpdateTotalComparison(
@@ -484,7 +344,7 @@ internal sealed partial class StatisticsWindow : ModernWindow
         }
 
         TimeSpan delta = selectedTotal.Value - comparisonTotal.Value;
-        label.Text = FormatDelta(delta);
+        label.Text = StatisticsReport.FormatDelta(delta);
         label.Foreground = CreateComparisonBrush(delta, palette);
         label.Visibility = Visibility.Visible;
     }
@@ -501,79 +361,9 @@ internal sealed partial class StatisticsWindow : ModernWindow
         return brush;
     }
 
-    private bool TryGetFinalMainTime(IReadOnlyDictionary<string, string> values, SplitRouteEntry? finalMain, out TimeSpan time)
-    {
-        time = TimeSpan.Zero;
-        if (finalMain is null)
-        {
-            return false;
-        }
-
-        // Last-run archives may contain the split-level time instead of condition rows.
-        return SplitConditionDataRows.TryGetSplitTime(settings, values, finalMain.Id, out time) ||
-            values.TryGetValue(finalMain.Id, out string? text) && TimeText.TryParse(text, out time);
-    }
-
-    private bool IsAttachedRow(StatisticsTableRow row)
-    {
-        SplitRouteEntry? entry = settings.Route.SplitRoute.FirstOrDefault(
-            item => string.Equals(item.Id, row.ConditionRow.SplitId, StringComparison.OrdinalIgnoreCase));
-        return entry?.IsAttached == true;
-    }
-
-    private ReferenceSplitSet GetSelectedReferenceSet()
-    {
-        if (ReferenceRunComboBox.SelectedItem is string selectedName)
-        {
-            ReferenceSplitSet? selected = referenceTimeSets.FirstOrDefault(
-                timeSet => string.Equals(timeSet.Name, selectedName, StringComparison.OrdinalIgnoreCase));
-            if (selected is not null)
-            {
-                return selected;
-            }
-        }
-
-        return referenceTimeSets[0];
-    }
-
-    private Dictionary<string, string> GetSelectedPersonalSplits()
-    {
-        if (SelectedRunComboBox.SelectedItem is StatisticsRunChoice selected) return selected.Run.Splits;
-
-        return stats.LastRunSplits;
-    }
-
-    internal sealed record StatisticsRunChoice(string RouteId, string RouteName, RunHistoryRecord Run)
-    {
-        public override string ToString() => string.IsNullOrWhiteSpace(RouteName) ? Run.Name : $"{RouteName} — {Run.Name}";
-    }
-
     private WpfBrush ResolveBrush(string resourceKey)
     {
         return TryFindResource(resourceKey) as WpfBrush ?? WpfBrushes.White;
-    }
-
-    private static string FormatDelta(TimeSpan delta)
-    {
-        string sign = delta < TimeSpan.Zero ? "-" : "+";
-        TimeSpan abs = delta.Duration();
-        if (abs >= TimeSpan.FromMinutes(1))
-        {
-            return string.Format(
-                CultureInfo.InvariantCulture,
-                "{0}{1}:{2:00}.{3:00}",
-                sign,
-                abs.Ticks / TimeSpan.TicksPerMinute,
-                abs.Seconds,
-                abs.Milliseconds / 10);
-        }
-
-        return string.Format(
-            CultureInfo.InvariantCulture,
-            "{0}{1}.{2:00}",
-            sign,
-            abs.Seconds,
-            abs.Milliseconds / 10);
     }
 
     private double MeasureAlignedColumnWidth(IEnumerable<(string Text, FontWeight Weight)> values, double columnWidth)

@@ -1,6 +1,7 @@
 <Project>
   <PropertyGroup>
-    <TerrariaSplitProductVersion>1.13.5.0</TerrariaSplitProductVersion>
+    <TerrariaSplitProductVersion>1.14.0.0-beta</TerrariaSplitProductVersion>
+    <TerrariaSplitNumericVersion>$(TerrariaSplitProductVersion.Replace('-beta', ''))</TerrariaSplitNumericVersion>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <AnalysisLevel>latest</AnalysisLevel>

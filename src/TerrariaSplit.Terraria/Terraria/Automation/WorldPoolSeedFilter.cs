@@ -7,24 +7,28 @@ namespace TerrariaSplit.Terraria.Automation;
 // Only seed evaluation is parallel. Accepted seeds are generated into world files serially.
 internal sealed class WorldPoolSeedFilter : IDisposable
 {
-    private readonly WorldSeedFilterEvaluator evaluator;
+    private readonly WorldSeedFilterEngine evaluator;
     private readonly Func<string> nextSeed;
     private readonly Func<int> nextEvilCode;
     private int consecutiveCandidateFailures;
 
-    public WorldPoolSeedFilter(int logicalProcessorCount, JungleSeedJudgeNativeClient? nativeClient = null,
+    public WorldPoolSeedFilter(int logicalProcessorCount, ResourceJudgeNativeClient? nativeClient = null,
         Func<string>? nextSeed = null, Func<int>? nextEvilCode = null)
     {
         Concurrency = CalculateConcurrency(logicalProcessorCount);
-        evaluator = new WorldSeedFilterEvaluator(nativeClient, parallelCandidates: true);
+        evaluator = new WorldSeedFilterEngine(
+            () => nativeClient ?? new ResourceJudgeNativeClient(
+                ResourceJudgeNativeLibraryLocator.ResolvePath(), backgroundPool: true),
+            parallelCandidates: true);
         this.nextSeed = nextSeed ?? (() => TerrariaSeedRandom.NextShared().ToString(CultureInfo.InvariantCulture));
         this.nextEvilCode = nextEvilCode ?? (() => TerrariaSeedRandom.NextShared(2) + 1);
     }
 
     public int Concurrency { get; }
+    internal int ConsecutiveCandidateFailures => consecutiveCandidateFailures;
 
     public static int CalculateConcurrency(int logicalProcessorCount) =>
-        (int)((Math.Max(1L, logicalProcessorCount) + 4) / 5);
+        WorldFilterRequest.PoolConcurrency(logicalProcessorCount);
 
     public void Reset() => consecutiveCandidateFailures = 0;
 
@@ -34,8 +38,8 @@ internal sealed class WorldPoolSeedFilter : IDisposable
         cancellationToken.ThrowIfCancellationRequested();
         var candidates = Enumerable.Range(0, Concurrency).Select(_ =>
             (Seed: nextSeed(), Settings: TerrariaWorldSeedOptions.ResolveRandomEvil(settings, nextEvilCode))).ToArray();
-        WorldSeedFilterPrediction[] predictions = await Task.WhenAll(candidates.Select(candidate => Task.Run(
-            () => evaluator.EvaluateAsync(candidate.Settings, candidate.Seed, version, cancellationToken), cancellationToken))).ConfigureAwait(false);
+        WorldSeedFilterPrediction[] predictions = await Task.WhenAll(candidates.Select(candidate =>
+            evaluator.EvaluateAsync(candidate.Settings, candidate.Seed, version, cancellationToken))).ConfigureAwait(false);
         var accepted = new List<WorldPoolSeedCandidate>();
         for (int index = 0; index < predictions.Length; index++)
         {

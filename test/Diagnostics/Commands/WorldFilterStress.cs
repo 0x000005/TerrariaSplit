@@ -102,10 +102,10 @@ internal static class WorldFilterStress
                 Stopwatch requestStopwatch = Stopwatch.StartNew();
                 try
                 {
-                    var client = new JungleSeedJudgeNativeClient(
+                    var client = new ResourceJudgeNativeClient(
                         options.LibraryPath,
                         TimeSpan.FromSeconds(15));
-                    JungleSeedJudgeResult result = await client.AnalyzeAsync(
+                    ResourceJudgeResult result = await client.AnalyzeAsync(
                         seed,
                         options.GameMode,
                         cancellationToken, new ResourceJudgeRequirements(LifeCrystalMinimum: 1), threads: 1);
@@ -113,7 +113,7 @@ internal static class WorldFilterStress
                         result.Status.ToString() + "/" + result.Decision,
                         result.Reason ?? result.Detail ?? string.Empty,
                         requestStopwatch.ElapsedMilliseconds,
-                        result.Status == JungleSeedJudgeStatus.GenerationFailed);
+                        result.Status == ResourceJudgeStatus.GenerationFailed);
                 }
                 catch (Exception ex)
                 {
@@ -159,7 +159,7 @@ internal static class WorldFilterStress
         int Count,
         int StartIndex,
         int Parallelism,
-        JungleSeedJudgeGameMode GameMode,
+        ResourceJudgeGameMode GameMode,
         string LibraryPath)
     {
         public static WorldFilterStressOptions Parse(string[] args)
@@ -174,12 +174,12 @@ internal static class WorldFilterStress
                 3,
                 defaultParallelism,
                 "parallelism");
-            JungleSeedJudgeGameMode gameMode = args.Length > 4
-                ? Enum.Parse<JungleSeedJudgeGameMode>(args[4], ignoreCase: true)
-                : JungleSeedJudgeGameMode.Classic;
+            ResourceJudgeGameMode gameMode = args.Length > 4
+                ? Enum.Parse<ResourceJudgeGameMode>(args[4], ignoreCase: true)
+                : ResourceJudgeGameMode.Classic;
             string libraryPath = args.Length > 5
                 ? Path.GetFullPath(args[5])
-                : JungleSeedJudgeNativeLibraryLocator.ResolvePath();
+                : ResourceJudgeNativeLibraryLocator.ResolvePath();
             return new WorldFilterStressOptions(
                 count,
                 startIndex,

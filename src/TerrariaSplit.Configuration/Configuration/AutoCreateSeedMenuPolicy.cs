@@ -8,10 +8,6 @@ public static class AutoCreateSeedMenuPolicy
             !string.IsNullOrWhiteSpace(settings.SecretSeeds) ||
             !string.IsNullOrWhiteSpace(settings.FixedSeed)) return false;
 
-        bool filtering = settings.EnableCheats && AutoCreateAdvancedFilterEligibility.IsEligible(settings) &&
-            (settings.EnablePyramidFilter ||
-             settings.RequireCrimsonBetweenDungeonAndSpawn && AutoCreateAdvancedFilterEligibility.IsCrimsonEligible(settings.WorldEvil) ||
-             AutoCreateResourceFilter.HasRequirements(settings));
-        return !filtering;
+        return !EffectiveSeedFilters.From(settings).HasConditions;
     }
 }

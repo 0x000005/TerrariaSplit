@@ -2,30 +2,18 @@ using System.Text.Json;
 
 namespace TerrariaSplit.Terraria.Automation;
 
-public sealed class TerrariaSavePreparation
+internal readonly record struct TerrariaSaveCleanupResult(
+    string SaveRoot, string BackupRoot, int FavoritePlayers, int FavoriteWorlds, int MovedPlayers, int MovedWorlds);
+
+internal sealed class TerrariaSavePreparation
 {
     private const string FavoritesFileName = "favorites.json";
 
-    private readonly TerrariaSaveFileCleaner saveCleaner = new();
-
-    public TerrariaSaveCleanupResult MoveNonFavoritesToBackup()
-    {
-        return saveCleaner.MoveNonFavoritesToBackup();
-    }
-
-    public TerrariaWorldCleanupResult MoveNonFavoriteWorldsToBackup()
-    {
-        return saveCleaner.MoveNonFavoriteWorldsToBackup();
-    }
-
-    public TerrariaSaveInventorySnapshot ReadInventorySnapshot()
-    {
-        return saveCleaner.ReadInventorySnapshot();
-    }
+    internal string SaveRoot { get; set; } = string.Empty;
 
     public Dictionary<string, DateTime> SnapshotSaveFiles(string directoryName, string pattern)
     {
-        string directory = Path.Combine(TerrariaSavePaths.SaveRoot(), directoryName);
+        string directory = Path.Combine(SaveRoot, directoryName);
         if (!Directory.Exists(directory))
         {
             return new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
@@ -42,7 +30,7 @@ public sealed class TerrariaSavePreparation
         string? createdFileName,
         string createdPlayerName)
     {
-        string root = TerrariaSavePaths.SaveRoot();
+        string root = SaveRoot;
         string directory = Path.Combine(root, "Players");
         if (!Directory.Exists(directory))
         {
@@ -58,8 +46,7 @@ public sealed class TerrariaSavePreparation
                 return new TerrariaPlayerSelectionEntry(
                     fileName,
                     displayName,
-                    favoritePlayers.Contains(fileName),
-                    File.GetLastWriteTimeUtc(path));
+                    favoritePlayers.Contains(fileName));
             })
             .ToArray();
     }

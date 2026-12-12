@@ -1,5 +1,6 @@
 using TerrariaSplit.UI.Wpf.Settings;
 using TerrariaSplit.UI.Wpf.Windows;
+using TerrariaSplit.Client;
 
 namespace TerrariaSplit.Tests;
 
@@ -12,12 +13,15 @@ internal static class RouteDataTests
         yield return TestCase.Sync("route data migration copies legacy files into each route without changing the originals", TestSuite.Flow, MigrationJourney);
         yield return TestCase.Sync("route data hot settings preserve running and paused progress while timing changes finalize the original route", TestSuite.Flow, HotSettingsJourney);
         yield return TestCase.Sync("route data PB finalization writes the original route after another route becomes active", TestSuite.Flow, FinalizationJourney);
+        yield return TestCase.Sync("declining a PB update keeps both bests and still archives the run", TestSuite.Flow, DeclinePersonalBestJourney);
         yield return TestCase.Sync("route data race completion reset and exit cannot archive histories or update ordinary PBs", TestSuite.Flow, RaceJourney);
         yield return TestCase.Sync("route data stale settings merge reference edits without overwriting a newly finalized PB", TestSuite.Flow, StaleDraftJourney);
         yield return TestCase.Async("route data settings switch shared row ids without leaking old controls or losing drafts", TestSuite.Windows, EditorJourney);
         yield return TestCase.Sync("route data histories retain original values when route cleanup removes a split", TestSuite.Flow, HistoryJourney);
         yield return TestCase.Sync("route data PB file switches leave the active run target fixed until the next run", TestSuite.Flow, DeferredTargetJourney);
         yield return TestCase.Sync("route data successful save acknowledges the baseline of a newly created route", TestSuite.Flow, SaveAcknowledgementJourney);
+        yield return TestCase.Sync("failed route saves preserve the live run until a successful retry", TestSuite.Flow, FailedSaveJourney);
+        yield return TestCase.Sync("repeated settings applies preserve concurrent edits and allow explicit reversions", TestSuite.Flow, RepeatedApplyJourney);
         yield return TestCase.Sync("route data profile switch cancellation restores the selected profile without applying a new route", TestSuite.Flow, ProfileConfirmationJourney);
         yield return TestCase.Sync("route data imported identities start empty and a missing selection cannot discard existing files", TestSuite.Flow, ImportSafetyJourney);
         yield return TestCase.Async("route data statistics browse all routes and switch reference PB and rows without changing active settings", TestSuite.Windows, StatisticsHistoryJourney);
@@ -192,7 +196,7 @@ internal static class RouteDataTests
             changed.Route.VisibleGroupCountLimit++;
             changed.Route.SplitRoute[0].DisplayName = "Renamed";
             changed.Automation.AutoCreate.WorldSize = AutoCreateWorldSize.Large;
-            ApplicationUpdate update = controller.HandleSystemEvent(new ControlCommandSystemEvent(AppCommand.ApplySettings(changed)));
+            ApplicationUpdate update = Commit(controller, changed);
             Check.Equal(before, controller.ViewState.TimerState);
             Check.Equal(TimeSpan.FromSeconds(10), controller.ViewState.DisplayStatuses[0].Time);
             Check.Equal("Renamed", controller.ViewState.DisplayStatuses[0].Definition.DisplayName);
@@ -200,10 +204,108 @@ internal static class RouteDataTests
             Check.False(update.Effects.OfType<RecordRunStatisticsEffect>().Any());
             changed = AppSettingsCloner.Clone(controller.BaseSettings);
             changed.Route.SplitRoute[0].Condition = SplitCondition.Fact("event:other");
-            update = controller.HandleSystemEvent(new ControlCommandSystemEvent(AppCommand.ApplySettings(changed)));
+            update = Commit(controller, changed);
             Check.True(update.Effects.OfType<SubmitRuntimeCommandEffect>().Any(effect => effect.Command.Kind == RuntimeCommandKind.Reset));
             Check.Equal(settings.Route.ActiveRouteId, update.Effects.OfType<RecordRunStatisticsEffect>().Single().RouteId);
         }
+    }
+
+    private static ApplicationUpdate Commit(ApplicationController controller, AppSettings changes)
+    {
+        var pending = controller.HandleSystemEvent(new ControlCommandSystemEvent(AppCommand.ApplySettings(changes)));
+        return controller.HandleSystemEvent(pending.Effects.OfType<SaveSettingsEffect>().Single().Acknowledge());
+    }
+
+    private static void FailedSaveJourney()
+    {
+        using var directory = new TestDirectory("failed-route-save");
+        var sets = new SplitTimeSetRepository(new AppContextRuntimeDataPaths(directory.Path));
+        var persistence = new RunFinalizationPersistence(new RunStatsRepository(sets), sets,
+            _ => throw new InvalidOperationException("A failed save must not prompt to update PB."));
+        var controller = new ApplicationController(Settings(), new SettingsSnapshotFactory());
+        Publish(controller, SplitTimerPhase.Running, started: true);
+        var original = controller.BaseSettings;
+        var timer = controller.ViewState.TimerState;
+        var edit = AppSettingsCloner.Clone(original);
+        edit.Route.SplitRoute[0].Condition = SplitCondition.Fact("event:changed");
+        var pending = controller.HandleSystemEvent(new ControlCommandSystemEvent(AppCommand.ApplySettings(edit)));
+        Check.True(pending.Effects.Single() is SaveSettingsEffect);
+        var failure = OperationResult.Failure("Simulated write failure");
+        var failures = new List<OperationResult>();
+        var effects = new ClientEffectExecutor(_ => failure, persistence,
+            _ => throw new InvalidOperationException("Unexpected runtime command."),
+            _ => throw new InvalidOperationException("Unexpected presentation effect."));
+        effects.Apply(pending.Effects, _ => throw new InvalidOperationException("Unexpected acknowledgement."), failures.Add);
+        Check.Equal(failure, failures.Single());
+        Check.True(ReferenceEquals(original, controller.BaseSettings));
+        Check.Equal(timer, controller.ViewState.TimerState);
+        Check.Equal(TimeSpan.FromSeconds(10), controller.ViewState.DisplayStatuses[0].Time);
+        var retry = Commit(controller, edit);
+        Check.Equal(original.Route.ActiveRouteId, retry.Effects.OfType<RecordRunStatisticsEffect>().Single().RouteId);
+        var commands = retry.Effects.OfType<SubmitRuntimeCommandEffect>().Select(effect => effect.Command.Kind).ToArray();
+        Check.Equal(1, commands.Count(kind => kind == RuntimeCommandKind.Reset));
+        Check.Equal(RuntimeCommandKind.SetDefinitions, commands.Last());
+    }
+
+    private static void RepeatedApplyJourney()
+    {
+        var settings = Settings();
+        settings.Automation.AutoCreate.EnableSeedFiltering = false;
+        var session = new SettingsEditSession(settings);
+        var draft = AppSettingsCloner.Clone(settings);
+        draft.General.AlwaysOnTop = !settings.General.AlwaysOnTop;
+        settings.Race.Nickname = "Edited in the race window";
+        settings.Overlay.WindowPositionX = -80;
+        settings.Overlay.WindowPositionY = 120;
+        settings.Automation.AutoCreate.EnableSeedFiltering = true;
+        var first = session.Prepare(draft, settings);
+        Check.Equal(draft.General.AlwaysOnTop, first.General.AlwaysOnTop);
+        Check.Equal(settings.Race.Nickname, first.Race.Nickname);
+        Check.Equal(settings.Overlay.WindowPositionX, first.Overlay.WindowPositionX);
+        Check.Equal(settings.Overlay.WindowPositionY, first.Overlay.WindowPositionY);
+        Check.True(first.Automation.AutoCreate.EnableSeedFiltering);
+        Check.False(draft.Automation.AutoCreate.EnableSeedFiltering);
+        session.Accept(draft);
+
+        draft.Automation.AutoCreate.EnableSeedFiltering = true;
+        var second = session.Prepare(draft, first);
+        session.Accept(draft);
+        draft.Automation.AutoCreate.EnableSeedFiltering = false;
+        Check.False(session.Prepare(draft, second).Automation.AutoCreate.EnableSeedFiltering);
+        Check.True(second.Automation.AutoCreate.EnableSeedFiltering);
+    }
+
+    private static void DeclinePersonalBestJourney()
+    {
+        using var directory = new TestDirectory("route-data-decline-pb");
+        var paths = new AppContextRuntimeDataPaths(directory.Path);
+        var repository = new AppSettingsRepository(paths);
+        var sets = new SplitTimeSetRepository(paths);
+        var settings = Settings();
+        Fill(settings, 20);
+        settings.Comparison.AskBeforeUpdatingPersonalBestData = true;
+        Check.True(repository.Save(settings).Succeeded);
+        var controller = new ApplicationController(repository.Load(), new SettingsSnapshotFactory());
+        Publish(controller, SplitTimerPhase.Paused, complete: true, started: true);
+        var update = controller.HandleSystemEvent(new ControlCommandSystemEvent(AppCommand.ResetRun(true, false)));
+        var archive = update.Effects.OfType<RecordRunStatisticsEffect>().Single();
+        var plan = update.Effects.OfType<FinalizePersonalBestEffect>().Single().Plan;
+        int decisions = 0;
+        var storage = new RunFinalizationPersistence(new RunStatsRepository(sets), sets, prompt =>
+        {
+            Check.True(!string.IsNullOrWhiteSpace(prompt));
+            decisions++;
+            return false;
+        });
+        Check.True(storage.RecordStatistics(archive.Statuses, archive.RouteId, archive.Route).Succeeded);
+        var result = storage.FinalizePersonalBest(plan);
+        Check.False(result.Approved);
+        Check.Equal(1, decisions);
+        controller.HandleSystemEvent(new PersonalBestFinalizationSystemEvent(result));
+        var saved = repository.Load();
+        Check.Equal("1:00.00", saved.Comparison.PersonalBestTimes[Key(saved, "last")]);
+        Check.Equal("0:20.00", saved.Comparison.PersonalBestSegmentTimes["last"]);
+        Check.Equal("0:30.00", sets.ForRoute(archive.RouteId).LoadRunHistories().Single().Splits["last"]);
     }
 
     private static void FinalizationJourney()
@@ -225,7 +327,7 @@ internal static class RouteDataTests
         AddOther(other);
         Fill(other, 100);
         Check.True(repository.Save(other).Succeeded);
-        controller.HandleSystemEvent(new ControlCommandSystemEvent(AppCommand.ApplySettings(other)));
+        Commit(controller, other);
         var storage = new RunFinalizationPersistence(new RunStatsRepository(new SplitTimeSetRepository(paths)), new SplitTimeSetRepository(paths), _ => true);
         PersonalBestFinalizationResult result = storage.FinalizePersonalBest(plan);
         if (result.Failures.Count > 0) throw new InvalidOperationException(string.Join("; ", result.Failures.Select(failure => failure.Message + " " + failure.Exception)));
@@ -294,9 +396,11 @@ internal static class RouteDataTests
         Check.Equal(0, result.Failures.Count);
         controller.HandleSystemEvent(new PersonalBestFinalizationSystemEvent(result));
         ApplicationUpdate applied = controller.HandleSystemEvent(new ControlCommandSystemEvent(AppCommand.ApplySettings(draft)));
+        SaveSettingsEffect prepared = applied.Effects.OfType<SaveSettingsEffect>().Single();
+        Check.True(repository.Save(prepared.Settings).Succeeded);
+        controller.HandleSystemEvent(prepared.Acknowledge());
         Check.Equal("0:30.00", controller.BaseSettings.Comparison.PersonalBestTimes[Key(settings, "last")]);
         Check.Equal("0:15.00", ReferenceSplitSetService.GetActiveReferenceSet(controller.BaseSettings).Splits[Key(settings, "first")]);
-        Check.True(repository.Save(applied.Effects.OfType<SaveSettingsEffect>().Single().Settings).Succeeded);
         AppSettings reloaded = repository.Load();
         Check.Equal("0:30.00", reloaded.Comparison.PersonalBestTimes[Key(settings, "last")]);
     }
@@ -372,7 +476,7 @@ internal static class RouteDataTests
         Check.False(applied.Effects.OfType<SubmitRuntimeCommandEffect>().Any());
         SaveSettingsEffect save = applied.Effects.OfType<SaveSettingsEffect>().Single();
         Check.True(repository.Save(save.Settings).Succeeded);
-        controller.HandleSystemEvent(new SettingsSavedSystemEvent(save.Settings));
+        controller.HandleSystemEvent(save.Acknowledge());
         Publish(controller, SplitTimerPhase.Paused, complete: true);
         ApplicationUpdate reset = controller.HandleSystemEvent(new ControlCommandSystemEvent(AppCommand.ResetRun(true, false)));
         PersonalBestFinalizationPlan plan = reset.Effects.OfType<FinalizePersonalBestEffect>().Single().Plan;
@@ -399,7 +503,7 @@ internal static class RouteDataTests
         ApplicationUpdate update = controller.HandleSystemEvent(new ControlCommandSystemEvent(AppCommand.ApplySettings(edited)));
         SaveSettingsEffect save = update.Effects.OfType<SaveSettingsEffect>().Single();
         Check.True(repository.Save(save.Settings).Succeeded);
-        controller.HandleSystemEvent(new SettingsSavedSystemEvent(save.Settings));
+        controller.HandleSystemEvent(save.Acknowledge());
         RouteComparisonData data = controller.BaseSettings.Route.Presets.Single().Data!;
         Check.Equal(RouteComparisonService.Fingerprint(data), data.LoadedFingerprint);
         Check.True(data.LoadedComparison is not null);
@@ -423,7 +527,7 @@ internal static class RouteDataTests
         Check.True(otherRepository.Save(other).Succeeded);
         int applications = 0;
         using var shell = new TerrariaSplit.UI.SettingsShell(() => current, () => false, repository,
-            new SettingsSnapshotFactory(), action => action(), value => { current = value; applications++; },
+            new SettingsSnapshotFactory(), action => action(), value => { current = value; applications++; return true; },
             () => { }, () => { }, () => { }, () => false, () => System.Drawing.Rectangle.Empty, _ => { },
             next => !SettingsChangePolicy.RequiresRunReset(current, next));
         shell.SwitchSettingsFile("visual.json");
@@ -520,14 +624,14 @@ internal static class RouteDataTests
 
         string selectionPath = Path.Combine(histories.ForRoute(firstId).RouteDirectory!, "selection.json");
         string before = File.ReadAllText(selectionPath);
-        var window = new StatisticsWindow(source, new RunStatsRepository(histories), histories);
+        var window = new StatisticsWindow(source, histories);
         var selected = (System.Windows.Controls.ComboBox)window.FindName("SelectedRunComboBox");
         var references = (System.Windows.Controls.ComboBox)window.FindName("ReferenceRunComboBox");
         var toggle = (System.Windows.Controls.CheckBox)window.FindName("ShowComparisonToggle");
-        var choices = selected.Items.Cast<StatisticsWindow.StatisticsRunChoice>().ToArray();
+        var choices = selected.Items.Cast<TerrariaSplit.Statistics.HistoricalRun>().ToArray();
         Check.Equal(2, choices.Length);
         Check.False(choices.Any(choice => choice.RouteId == "race"));
-        Check.Equal(2, choices.Count(choice => choice.Run.Name == "same run"));
+        Check.Equal(2, choices.Count(choice => choice.Name == "same run"));
         Check.True(choices.Single(choice => choice.RouteId == firstId).ToString().Contains("Default"));
         Check.True(choices.Single(choice => choice.RouteId == otherId).ToString().Contains("Other"));
         selected.SelectedItem = choices.Single(choice => choice.RouteId == firstId);
@@ -616,7 +720,8 @@ internal static class RouteDataTests
                 applied = controller.HandleSystemEvent(new ControlCommandSystemEvent(AppCommand.ApplySettings(next)));
                 SaveSettingsEffect save = applied.Effects.OfType<SaveSettingsEffect>().Single();
                 Check.True(repository.Save(save.Settings).Succeeded);
-                controller.HandleSystemEvent(new SettingsSavedSystemEvent(save.Settings));
+                applied = controller.HandleSystemEvent(save.Acknowledge());
+                return true;
             }, () => { }, () => { }, () => { }, () => false, () => System.Drawing.Rectangle.Empty, _ => { },
             _ => { confirmations++; return allow; });
         using var menu = new ContextMenuStrip();

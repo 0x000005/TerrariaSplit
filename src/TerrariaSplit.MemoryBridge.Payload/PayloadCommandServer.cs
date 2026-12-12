@@ -86,6 +86,7 @@ namespace TerrariaSplit.MemoryBridge.Payload
         private void Run()
         {
             bool firstAttempt = true;
+            bool reuseListener = LinuxRaceSessionContext.IsLinuxX64Process();
             while (!IsStopRequested())
             {
                 try
@@ -108,21 +109,16 @@ namespace TerrariaSplit.MemoryBridge.Payload
                             started.Set();
                         }
 
-                        pipe.WaitForConnection();
-                        if (IsStopRequested())
+                        // On Mono the Unix listener may already have queued the next connection
+                        // when the peer reads our reply. Disposing it would reset that connection.
+                        // Disconnect only the accepted stream; Windows keeps its one-shot pipe.
+                        while (!IsStopRequested())
                         {
-                            return;
-                        }
-
-                        var reader = new StreamReader(pipe, new UTF8Encoding(false));
-                        var writer = new StreamWriter(pipe, new UTF8Encoding(false)) { AutoFlush = true };
-                        string encoded = ReadBoundedLine(reader);
-                        PayloadCommandResult result = DecodeAndHandle(encoded);
-                        string message = Convert.ToBase64String(Encoding.UTF8.GetBytes(result.Message));
-                        writer.WriteLine(result.Code.ToString(System.Globalization.CultureInfo.InvariantCulture) + "|" + message);
-                        if (result.StopServer)
-                        {
-                            Interlocked.Exchange(ref stopRequested, 1);
+                            pipe.WaitForConnection();
+                            if (IsStopRequested()) return;
+                            ServeRequest(pipe);
+                            if (IsStopRequested() || !reuseListener) break;
+                            pipe.Disconnect();
                         }
                     }
                 }
@@ -144,6 +140,16 @@ namespace TerrariaSplit.MemoryBridge.Payload
                     }
                 }
             }
+        }
+
+        private void ServeRequest(NamedPipeServerStream pipe)
+        {
+            var reader = new StreamReader(pipe, new UTF8Encoding(false));
+            var writer = new StreamWriter(pipe, new UTF8Encoding(false)) { AutoFlush = true };
+            PayloadCommandResult result = DecodeAndHandle(ReadBoundedLine(reader));
+            string message = Convert.ToBase64String(Encoding.UTF8.GetBytes(result.Message));
+            writer.WriteLine(result.Code.ToString(System.Globalization.CultureInfo.InvariantCulture) + "|" + message);
+            if (result.StopServer) Interlocked.Exchange(ref stopRequested, 1);
         }
 
         private void WatchLease()

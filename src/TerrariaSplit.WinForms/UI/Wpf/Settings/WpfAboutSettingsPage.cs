@@ -1,5 +1,6 @@
 using System.Windows;
 using System.Windows.Controls;
+using TerrariaSplit.Client.Updating;
 using WpfButton = System.Windows.Controls.Button;
 using WpfHorizontalAlignment = System.Windows.HorizontalAlignment;
 using WpfOrientation = System.Windows.Controls.Orientation;
@@ -60,7 +61,7 @@ internal sealed class WpfAboutSettingsPage : WpfSettingsPageBase
         };
         productName.SetResourceReference(TextBlock.ForegroundProperty, "TextPrimaryBrush");
 
-        versionValue.Text = $"v{updateService.CurrentVersion.ToString(4)}";
+        versionValue.Text = $"v{GitHubReleaseClient.DisplayVersion(updateService.CurrentVersion)}";
         versionValue.FontSize = 15;
         versionValue.FontWeight = FontWeights.SemiBold;
         versionValue.Margin = new Thickness(11, 0, 0, 4.5);
@@ -121,7 +122,7 @@ internal sealed class WpfAboutSettingsPage : WpfSettingsPageBase
             bool confirmed = Dialogs.Confirm(
                 string.Format(
                     Localize("Current version: {0}\nNew version: {1}\n\nDownload, install, and restart TerrariaSplit now?"),
-                    result.CurrentVersion.ToString(4),
+                    GitHubReleaseClient.DisplayVersion(result.CurrentVersion),
                     release.Version.ToString(4)),
                 Localize("TerrariaSplit Update"));
             if (!confirmed)

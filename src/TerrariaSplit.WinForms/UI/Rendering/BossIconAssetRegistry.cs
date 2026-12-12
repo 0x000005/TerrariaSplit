@@ -4,7 +4,6 @@ namespace TerrariaSplit.UI.Rendering;
 
 internal sealed class BossIconAssetRegistry
 {
-    private static readonly string[] PackagedCategories = ["Bosses", "Items", "NPCs", "Biomes"];
 
     private readonly ConcurrentDictionary<string, BossIconAsset> packagedAssets =
         new(StringComparer.OrdinalIgnoreCase);
@@ -52,65 +51,11 @@ internal sealed class BossIconAssetRegistry
             return true;
         }
 
-        if (SplitCatalog.TryGetReferenceIconFileName(request.IconKey, out string referenceFileName) &&
-            TryGetPackaged(referenceFileName, request.IconKey, out asset))
-        {
-            return true;
-        }
-
-        return TryGetPackaged(request.FileName, request.IconKey, out asset);
-    }
-
-    private bool TryGetPackaged(string fileName, string iconKey, out BossIconAsset asset)
-    {
-        if (string.IsNullOrWhiteSpace(fileName))
-        {
-            asset = default;
-            return false;
-        }
-
-        string preferredCategory = GetPreferredCategory(iconKey);
-        if (packagedAssets.TryGetValue(GetPackagedKey(preferredCategory, fileName), out asset))
-        {
-            return true;
-        }
-
-        foreach (string category in PackagedCategories)
-        {
-            if (!string.Equals(category, preferredCategory, StringComparison.OrdinalIgnoreCase) &&
-                packagedAssets.TryGetValue(GetPackagedKey(category, fileName), out asset))
-            {
+        foreach (var icon in OverlayIconSelection.Packaged(request.FileName, request.IconKey))
+            if (packagedAssets.TryGetValue(GetPackagedKey(icon.Category, icon.Name), out asset))
                 return true;
-            }
-        }
-
         asset = default;
         return false;
-    }
-
-    private static string GetPreferredCategory(string iconKey)
-    {
-        if (SplitCatalog.TryGetBossFact(iconKey, out _))
-        {
-            return "Bosses";
-        }
-
-        if (SplitCatalog.TryParseItemTargetId(iconKey, out _))
-        {
-            return "Items";
-        }
-
-        if (SplitCatalog.TryParseNpcTargetId(iconKey, out _))
-        {
-            return "NPCs";
-        }
-
-        if (SplitCatalog.TryParseBiomeTargetId(iconKey, out _))
-        {
-            return "Biomes";
-        }
-
-        return "Bosses";
     }
 
     private static string GetPackagedKey(string category, string fileName)
@@ -130,9 +75,7 @@ internal readonly record struct BossIconRequestKey(string DefinitionId, string F
             throw new ArgumentOutOfRangeException(nameof(iconIndex));
         }
 
-        string iconKey = iconIndex < definition.IconKeys.Count
-            ? definition.IconKeys[iconIndex]
-            : definition.Id;
+        string iconKey = OverlayIconSelection.Key(definition, iconIndex);
         return new BossIconRequestKey(
             definition.Id,
             definition.IconFileNames[iconIndex],

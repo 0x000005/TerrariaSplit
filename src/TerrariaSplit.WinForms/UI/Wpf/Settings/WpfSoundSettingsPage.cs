@@ -84,7 +84,7 @@ internal sealed class WpfSoundSettingsPage : WpfSettingsPageBase
         }
 
         string finalGroupName = SplitRouteGroups.Build(Draft).LastOrDefault() is RouteGroup finalGroup
-            ? SplitRouteGroups.GetGroupDisplayName(finalGroup, Draft)
+            ? finalGroup.DisplayName
             : Localize("Final group");
         return $"{finalGroupName}{Localize(": ")}{Localize(descriptor.Label)}";
     }

@@ -4,16 +4,6 @@ using System.Windows.Forms;
 
 namespace TerrariaSplit.UI;
 
-internal enum HotkeyAction
-{
-    PauseResume,
-    Reset,
-    MouseClickThrough,
-    CreateWorld,
-    PracticeWorld,
-    ManualSplit
-}
-
 internal interface IHotkeyRegistrationManager : IDisposable
 {
     IReadOnlyList<HotkeyRegistrationWarning> RegisterConfiguredHotkeys(IntPtr windowHandle, AppSettings settings);
@@ -46,15 +36,9 @@ internal sealed class GlobalHotkeyManager : IHotkeyRegistrationManager
         handle = windowHandle;
 
         var warnings = new List<HotkeyRegistrationWarning>();
-        HashSet<HotkeyChord> registeredChords = new();
-        RegisterAction(HotkeyAction.PauseResume, settings.GetPauseResumeKeys(), registeredChords, warnings);
-        RegisterAction(HotkeyAction.Reset, settings.GetResetKeys(), registeredChords, warnings);
-        RegisterAction(HotkeyAction.MouseClickThrough, settings.GetMouseClickThroughKeys(), registeredChords, warnings);
-        RegisterAction(HotkeyAction.CreateWorld, settings.GetCreateWorldKeys(), registeredChords, warnings);
-        RegisterAction(HotkeyAction.PracticeWorld, settings.GetPracticeWorldKeys(), registeredChords, warnings);
-        if (settings.Advanced.EnableManualSplit)
+        foreach (var binding in HotkeyBindings.Resolve(settings, AppSettingsHotkeys.Parse))
         {
-            RegisterAction(HotkeyAction.ManualSplit, settings.GetManualSplitKeys(), registeredChords, warnings);
+            RegisterAction(binding, warnings);
         }
         return warnings;
     }
@@ -72,41 +56,34 @@ internal sealed class GlobalHotkeyManager : IHotkeyRegistrationManager
     }
 
     private void RegisterAction(
-        HotkeyAction action,
-        Keys keys,
-        HashSet<HotkeyChord> registeredChords,
+        HotkeyBinding<Keys> binding,
         List<HotkeyRegistrationWarning> warnings)
     {
-        if (keys == Keys.None)
+        HotkeyAction action = binding.Action;
+        if (binding.Chord is not Keys keys)
         {
-            logger.LogDebug($"Skipped unassigned hotkey for {action}.");
-            return;
-        }
-
-        if (!TryCreateChord(keys, out HotkeyChord chord))
-        {
-            logger.LogWarning($"Ignored invalid hotkey for {action}: {keys}.");
+            logger.LogWarning($"Ignored invalid hotkey for {action}: {binding.Keys}.");
             warnings.Add(new HotkeyRegistrationWarning(
                 action,
-                keys,
+                binding.Keys,
                 HotkeyRegistrationWarningKind.Invalid,
                 "Invalid hotkey."));
             return;
         }
 
-        if (!registeredChords.Add(chord))
+        if (binding.IsDuplicate)
         {
             logger.LogWarning($"Ignored duplicate hotkey for {action}: {keys}.");
             warnings.Add(new HotkeyRegistrationWarning(
                 action,
-                keys,
+                HotkeyKeyValidator.Format(keys),
                 HotkeyRegistrationWarningKind.Duplicate,
                 "Duplicate hotkey."));
             return;
         }
 
         int id = IdBase + (int)action;
-        if (NativeMethods.RegisterHotKey(handle, id, ModNoRepeat | chord.Modifiers, chord.VirtualKey))
+        if (NativeMethods.RegisterHotKey(handle, id, ModNoRepeat | GetModifiers(keys), (uint)(keys & Keys.KeyCode)))
         {
             actionsById[id] = action;
             return;
@@ -117,7 +94,7 @@ internal sealed class GlobalHotkeyManager : IHotkeyRegistrationManager
         logger.LogError("Could not register hotkey. Action={Action}, Keys={Keys}, Win32Error={Error}", action, keys, error);
         warnings.Add(new HotkeyRegistrationWarning(
             action,
-            keys,
+            HotkeyKeyValidator.Format(keys),
             HotkeyRegistrationWarningKind.SystemRegistrationFailed,
             detail));
     }
@@ -139,16 +116,8 @@ internal sealed class GlobalHotkeyManager : IHotkeyRegistrationManager
         handle = IntPtr.Zero;
     }
 
-    private static bool TryCreateChord(Keys keys, out HotkeyChord chord)
+    private static uint GetModifiers(Keys normalizedKeys)
     {
-        if (!HotkeyKeyValidator.TryNormalize(keys, out Keys normalizedKeys))
-        {
-            chord = default;
-            return false;
-        }
-
-        Keys keyCode = normalizedKeys & Keys.KeyCode;
-        uint virtualKey = (uint)keyCode;
         uint modifiers = 0;
         if ((normalizedKeys & Keys.Alt) == Keys.Alt)
         {
@@ -165,11 +134,8 @@ internal sealed class GlobalHotkeyManager : IHotkeyRegistrationManager
             modifiers |= ModShift;
         }
 
-        chord = new HotkeyChord(modifiers, virtualKey);
-        return true;
+        return modifiers;
     }
-
-    private readonly record struct HotkeyChord(uint Modifiers, uint VirtualKey);
 }
 
 internal enum HotkeyRegistrationWarningKind
@@ -181,6 +147,6 @@ internal enum HotkeyRegistrationWarningKind
 
 internal readonly record struct HotkeyRegistrationWarning(
     HotkeyAction Action,
-    Keys Keys,
+    string Keys,
     HotkeyRegistrationWarningKind Kind,
     string Detail);

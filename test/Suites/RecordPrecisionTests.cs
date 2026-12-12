@@ -12,7 +12,43 @@ internal static class RecordPrecisionTests
     {
         yield return TestCase.Sync("record precision parses decimal times exactly and round-trips every centisecond", TestSuite.Core, ExactTimeParsing);
         yield return TestCase.Sync("record precision aligns archived cumulatives segment PBs statistics and completion animations", TestSuite.Flow, RecordPrecisionJourney);
+        yield return TestCase.Sync("record precision stores only observed condition times, including partial and legacy runs", TestSuite.Flow, ConditionTimes);
         yield return TestCase.Async("record precision statistics sum the displayed segment bests without losing a centisecond", TestSuite.Windows, StatisticsSumJourney);
+    }
+
+    private static void ConditionTimes()
+    {
+        using var directory = new TestDirectory();
+        var store = new SplitTimeSetRepository(new AppContextRuntimeDataPaths(directory.Path));
+        var settings = CreateSettings(1, false);
+        var facts = new[] { "event:a", "event:b", "event:c" };
+        settings.Route.SplitRoute[0].Condition = SplitCondition.All(facts.Select(id => SplitCondition.Fact(id)));
+        var def = SplitCatalog.Build(settings).Single();
+        var times = facts.Select((id, i) => (id, time: TimeSpan.FromSeconds((i + 1) * 10))).ToDictionary(p => p.id, p => p.time);
+        var status = new SplitStatusSnapshot(def, times["event:c"], false, facts, times);
+        var history = new RunStatsRepository(store);
+        history.RecordRun([status]);
+        var archived = store.LoadRunHistories().Single().Splits;
+        var pb = new RunFinalizer().CreatePersonalBestPlan(1, settings, settings, [status])!.PersonalBestTimes!;
+        var reference = Snapshot("PB", pb);
+        var report = StatisticsReport.Build(settings, reference, archived);
+        Check.Sequence(["0:10.00", "0:20.00", "0:30.00"], report.Rows.Select(row => row.PersonalTimeText));
+        Check.True(report.Rows.All(row => row.Delta == TimeSpan.Zero));
+        var legacy = StatisticsReport.Build(settings, reference, new() { [def.Id] = "0:30.00" });
+        Check.Equal(TimeSpan.FromSeconds(30), legacy.RunTotal);
+        Check.True(legacy.Rows.All(row => row.PersonalTimeText == "--"));
+        history.RecordRun([status with { IsManuallyCompleted = true, CompletedFactKeys = [facts[0]],
+            FactCompletionTimes = new Dictionary<string, TimeSpan> { [facts[0]] = times[facts[0]] } }]);
+        var partial = store.LoadRunHistories().Single(entry => entry.Splits.Count < archived.Count);
+        Check.Sequence(["0:10.00", "--", "--"], StatisticsReport.Build(settings, reference, partial.Splits)
+            .Rows.Select(row => row.PersonalTimeText));
+        var unfinished = status with { Time = null, CompletedFactKeys = [facts[0]],
+            FactCompletionTimes = new Dictionary<string, TimeSpan> { [facts[0]] = times[facts[0]] } };
+        var partialTimes = SplitConditionDataRows.RecordedTimes([unfinished], includeSplitTotals: true);
+        Check.Equal(0, SplitConditionDataRows.RecordedTimes([unfinished], includeSplitTotals: false).Count);
+        var unfinishedReport = StatisticsReport.Build(settings, reference, partialTimes);
+        Check.True(unfinishedReport.RunTotal is null);
+        Check.Sequence(["0:10.00", "--", "--"], unfinishedReport.Rows.Select(row => row.PersonalTimeText));
     }
 
     private static void ExactTimeParsing()
@@ -108,7 +144,7 @@ internal static class RecordPrecisionTests
                 continue;
             }
 
-            Check.True(SplitComparisonService.TryGetCompletedSegmentTime(settings, statuses, i, out TimeSpan segment));
+            Check.True(SplitComparisonService.TryGetCompletedSegmentTime(statuses, i, out TimeSpan segment));
             Check.Equal(plan.SegmentBestValues![statuses[i].Definition.Id], TimeText.FormatRecord(segment));
             sum += segment;
             SplitCompletionAnimation animation = SplitCompletionAnimationFactory.Create(settings, statuses, i, DateTime.UnixEpoch)!;
@@ -167,7 +203,7 @@ internal static class RecordPrecisionTests
         using var dir = new TestDirectory("record-precision-statistics");
         var timeSets = new SplitTimeSetRepository(new AppContextRuntimeDataPaths(dir.Path));
         timeSets.SaveLastRun(values);
-        var window = new StatisticsWindow(settings, new RunStatsRepository(timeSets), timeSets);
+        var window = new StatisticsWindow(settings, timeSets);
         Check.Equal("0:23.44", window.SelectedTotalDisplayText);
         Check.Equal("0:23.44", window.PersonalBestDisplayText);
         Check.Equal("0:23.44", window.SumOfBestDisplayText);

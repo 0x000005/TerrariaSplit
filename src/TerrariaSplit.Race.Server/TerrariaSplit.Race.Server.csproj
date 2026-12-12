@@ -4,8 +4,8 @@
     <TargetFramework>net10.0</TargetFramework>
     <RuntimeIdentifiers>win-x64;linux-x64</RuntimeIdentifiers>
     <Version>$(TerrariaSplitProductVersion)</Version>
-    <FileVersion>$(TerrariaSplitProductVersion)</FileVersion>
-    <AssemblyVersion>$(TerrariaSplitProductVersion)</AssemblyVersion>
+    <FileVersion>$(TerrariaSplitNumericVersion)</FileVersion>
+    <AssemblyVersion>$(TerrariaSplitNumericVersion)</AssemblyVersion>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
   </PropertyGroup>
@@ -17,10 +17,12 @@
     <PublishTrimmed>false</PublishTrimmed>
     <DebugType>embedded</DebugType>
     <DebugSymbols>true</DebugSymbols>
-    <PublishDir>$([MSBuild]::NormalizeDirectory('$(MSBuildProjectDirectory)', '..\..\publish\TerrariaSplit.Race.Server-v$(FileVersion)-$(RuntimeIdentifier)'))</PublishDir>
+    <PublishDir>$([MSBuild]::NormalizeDirectory('$(MSBuildProjectDirectory)', '..\..\publish\TerrariaSplit.Race.Server-v$(TerrariaSplitProductVersion)-$(RuntimeIdentifier)'))</PublishDir>
   </PropertyGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="TerrariaSplit.Tests" />
+    <InternalsVisibleTo Include="TerrariaSplit.Linux.RaceIdentity.Smoke" />
     <ProjectReference Include="..\TerrariaSplit.Race.Contracts\TerrariaSplit.Race.Contracts.csproj" />
     <ProjectReference Include="..\TerrariaSplit.Infrastructure\TerrariaSplit.Infrastructure.csproj" />
   </ItemGroup>

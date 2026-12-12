@@ -45,7 +45,7 @@ internal static class SettingsInteractionTests
             repository,
             new SettingsSnapshotFactory(),
             dispatches.Enqueue,
-            _ => applied++,
+            _ => { applied++; return true; },
             static () => { }, static () => { }, static () => { },
             static () => true,
             static () => new System.Drawing.Rectangle(0, 0, 800, 600),
@@ -103,7 +103,7 @@ internal static class SettingsInteractionTests
         using var directory = new TestDirectory();
         var repository = new TestSettingsRepository(directory.Path);
         AppSettings settings = AppSettingsDefaults.Create();
-        string other = Path.Combine(directory.Path, "other.json");
+        string other = Path.Combine(directory.Path, "A&B.json");
         repository.Files = [repository.SettingsPath, other];
         using var menu = new ContextMenuStrip();
         var builder = new MainFormContextMenuBuilder(repository);
@@ -117,6 +117,7 @@ internal static class SettingsInteractionTests
         Check.True(Check.Is<ToolStripMenuItem>(configs.DropDownItems[0]).Checked);
         Check.False(configs.DropDownItems[0].Enabled);
         Check.True(configs.DropDownItems[1].Enabled);
+        Check.Equal("A&&B.json", configs.DropDownItems[1].Text);
         Check.Is<ToolStripMenuItem>(configs.DropDownItems[1]).PerformClick();
         Check.Equal(other, selected);
         repository.Files = [other];
@@ -519,6 +520,17 @@ internal static class SettingsInteractionTests
         public IReadOnlyList<string>? Files { get; set; }
         public AppSettings Load() => Load(SettingsPath);
         public AppSettings Load(string path) { LoadCalls++; SettingsPath = path; return AppSettingsDefaults.Create(); }
+        public SettingsProfileCandidate ReadCandidate(string path)
+        {
+            LoadCalls++;
+            return new(path, "{}", AppSettingsDefaults.Create());
+        }
+        public bool TryActivate(SettingsProfileCandidate candidate, Func<AppSettings, bool> apply)
+        {
+            if (!apply(candidate.Settings)) return false;
+            SettingsPath = candidate.Path;
+            return true;
+        }
         public IReadOnlyList<string> GetSettingsFiles() => Files ?? [SettingsPath];
     }
 }

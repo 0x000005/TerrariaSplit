@@ -4,7 +4,6 @@ using System.Collections.Immutable;
 using System.Diagnostics;
 using System.Globalization;
 using System.Reflection.Metadata;
-using System.Runtime.InteropServices;
 using System.Text.Json;
 using TerrariaSplit.Compatibility;
 using TerrariaSplit.MemoryBridge.Protocol;
@@ -49,12 +48,6 @@ internal static class Program
         if (args.Length > 0 && string.Equals(args[0], MemoryBridgeCommands.Inject, StringComparison.OrdinalIgnoreCase))
         {
             return InjectorCommand.Run(args[1..]);
-        }
-
-        if (args.Length > 0 &&
-            string.Equals(args[0], MemoryBridgeCommands.RandomSeedBatch, StringComparison.OrdinalIgnoreCase))
-        {
-            return RunRandomSeedBatch(args);
         }
 
         if (args.Length != 2 ||
@@ -119,246 +112,6 @@ internal static class Program
             return 1;
         }
     }
-
-    private static int RunRandomSeedBatch(string[] args)
-    {
-        if (args.Length != 3 ||
-            !int.TryParse(args[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out int processId) ||
-            !int.TryParse(args[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out int count) ||
-            count is < 1 or > 256)
-        {
-            WriteResponse(new RandomSeedBatchResponse(
-                false,
-                "usage: random-seed-batch <pid> <count:1..256>",
-                null,
-                null));
-            return 2;
-        }
-
-        if (Environment.Is64BitProcess)
-        {
-            WriteResponse(new RandomSeedBatchResponse(
-                false,
-                "MemoryBridge must run as x86",
-                null,
-                null));
-            return 3;
-        }
-
-        try
-        {
-            if (!TryPredictRandomSeedBatch(processId, count, out RandomSeedBatchDto? batch) ||
-                batch is null)
-            {
-                WriteResponse(new RandomSeedBatchResponse(
-                    false,
-                    "Terraria.Main.rand on the UI thread is unavailable",
-                    null,
-                    null));
-                return 1;
-            }
-
-            WriteResponse(new RandomSeedBatchResponse(true, null, batch.Seeds, batch.OsThreadId));
-            return 0;
-        }
-        catch (InvalidOperationException ex)
-        {
-            WriteResponse(new RandomSeedBatchResponse(false, ex.Message, null, null));
-            return 1;
-        }
-        catch (UnauthorizedAccessException ex)
-        {
-            WriteResponse(new RandomSeedBatchResponse(false, ex.Message, null, null));
-            return 1;
-        }
-        catch (ClrDiagnosticsException ex)
-        {
-            WriteResponse(new RandomSeedBatchResponse(false, ex.Message, null, null));
-            return 1;
-        }
-        catch (Win32Exception ex)
-        {
-            WriteResponse(new RandomSeedBatchResponse(false, ex.Message, null, null));
-            return 1;
-        }
-    }
-
-    private static bool TryPredictRandomSeedBatch(
-        int targetProcessId,
-        int count,
-        out RandomSeedBatchDto? batch)
-    {
-        batch = null;
-        using DataTarget target = DataTarget.CreateSnapshotAndAttach(targetProcessId);
-        ClrInfo? clrInfo = target.ClrVersions.FirstOrDefault();
-        if (clrInfo is null)
-        {
-            return false;
-        }
-
-        using ClrRuntime runtime = clrInfo.CreateRuntime();
-        ClrType? mainType = FindType(runtime, "Terraria.Main");
-        ClrThreadStaticField? randomField = mainType?.ThreadStaticFields
-            .FirstOrDefault(field => string.Equals(field.Name, "rand", StringComparison.Ordinal));
-        if (randomField is null)
-        {
-            return false;
-        }
-
-        uint windowThreadId = GetTerrariaWindowThreadId(targetProcessId);
-        RandomStateCandidate? selected = null;
-        foreach (ClrThread thread in runtime.Threads)
-        {
-            if (!thread.IsAlive || !randomField.IsInitialized(thread))
-            {
-                continue;
-            }
-
-            ClrObject random = randomField.ReadObject(thread);
-            if (!TryReadUnifiedRandom(random, out UnifiedRandomState? state) || state is null)
-            {
-                continue;
-            }
-
-            int score = ScoreRandomThread(thread, windowThreadId);
-            if (selected is null || score > selected.Score)
-            {
-                selected = new RandomStateCandidate(thread.OSThreadId, score, state);
-            }
-        }
-
-        if (selected is null)
-        {
-            return false;
-        }
-
-        string[] seeds = new string[count];
-        for (int index = 0; index < seeds.Length; index++)
-        {
-            seeds[index] = Next(selected.State)
-                .ToString(CultureInfo.InvariantCulture);
-        }
-
-        batch = new RandomSeedBatchDto(seeds, selected.OsThreadId);
-        return true;
-    }
-
-    private static bool TryReadUnifiedRandom(
-        ClrObject random,
-        out UnifiedRandomState? state)
-    {
-        state = null;
-        if (random.IsNull ||
-            !string.Equals(
-                random.Type?.Name,
-                "Terraria.Utilities.UnifiedRandom",
-                StringComparison.Ordinal))
-        {
-            return false;
-        }
-
-        uint inext = random.ReadField<uint>("inext");
-        ClrObject seedArrayObject = random.ReadObjectField("SeedArray");
-        if (seedArrayObject.IsNull)
-        {
-            return false;
-        }
-
-        ClrArray seedArray = seedArrayObject.AsArray();
-        if (seedArray.Length != 56)
-        {
-            return false;
-        }
-
-        int[]? values = seedArray.ReadValues<int>(0, seedArray.Length);
-        if (values is null || values.Length != 56)
-        {
-            return false;
-        }
-
-        state = new UnifiedRandomState(inext, values);
-        return true;
-    }
-
-    private static int ScoreRandomThread(ClrThread thread, uint windowThreadId)
-    {
-        if (windowThreadId != 0 && thread.OSThreadId == windowThreadId)
-        {
-            return 100_000;
-        }
-
-        int score = 0;
-        foreach (ClrStackFrame frame in thread.EnumerateStackTrace(includeContext: false, maxFrames: 64))
-        {
-            ClrMethod? method = frame.Method;
-            if (method is null ||
-                !string.Equals(method.Type?.Name, "Terraria.Main", StringComparison.Ordinal))
-            {
-                continue;
-            }
-
-            score = Math.Max(
-                score,
-                method.Name is "DoUpdate" or "Update" or "Run" ? 10_000 : 1_000);
-        }
-
-        return score;
-    }
-
-    private static uint GetTerrariaWindowThreadId(int targetProcessId)
-    {
-        try
-        {
-            using Process process = Process.GetProcessById(targetProcessId);
-            IntPtr window = process.MainWindowHandle;
-            if (window == IntPtr.Zero)
-            {
-                return 0;
-            }
-
-            uint threadId = GetWindowThreadProcessId(window, out uint windowProcessId);
-            return windowProcessId == (uint)targetProcessId ? threadId : 0;
-        }
-        catch (InvalidOperationException)
-        {
-            return 0;
-        }
-        catch (Win32Exception)
-        {
-            return 0;
-        }
-    }
-
-    private static int Next(UnifiedRandomState state)
-    {
-        uint index = state.Inext + 1;
-        if (index > 55)
-        {
-            index = 1;
-        }
-
-        uint subtractIndex = index + 21;
-        if (subtractIndex > 55)
-        {
-            subtractIndex -= 55;
-        }
-
-        int value = state.SeedArray[index] - state.SeedArray[subtractIndex];
-        if (value == int.MaxValue)
-        {
-            value--;
-        }
-
-        value += (value >> 31) & int.MaxValue;
-        state.SeedArray[index] = value;
-        state.Inext = index;
-        return value;
-    }
-
-    [DllImport("user32.dll")]
-    private static extern uint GetWindowThreadProcessId(
-        IntPtr window,
-        out uint processId);
 
     private static bool TryResolveRuntimeLayout(int targetProcessId, out RuntimeLayoutDto? layout)
     {
@@ -488,16 +241,18 @@ internal static class Program
         Add("UI", "Terraria.UI.UserInterface", "_currentState", "_isStateDirty", "_clickDisabledTimeRemaining", "_lastElementHover", "LeftMouse", "MousePosition");
         Add("WorldData", "Terraria.IO.WorldFileData", "GameMode");
         Add("Pointer", "Terraria.UI.UserInterface+InputPointerCache", "WasDown", "LastDown");
-        Add("Element", "Terraria.UI.UIElement", "Elements", "_dimensions", "_snapPoint");
+        Add("Element", "Terraria.UI.UIElement", "Elements", "_dimensions", "_innerDimensions", "_snapPoint", "<Parent>k__BackingField");
         Add("Snap", "Terraria.UI.SnapPoint", "Name", "<Id>k__BackingField");
-        Add("PlayerSelect", "Terraria.GameContent.UI.States.UICharacterSelect", "_newPanel");
-        Add("WorldSelect", "Terraria.GameContent.UI.States.UIWorldSelect", "_newPanel");
+        Add("PlayerSelect", "Terraria.GameContent.UI.States.UICharacterSelect", "_newPanel", "_playerList");
+        Add("WorldSelect", "Terraria.GameContent.UI.States.UIWorldSelect", "_newPanel", "_worldList");
+        Add("CharacterListItem", "Terraria.GameContent.UI.Elements.UICharacterListItem", "_data");
+        Add("SaveList", "Terraria.GameContent.UI.Elements.UIList", "_items");
         // Optional post-generation hover fields must not disable ordinary menu automation.
         Add("WorldListItem", "Terraria.GameContent.UI.Elements.UIWorldListItem");
         Add("WorldListItemData", "Terraria.GameContent.UI.Elements.AWorldListItem", "_data");
         Add("Character", "Terraria.GameContent.UI.States.UICharacterCreation", "_player", "_selectedPicker",
             "_charInfoCategoryButton", "_clothingStylesCategoryButton", "_pasteTemplateButton");
-        Add("World", "Terraria.GameContent.UI.States.UIWorldCreation", "_optionSeed", "_secretSeedTextsEntered",
+        Add("World", "Terraria.GameContent.UI.States.UIWorldCreation", "_optionSeed", "_secretSeedTextsEntered", "_isSpecialSeedText", "_disabledSecretSeedTextsEntered",
             "_sizeButtons", "_difficultyButtons", "_evilButtons", "_seedPlate", "_advancedSeedButton");
         Add("Advanced", "Terraria.GameContent.UI.States.UIWorldCreationAdvanced", "_creationState", "_randomButton", "_seedPlate", "_seedButtons", "_backButton");
         Add("Keyboard", "Terraria.GameContent.UI.States.UIVirtualKeyboard", "_textBox", "_canSubmit", "_submitButton", "_submitButton2", "outerLayer1", "outerLayer2");
@@ -526,10 +281,17 @@ internal static class Program
 
     private static CoreLayoutDto ResolveCoreLayout(ClrType mainType, ClrAppDomain domain)
     {
+        ClrType? program = mainType.Module.GetTypeByName("Terraria.Program");
+        ClrType? worldGen = mainType.Module.GetTypeByName("Terraria.WorldGen");
         return new CoreLayoutDto(
             GetStaticFieldAddress(mainType, domain, "gameMenu"),
             GetStaticFieldAddress(mainType, domain, "statusText"),
-            GetStaticFieldAddress(mainType, domain, "MenuUI"));
+            GetStaticFieldAddress(mainType, domain, "MenuUI"),
+            program is null ? 0 : GetStaticFieldAddress(program, domain, "SavePath"),
+            GetStaticFieldAddress(mainType, domain, "PlayerPath"),
+            GetStaticFieldAddress(mainType, domain, "WorldPath"),
+            GetStaticFieldAddress(mainType, domain, "menuMode"),
+            worldGen is null ? 0 : GetStaticFieldAddress(worldGen, domain, "generatingWorld"));
     }
 
     private static Dictionary<string, long> ResolveBossFactAddresses(
@@ -912,33 +674,12 @@ internal static class Program
 
     private static void WriteResponse(RuntimeLayoutResponse response)
     {
-        WriteResponse<RuntimeLayoutResponse>(response with
+        Console.WriteLine(JsonSerializer.Serialize(response with
         {
             ProtocolVersion = MemoryBridgeProtocol.Version,
             TargetProcessId = runtimeLayoutProcessId,
             ErrorStage = response.Success ? null : runtimeLayoutStage,
             BridgeVersion = typeof(Program).Assembly.GetName().Version?.ToString()
-        });
+        }));
     }
-
-    private static void WriteResponse<T>(T response)
-    {
-        Console.WriteLine(JsonSerializer.Serialize(response));
-    }
-}
-
-internal sealed record RandomSeedBatchDto(
-    IReadOnlyList<string> Seeds,
-    uint OsThreadId);
-
-internal sealed record RandomStateCandidate(
-    uint OsThreadId,
-    int Score,
-    UnifiedRandomState State);
-
-internal sealed class UnifiedRandomState(uint inext, int[] seedArray)
-{
-    public uint Inext { get; set; } = inext;
-
-    public int[] SeedArray { get; } = seedArray;
 }

@@ -60,12 +60,14 @@ internal sealed class MainFormContextMenuBuilder
         var item = new ToolStripMenuItem(Localizer.Get("Seed Filtering", settings))
         {
             Name = CheatsToggleItemName,
-            Checked = settings.Automation.AutoCreate.EnableCheats,
+            Checked = settings.Automation.AutoCreate.EnableSeedFiltering,
             Enabled = enabled
         };
         item.Click += (_, _) => toggleCheats();
         return item;
     }
+
+    private static string MenuText(string name) => name.Replace("&", "&&", StringComparison.Ordinal);
 
     private static ToolStripMenuItem CreateRouteMenu(AppSettings settings, bool enabled, Action<string> switchRoute)
     {
@@ -77,7 +79,7 @@ internal sealed class MainFormContextMenuBuilder
         foreach (RoutePreset route in settings.Route.Presets)
         {
             bool active = string.Equals(route.Id, settings.Route.ActiveRouteId, StringComparison.OrdinalIgnoreCase);
-            var item = new ToolStripMenuItem(route.Name.Replace("&", "&&", StringComparison.Ordinal))
+            var item = new ToolStripMenuItem(MenuText(route.Name))
             {
                 Checked = active,
                 Enabled = !active && !string.IsNullOrEmpty(route.Id)
@@ -126,7 +128,7 @@ internal sealed class MainFormContextMenuBuilder
             string filePath = Path.GetFullPath(file);
             string fileName = Path.GetFileName(file);
             bool active = string.Equals(filePath, activePath, StringComparison.OrdinalIgnoreCase);
-            var item = new ToolStripMenuItem(fileName)
+            var item = new ToolStripMenuItem(MenuText(fileName))
             {
                 Checked = active,
                 Enabled = !active

@@ -30,10 +30,16 @@ public sealed class FileRaceRecordStore : IRaceRecordStore
     public void Save(RaceSavedRoomRecord record)
     {
         Directory.CreateDirectory(directory);
-        string fileName = $"{Sanitize(record.State.RoomCode)}-{record.SavedAtUtc:yyyyMMdd-HHmmss}.json";
+        string fileName = $"{Sanitize(record.State.RoomCode)}-{record.SavedAtUtc:yyyyMMdd-HHmmss}-{Guid.NewGuid():N}.json";
         string path = Path.Combine(directory, fileName);
-        string json = JsonSerializer.Serialize(record, JsonOptions);
-        File.WriteAllText(path, json);
+        string temporary = path + ".tmp";
+        try
+        {
+            using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                JsonSerializer.Serialize(stream, record, JsonOptions);
+            File.Move(temporary, path);
+        }
+        finally { File.Delete(temporary); }
     }
 
     private static string Sanitize(string value)
@@ -46,10 +52,10 @@ public sealed class InMemoryRaceRecordStore : IRaceRecordStore
 {
     private readonly List<RaceSavedRoomRecord> records = new();
 
-    public IReadOnlyList<RaceSavedRoomRecord> Records => records;
+    public IReadOnlyList<RaceSavedRoomRecord> Records { get { lock (records) return records.ToArray(); } }
 
     public void Save(RaceSavedRoomRecord record)
     {
-        records.Add(record);
+        lock (records) records.Add(record);
     }
 }

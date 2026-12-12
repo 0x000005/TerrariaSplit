@@ -15,151 +15,37 @@ public static class StatisticsTableBuilder
         ReferenceSplitSet referenceTimeSet,
         Dictionary<string, string> personalSplits)
     {
-        IReadOnlyList<SplitConditionDataRow> conditionRows = SplitConditionDataRows.Build(settings);
         var rows = new List<StatisticsTableRow>();
-        TimeSpan previousReferenceSplit = TimeSpan.Zero;
-        TimeSpan previousPersonalSplit = TimeSpan.Zero;
-        bool hasReferenceBaseline = true;
-        bool hasPersonalBaseline = true;
-        Dictionary<string, RouteGroup> mainGroupsByEntryId = SplitRouteGroups.Build(settings)
-            .SelectMany(group => group.Entries.Select(entry => (entry.Id, group)))
-            .ToDictionary(item => item.Id, item => item.group, StringComparer.OrdinalIgnoreCase);
-
-        foreach (SplitRouteEntry entry in settings.Route.SplitRoute)
+        TimeSpan? previousReference = TimeSpan.Zero;
+        TimeSpan? previousPersonal = TimeSpan.Zero;
+        foreach (var group in SplitConditionDataRows.Describe(settings.Route.SplitRoute))
         {
-            if (!entry.Enabled || string.IsNullOrWhiteSpace(entry.Id))
+            string reference = group.IsAttached ? "--" : FormatSegment(referenceTimeSet.Splits, group, ref previousReference);
+            string personal = group.IsAttached ? "--" : FormatSegment(personalSplits, group, ref previousPersonal);
+            string bestSegment = group.IsAttached ? "--" : GetValue(settings.Comparison.PersonalBestSegmentTimes, group.Id);
+            int offset = 0;
+            foreach (var row in group.DisplayRows(settings.General.Language))
             {
-                continue;
-            }
-
-            if (entry.IsAttached)
-            {
-                AddAttachedRows(
-                    rows,
-                    conditionRows,
-                    referenceTimeSet,
-                    personalSplits,
-                    settings,
-                    entry);
-                continue;
-            }
-
-            if (!mainGroupsByEntryId.TryGetValue(entry.Id, out RouteGroup? group))
-            {
-                continue;
-            }
-
-            string referenceSegmentText = FormatSegment(
-                settings,
-                referenceTimeSet.Splits,
-                group,
-                ref previousReferenceSplit,
-                ref hasReferenceBaseline);
-            string personalSegmentText = FormatSegment(
-                settings,
-                personalSplits,
-                group,
-                ref previousPersonalSplit,
-                ref hasPersonalBaseline);
-
-            List<SplitConditionDataRow> groupConditionRows = group.Entries
-                .SelectMany(entry => conditionRows.Where(row =>
-                    string.Equals(row.SplitId, entry.Id, StringComparison.OrdinalIgnoreCase)))
-                .ToList();
-            for (int i = 0; i < groupConditionRows.Count; i++)
-            {
-                SplitConditionDataRow conditionRow = groupConditionRows[i];
-                rows.Add(new StatisticsTableRow(
-                    conditionRow,
-                    GetValue(referenceTimeSet.Splits, conditionRow.Key),
-                    GetConditionOrSplitValue(personalSplits, conditionRow),
-                    referenceSegmentText,
-                    personalSegmentText,
-                    GetValue(settings.Comparison.PersonalBestTimes, conditionRow.Key),
-                    GetValue(settings.Comparison.PersonalBestSegmentTimes, group.Key),
-                    groupConditionRows.Count,
-                    i));
+                rows.Add(new StatisticsTableRow(row, GetValue(referenceTimeSet.Splits, row.Key),
+                    group.Rows.Count == 1 ? GetConditionOrSplitValue(personalSplits, row) : GetValue(personalSplits, row.Key),
+                    reference, personal, GetValue(settings.Comparison.PersonalBestTimes, row.Key), bestSegment,
+                    group.Rows.Count, offset++));
             }
         }
-
         return rows;
     }
 
-    private static void AddAttachedRows(
-        List<StatisticsTableRow> rows,
-        IReadOnlyList<SplitConditionDataRow> conditionRows,
-        ReferenceSplitSet referenceTimeSet,
-        Dictionary<string, string> personalSplits,
-        AppSettings settings,
-        SplitRouteEntry entry)
+    private static string FormatSegment(Dictionary<string, string> values, SplitTimingGroup group, ref TimeSpan? previous)
     {
-        List<SplitConditionDataRow> attachedRows = conditionRows
-            .Where(row => string.Equals(row.SplitId, entry.Id, StringComparison.OrdinalIgnoreCase))
-            .ToList();
-        for (int i = 0; i < attachedRows.Count; i++)
+        if (!group.TryGetTime(values, out var split) && !TryGetTime(values, group.Id, out split))
         {
-            SplitConditionDataRow conditionRow = attachedRows[i];
-            rows.Add(new StatisticsTableRow(
-                conditionRow,
-                GetValue(referenceTimeSet.Splits, conditionRow.Key),
-                GetConditionOrSplitValue(personalSplits, conditionRow),
-                "--",
-                "--",
-                GetValue(settings.Comparison.PersonalBestTimes, conditionRow.Key),
-                "--",
-                attachedRows.Count,
-                i));
-        }
-    }
-
-    private static string FormatSegment(
-        AppSettings settings,
-        Dictionary<string, string> values,
-        RouteGroup group,
-        ref TimeSpan previousSplit,
-        ref bool hasBaseline)
-    {
-        if (!TryGetGroupTime(settings, values, group, out TimeSpan split))
-        {
-            hasBaseline = false;
+            previous = null;
             return "--";
         }
-
-        if (!hasBaseline)
-        {
-            previousSplit = TimeText.ToRecordPrecision(split);
-            hasBaseline = true;
-            return "--";
-        }
-
-        split = TimeText.ToRecordPrecision(split);
-        TimeSpan segment = split - previousSplit;
-        previousSplit = split;
-        return segment >= TimeSpan.Zero
-            ? TimeText.FormatRecord(segment)
-            : "--";
-    }
-
-    private static bool TryGetGroupTime(
-        AppSettings settings,
-        Dictionary<string, string> values,
-        RouteGroup group,
-        out TimeSpan split)
-    {
-        split = TimeSpan.Zero;
-        bool found = false;
-        foreach (SplitRouteEntry entry in group.Entries)
-        {
-            if ((SplitConditionDataRows.TryGetSplitTime(settings, values, entry.Id, out TimeSpan candidate) ||
-                    TryGetTime(values, entry.Id, out candidate)) &&
-                (!found || candidate > split))
-            {
-                split = candidate;
-                found = true;
-            }
-        }
-
-        return found;
+        var baseline = previous;
+        var current = TimeText.ToRecordPrecision(split);
+        previous = current;
+        return baseline is TimeSpan start && current >= start ? TimeText.FormatRecord(current - start) : "--";
     }
 
     private static bool TryGetTime(Dictionary<string, string> values, string splitId, out TimeSpan split)

@@ -2,8 +2,18 @@ namespace TerrariaSplit.Configuration;
 
 public static class SettingsSectionNormalizer
 {
+    public static RaceVoiceSettings NormalizedVoice(RaceVoiceSettings? source)
+    {
+        var voice = source is null ? new RaceVoiceSettings() : AppSettingsCloner.CloneVoiceSettings(source);
+        voice.VoiceName = voice.VoiceName?.Trim() ?? string.Empty;
+        voice.SpeedPercent = Math.Clamp(voice.SpeedPercent, 50, 200);
+        voice.Volume = Math.Clamp(voice.Volume, 0, 100);
+        return voice;
+    }
+
     public static void NormalizeAutoCreate(AutoCreateWorldSettings autoCreate)
     {
+        (autoCreate.FilterLevels ??= new()).Normalize();
         autoCreate.PlayerName ??= string.Empty;
         autoCreate.PlayerTemplateCode ??= string.Empty;
         autoCreate.PlayerDifficulty = AutoCreatePlayerDifficulty.Normalize(autoCreate.PlayerDifficulty);
@@ -34,7 +44,7 @@ public static class SettingsSectionNormalizer
         autoCreate.WindowActivationDelayMilliseconds = Math.Clamp(autoCreate.WindowActivationDelayMilliseconds, 0, 5000);
         autoCreate.ClickFocusDelayMilliseconds = Math.Clamp(autoCreate.ClickFocusDelayMilliseconds, 0, 5000);
         autoCreate.InputPressDurationMilliseconds = Math.Clamp(autoCreate.InputPressDurationMilliseconds, 1, 5000);
-        autoCreate.WorldPoolTargetCount = Math.Clamp(autoCreate.WorldPoolTargetCount, 1, 50);
+        autoCreate.WorldPoolTargetCount = WorldPoolCapacity.Normalize(autoCreate.WorldPoolTargetCount);
     }
 
     public static void NormalizePracticeWorlds(PracticeWorldSettings practiceWorlds)
@@ -90,11 +100,7 @@ public static class SettingsSectionNormalizer
         race.BossPenalty ??= defaults.BossPenalty ?? new RaceBossPenaltySettings();
         defaults.BossPenalty ??= new RaceBossPenaltySettings();
         NormalizeRaceBossPenalty(race.BossPenalty, defaults.BossPenalty);
-        race.Voice ??= defaults.Voice ?? new RaceVoiceSettings();
-        defaults.Voice ??= new RaceVoiceSettings();
-        race.Voice.VoiceName = race.Voice.VoiceName?.Trim() ?? string.Empty;
-        race.Voice.SpeedPercent = Math.Clamp(race.Voice.SpeedPercent, 50, 200);
-        race.Voice.Volume = Math.Clamp(race.Voice.Volume, 0, 100);
+        race.Voice = NormalizedVoice(race.Voice ?? defaults.Voice);
           race.Leaderboard ??= defaults.Leaderboard;
           defaults.Leaderboard ??= new RaceLeaderboardSettings();
           race.Leaderboard.RankPlayerGap = Math.Clamp(race.Leaderboard.RankPlayerGap, 0, 1000);
@@ -141,8 +147,9 @@ public static class SettingsSectionNormalizer
                 : string.Empty;
     }
 
-    private static void NormalizeRaceWorldSetup(RaceWorldSetupSettings setup)
+    public static void NormalizeRaceWorldSetup(RaceWorldSetupSettings setup)
     {
+        (setup.FilterLevels ??= new()).Normalize();
         setup.Source = RacePreferredWorldSource.Normalize(setup.Source);
         setup.SeedText = setup.SeedText?.Trim() ?? string.Empty;
         setup.WorldSize = AutoCreateWorldSize.Normalize(setup.WorldSize);
@@ -165,6 +172,19 @@ public static class SettingsSectionNormalizer
         setup.LifeCrystalMinimum = AutoCreateResourceMinimum.NormalizeLifeCrystals(setup.LifeCrystalMinimum);
         setup.SpelunkerPotionMinimum = AutoCreateResourceMinimum.NormalizePotions(setup.SpelunkerPotionMinimum);
         setup.FeatherfallPotionMinimum = AutoCreateResourceMinimum.NormalizePotions(setup.FeatherfallPotionMinimum);
+        // The in-game menu persists after every click, including turning a row off.
+        var levels = setup.FilterLevels;
+        if (setup.PyramidMaximumDepth > 0) levels.PyramidDepth = setup.PyramidMaximumDepth;
+        if (setup.PyramidCoinPileMinimum > 0) levels.PyramidCoins = setup.PyramidCoinPileMinimum;
+        if (setup.JungleRouteDepth != AutoCreateJungleRouteDepth.None) levels.JungleDepth = setup.JungleRouteDepth;
+        if (setup.HookGemMask != 0) levels.HookGemRank = AutoCreateHookGem.MinimumRank(setup.HookGemMask);
+        if (AutoCreateSpawnTree.Minimums.Contains(setup.TreeScoreMinimum) && setup.TreeScoreMinimum > 0)
+            levels.TreeScore = setup.TreeScoreMinimum;
+        if (setup.LifeCrystalMinimum > 0) levels.LifeCrystals = setup.LifeCrystalMinimum;
+        if (setup.SpelunkerPotionMinimum > 0) levels.Spelunker = setup.SpelunkerPotionMinimum;
+        if (setup.FeatherfallPotionMinimum > 0) levels.Featherfall = setup.FeatherfallPotionMinimum;
+        if (setup.StarfuryMaximumDistance > 0) levels.Starfury = setup.StarfuryMaximumDistance;
+        if (setup.FinchStaffMaximumDistance > 0) levels.FinchStaff = setup.FinchStaffMaximumDistance;
     }
 
     private static void NormalizeRaceBossPenalty(

@@ -583,7 +583,10 @@ public sealed class TerrariaWindowController
             currentModePosition == monitorBounds.Location;
     }
 
-    private static bool TrySendMouseInput(uint flags, out int win32Error)
+    internal bool ScrollSaveList(int direction) => direction is -1 or 1 && IsInputForeground &&
+        TrySendMouseInput(0x0800, out _, unchecked((uint)(-120 * direction)));
+
+    private static bool TrySendMouseInput(uint flags, out int win32Error, uint mouseData = 0)
     {
         Input[] inputs =
         [
@@ -592,7 +595,7 @@ public sealed class TerrariaWindowController
                 Type = InputMouse,
                 Data = new InputUnion
                 {
-                    Mouse = new MouseInput { Flags = flags }
+                    Mouse = new MouseInput { Flags = flags, MouseData = mouseData }
                 }
             }
         ];

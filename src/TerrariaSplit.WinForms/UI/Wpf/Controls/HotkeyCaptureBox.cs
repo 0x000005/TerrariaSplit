@@ -109,6 +109,7 @@ internal sealed class HotkeyCaptureBox : WpfControl
 
     internal void CaptureKey(Key wpfKey, ModifierKeys modifiers)
     {
+        if ((modifiers & ModifierKeys.Windows) != 0) return;
         if (wpfKey == Key.Escape && modifiers == ModifierKeys.None)
         {
             Hotkey = FormsKeys.None;

@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="LinuxRender.cs" />
+    <Compile Include="TimerInk.cs" />
+    <ProjectReference Include="../../src/TerrariaSplit.Desktop/TerrariaSplit.Desktop.csproj" />
+    <ProjectReference Include="../../src/TerrariaSplit.Presentation/TerrariaSplit.Presentation.csproj" />
+    <ProjectReference Include="../../src/TerrariaSplit.Application/TerrariaSplit.Application.csproj" />
+    <ProjectReference Include="../../src/TerrariaSplit.Race.Contracts/TerrariaSplit.Race.Contracts.csproj" />
+    <ProjectReference Include="../../src/TerrariaSplit.Configuration/TerrariaSplit.Configuration.csproj" />
+  </ItemGroup>
+</Project>

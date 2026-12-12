@@ -39,7 +39,8 @@ public static class RaceSplitReportFactory
             "|",
             report.SplitIndex.ToString(System.Globalization.CultureInfo.InvariantCulture),
             report.ConditionIndex.ToString(System.Globalization.CultureInfo.InvariantCulture),
-            report.FactKey ?? string.Empty);
+            report.FactKey ?? string.Empty,
+            report.IsSplitComplete ? "complete" : "partial");
     }
 
     private static void AddConditionReports(
@@ -56,10 +57,7 @@ public static class RaceSplitReportFactory
             return;
         }
 
-        SplitCondition[] facts = status.Definition.Condition
-            .ToFlatGroup()
-            .GetFactConditions()
-            .ToArray();
+        SplitCondition[] facts = status.Definition.Condition.GetFactConditions().ToArray();
 
         for (int conditionIndex = 0; conditionIndex < facts.Length; conditionIndex++)
         {
@@ -151,29 +149,6 @@ public static class RaceSplitReportFactory
         }
 
         return false;
-    }
-
-    private static int ResolveCompletedConditionIndex(SplitStatusSnapshot status)
-    {
-        string? factKey = ResolveCompletedFactKey(status);
-        if (string.IsNullOrWhiteSpace(factKey))
-        {
-            return 0;
-        }
-
-        SplitCondition[] facts = status.Definition.Condition
-            .ToFlatGroup()
-            .GetFactConditions()
-            .ToArray();
-        for (int index = 0; index < facts.Length; index++)
-        {
-            if (string.Equals(facts[index].FactKey, factKey, StringComparison.OrdinalIgnoreCase))
-            {
-                return index;
-            }
-        }
-
-        return 0;
     }
 
     private static string? ResolveCompletedFactKey(SplitStatusSnapshot status)

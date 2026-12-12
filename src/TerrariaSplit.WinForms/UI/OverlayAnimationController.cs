@@ -111,9 +111,9 @@ internal sealed class OverlayAnimationController
         }
 
         TimeSpan elapsed = nowUtc - SplitCompletionAnimation.StartedAtUtc;
-        TimeSpan duration = SplitCompletionAnimationRenderer.GetAnimationDuration(settings);
-        return !SplitCompletionAnimationRenderer.IsOutgoingListPhase(elapsed, duration) &&
-            (!completionLayoutApplied || SplitCompletionAnimationRenderer.IsIncomingListPhase(elapsed, duration));
+        TimeSpan duration = SplitCompletionTimeline.GetAnimationDuration(settings);
+        return !SplitCompletionTimeline.IsOutgoingListPhase(elapsed, duration) &&
+            (!completionLayoutApplied || SplitCompletionTimeline.IsIncomingListPhase(elapsed, duration));
     }
 
     public void MarkCompletionLayoutApplied() => completionLayoutApplied = true;
@@ -126,8 +126,8 @@ internal sealed class OverlayAnimationController
         }
 
         TimeSpan elapsed = nowUtc - SplitCompletionAnimation.StartedAtUtc;
-        if (SplitCompletionAnimationRenderer.IsIncomingListPhase(elapsed,
-                SplitCompletionAnimationRenderer.GetAnimationDuration(settings)))
+        if (SplitCompletionTimeline.IsIncomingListPhase(elapsed,
+                SplitCompletionTimeline.GetAnimationDuration(settings)))
         {
             return null;
         }
@@ -150,30 +150,9 @@ internal sealed class OverlayAnimationController
         int completedIndex)
     {
         segmentBestDeltaHighlights.Remove(completedIndex);
-
-        if (completedIndex < 0 ||
-            completedIndex >= statuses.Count ||
-            !settings.Overlay.ShowSegmentBestDeltaHighlight ||
-            !SplitComparisonService.TryGetCompletedSegmentTime(settings, statuses, completedIndex, out TimeSpan segmentTime))
+        if (SplitCompletionAnimationFactory.GetHighlightStyle(settings, statuses, completedIndex) is string style)
         {
-            return;
+            segmentBestDeltaHighlights[completedIndex] = new SegmentBestDeltaHighlight(style, DateTime.UtcNow);
         }
-
-        SplitDefinition definition = statuses[completedIndex].Definition;
-        if (!SplitComparisonService.TryGetPersonalBestSegment(settings, definition, out TimeSpan personalBestSegment) ||
-            segmentTime >= personalBestSegment)
-        {
-            return;
-        }
-
-        string style = SplitRenderData.GetSegmentBestDeltaHighlightStyle(
-            settings,
-            SplitComparisonService.GetSplitCompletionGroupKey(settings, definition));
-        if (SegmentBestDeltaHighlightStyles.Normalize(style) == SegmentBestDeltaHighlightStyles.None)
-        {
-            return;
-        }
-
-        segmentBestDeltaHighlights[completedIndex] = new SegmentBestDeltaHighlight(style, DateTime.UtcNow);
     }
 }

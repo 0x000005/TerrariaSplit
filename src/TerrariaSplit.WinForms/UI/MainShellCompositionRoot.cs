@@ -58,12 +58,7 @@ internal static class MainShellCompositionRoot
             var worldPoolStore = new WorldPoolStore(startupCore.RuntimeDataPaths);
             cancellationToken.ThrowIfCancellationRequested();
             var preparation = new RuntimeServicePreparation(
-                worldPoolStore,
-                new WorldPoolFillService(
-                    worldPoolStore,
-                    startupCore.SettingsSnapshots,
-                    startupCore.AppLogger,
-                    startupCore.RuntimeDataPaths),
+                new WorldPoolFillService(worldPoolStore, startupCore.RuntimeDataPaths),
                 new MainFormContextMenuBuilder(startupCore.SettingsRepository),
                 new SoundPlayerService());
             if (cancellationToken.IsCancellationRequested)
@@ -120,7 +115,7 @@ internal static class MainShellCompositionRoot
     }
 
     public static AutomationShell CreateAutomationShell(
-        WorldPoolStore worldPoolStore,
+        WorldPoolFillService worldPool,
         Func<AppSettings> getSettings,
         ISettingsSnapshotFactory settingsSnapshots,
         ProgramModalWindowCoordinator modalWindows,
@@ -129,7 +124,7 @@ internal static class MainShellCompositionRoot
         ILogger logger)
     {
         return new AutomationShell(
-            worldPoolStore,
+            worldPool,
             getSettings,
             settingsSnapshots,
             modalWindows,
@@ -144,7 +139,7 @@ internal static class MainShellCompositionRoot
         ISettingsRepository settingsRepository,
         ISettingsSnapshotFactory settingsSnapshots,
         Action<Action> dispatch,
-        Action<AppSettings> applySettings,
+        Func<AppSettings, bool> applySettings,
         Action clearPendingMenuActions,
         Action disposeHotkeys,
         Action registerHotkeys,

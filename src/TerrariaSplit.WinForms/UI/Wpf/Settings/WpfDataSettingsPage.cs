@@ -57,6 +57,11 @@ internal sealed class WpfDataSettingsPage : WpfSettingsPageBase
 
     public override void Apply(AppSettings settings)
     {
+        if (usePersonalBestAsReferenceTimeBox.IsChecked != true)
+            ValidateTimes(splitTextBoxes, segments: false);
+        ValidateTimes(personalBestTimeTextBoxes, segments: false);
+        ValidateTimes(personalBestSegmentTextBoxes, segments: true);
+
         settings.Comparison.UsePersonalBestAsReferenceTime = usePersonalBestAsReferenceTimeBox.IsChecked == true;
         settings.Comparison.AutoUpdatePersonalBestData = autoUpdatePersonalBestDataBox.IsChecked == true;
         settings.Comparison.AskBeforeUpdatingPersonalBestData = askBeforeUpdatingPersonalBestDataBox.IsChecked == true;
@@ -285,7 +290,7 @@ internal sealed class WpfDataSettingsPage : WpfSettingsPageBase
         }
 
         List<RouteGroup> groups = SplitRouteGroups.Build(Draft).ToList();
-        string signature = string.Join('\u001F', groups.Select(group => $"{group.Key}\u001E{SplitRouteGroups.GetGroupDisplayName(group, Draft)}"));
+        string signature = string.Join('\u001F', groups.Select(group => $"{group.Key}\u001E{group.DisplayName}"));
         if (personalBestSegmentGridSignature == signature && personalBestSegmentTextBoxes.Count > 0)
         {
             foreach (RouteGroup group in groups)
@@ -406,16 +411,14 @@ internal sealed class WpfDataSettingsPage : WpfSettingsPageBase
         }
 
         SaveReferenceTextBoxes();
-        string name = newReferenceSetNameBox.Text.Trim();
-        if (name.Length == 0 ||
-            Draft.Comparison.ReferenceSplitSets.Any(set => string.Equals(set.Name, name, StringComparison.OrdinalIgnoreCase)))
+        if (!ComparisonTimeEditor.TryAddReferenceSet(Draft, newReferenceSetNameBox.Text, out string name, out string message))
         {
+            Dialogs.ShowWarning(message, Localize("TerrariaSplit Settings"));
+            newReferenceSetNameBox.Focus();
+            newReferenceSetNameBox.SelectAll();
             return;
         }
 
-        Draft.Comparison.ReferenceSplitSets.Add(ReferenceSplitSetService.CreateReferenceSet(
-            name,
-            keys: SplitConditionDataRows.Build(Draft).Select(row => row.Key)));
         referenceSetBox.Items.Add(name);
         referenceSetBox.SelectedItem = name;
         newReferenceSetNameBox.Clear();
@@ -431,10 +434,7 @@ internal sealed class WpfDataSettingsPage : WpfSettingsPageBase
         ReferenceSplitSet activeSet = ReferenceSplitSetService.GetActiveReferenceSet(Draft);
         foreach ((string name, WpfTextBox textBox) in splitTextBoxes)
         {
-            string text = textBox.Text.Trim();
-            activeSet.Splits[name] = TimeText.TryParse(text, out TimeSpan parsed)
-                ? TimeText.FormatRecord(parsed)
-                : text;
+            activeSet.Splits[name] = ComparisonTimeEditor.NormalizeText(textBox.Text);
         }
     }
 
@@ -448,7 +448,7 @@ internal sealed class WpfDataSettingsPage : WpfSettingsPageBase
     {
         foreach ((string name, WpfTextBox textBox) in personalBestTimeTextBoxes)
         {
-            PersonalBestSetService.SetPersonalBestTimeText(Draft, name, NormalizeTimeText(textBox.Text));
+            PersonalBestSetService.SetPersonalBestTimeText(Draft, name, ComparisonTimeEditor.NormalizeText(textBox.Text));
         }
 
         PersonalBestSetService.SyncActivePersonalBestTimeSetFromDictionary(Draft);
@@ -458,18 +458,18 @@ internal sealed class WpfDataSettingsPage : WpfSettingsPageBase
     {
         foreach ((string name, WpfTextBox textBox) in personalBestSegmentTextBoxes)
         {
-            PersonalBestSetService.SetPersonalBestSegmentText(Draft, name, NormalizeTimeText(textBox.Text));
+            PersonalBestSetService.SetPersonalBestSegmentText(Draft, name, ComparisonTimeEditor.NormalizeText(textBox.Text));
         }
 
         PersonalBestSetService.SyncActivePersonalBestSegmentSetFromDictionary(Draft);
     }
 
-    private static string NormalizeTimeText(string text)
+    private void ValidateTimes(Dictionary<string, WpfTextBox> boxes, bool segments)
     {
-        string trimmed = text.Trim();
-        return TimeText.TryParse(trimmed, out TimeSpan parsed)
-            ? TimeText.FormatRecord(parsed)
-            : trimmed;
+        var inputs = ComparisonTimeEditor.Rows(Draft, segments)
+            .Select(row => (row.Key, row.Name, boxes.GetValueOrDefault(row.Key)?.Text));
+        if (!ComparisonTimeEditor.TryRead(Draft, null, inputs, segments, out _, out string error))
+            throw new SettingsApplyFailedException(error);
     }
 
     private void LoadReferenceTextBoxes()

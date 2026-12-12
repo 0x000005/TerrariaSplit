@@ -1,11 +1,9 @@
 using System.Diagnostics;
 using System.IO.Compression;
-using System.Net;
-using System.Net.Http.Headers;
-using System.Security.Cryptography;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 using System.Windows.Forms;
+using TerrariaSplit.Client.Updating;
+using static TerrariaSplit.Client.Updating.UpdateStartupHandshake;
 
 namespace TerrariaSplit.UI.Updating;
 
@@ -33,19 +31,7 @@ internal sealed record PreparedApplicationUpdate(
     string WorkDirectory,
     string PackageDirectory)
 {
-    public void Discard()
-    {
-        try
-        {
-            if (Directory.Exists(WorkDirectory))
-            {
-                Directory.Delete(WorkDirectory, recursive: true);
-            }
-        }
-        catch
-        {
-        }
-    }
+    public void Discard() => UpdateWorkspace.Delete(WorkDirectory);
 }
 
 internal interface IApplicationUpdateService : IDisposable
@@ -62,98 +48,38 @@ internal interface IApplicationUpdateService : IDisposable
 
 internal sealed class GitHubApplicationUpdateService : IApplicationUpdateService
 {
-    internal const string RepositoryOwner = "0x000005";
-    internal const string RepositoryName = "TerrariaSplit";
-    internal const long MaximumPackageBytes = 512L * 1024 * 1024;
-    private static readonly Uri LatestReleaseUri = new(
-        $"https://api.github.com/repos/{RepositoryOwner}/{RepositoryName}/releases/latest");
-    private static readonly Regex StableTagPattern = new(
-        "^v(?<version>\\d+\\.\\d+\\.\\d+\\.\\d+)$",
-        RegexOptions.CultureInvariant | RegexOptions.Compiled);
-    private readonly HttpClient httpClient;
+    private readonly GitHubReleaseClient client;
 
     public GitHubApplicationUpdateService(HttpMessageHandler? handler = null, Version? currentVersion = null)
     {
-        httpClient = handler is null ? new HttpClient() : new HttpClient(handler, disposeHandler: true);
-        httpClient.Timeout = Timeout.InfiniteTimeSpan;
-        httpClient.DefaultRequestHeaders.UserAgent.Add(
-            new ProductInfoHeaderValue("TerrariaSplit", ApplicationVersion.Current.ToString(4)));
-        httpClient.DefaultRequestHeaders.Accept.Add(
-            new MediaTypeWithQualityHeaderValue("application/vnd.github+json"));
-        CurrentVersion = currentVersion ?? ApplicationVersion.Current;
+        client = new GitHubReleaseClient(ReleasePlatform.Windows, handler, currentVersion);
     }
 
-    public Version CurrentVersion { get; }
+    public Version CurrentVersion => client.CurrentVersion;
 
-    public void Dispose()
-    {
-        httpClient.Dispose();
-    }
+    public void Dispose() => client.Dispose();
 
     public async Task<ApplicationUpdateCheckResult> CheckAsync(CancellationToken cancellationToken)
     {
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeout.CancelAfter(TimeSpan.FromSeconds(20));
-        using HttpResponseMessage response = await httpClient.GetAsync(LatestReleaseUri, timeout.Token);
-        response.EnsureSuccessStatusCode();
-        await using Stream stream = await response.Content.ReadAsStreamAsync(timeout.Token);
-        using JsonDocument document = await JsonDocument.ParseAsync(stream, cancellationToken: timeout.Token);
-        JsonElement root = document.RootElement;
-        if (root.GetProperty("draft").GetBoolean() || root.GetProperty("prerelease").GetBoolean())
-        {
-            throw new InvalidDataException("GitHub latest release is not a stable release.");
-        }
-
-        string tag = root.GetProperty("tag_name").GetString() ?? string.Empty;
-        Match match = StableTagPattern.Match(tag);
-        if (!match.Success || !Version.TryParse(match.Groups["version"].Value, out Version? version) || version.Revision < 0)
-        {
-            throw new InvalidDataException($"Unsupported GitHub release tag: {tag}");
-        }
-
-        if (version <= CurrentVersion)
+        GitHubRelease latest = await client.CheckAsync(cancellationToken)
+            ?? throw new InvalidDataException("No stable GitHub release is available.");
+        if (!GitHubReleaseClient.IsUpgrade(latest.Version, CurrentVersion))
         {
             return new ApplicationUpdateCheckResult(ApplicationUpdateCheckKind.UpToDate, CurrentVersion, null);
         }
 
-        string expectedName = ApplicationUpdatePackage.AssetName(version);
-        JsonElement? matchingAsset = root.GetProperty("assets")
-            .EnumerateArray()
-            .FirstOrDefault(asset => string.Equals(
-                asset.GetProperty("name").GetString(),
-                expectedName,
-                StringComparison.Ordinal));
-        if (!matchingAsset.HasValue || matchingAsset.Value.ValueKind == JsonValueKind.Undefined)
+        if (latest.Asset is not { } asset)
         {
-            throw new InvalidDataException($"Release asset {expectedName} is missing.");
+            throw new InvalidDataException(latest.Issue switch
+            {
+                AssetIssue.InvalidDigest => "Release asset has no valid SHA-256 digest.",
+                AssetIssue.InvalidSize => "Release asset size is outside the allowed range.",
+                AssetIssue.InvalidUrl => "Release asset download URL is invalid.",
+                _ => $"Release asset {ApplicationUpdatePackage.AssetName(latest.Version)} is missing."
+            });
         }
 
-        JsonElement asset = matchingAsset.Value;
-        string digest = asset.TryGetProperty("digest", out JsonElement digestElement)
-            ? digestElement.GetString() ?? string.Empty
-            : string.Empty;
-        if (!digest.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase) || digest.Length != 71)
-        {
-            throw new InvalidDataException("Release asset has no valid SHA-256 digest.");
-        }
-
-        long size = asset.GetProperty("size").GetInt64();
-        if (size <= 0 || size > MaximumPackageBytes)
-        {
-            throw new InvalidDataException("Release asset size is outside the allowed range.");
-        }
-
-        string url = asset.GetProperty("browser_download_url").GetString() ?? string.Empty;
-        if (!Uri.TryCreate(url, UriKind.Absolute, out Uri? downloadUri) || downloadUri.Scheme != Uri.UriSchemeHttps)
-        {
-            throw new InvalidDataException("Release asset download URL is invalid.");
-        }
-
-        var release = new ApplicationUpdateRelease(
-            version,
-            downloadUri,
-            digest[7..].ToLowerInvariant(),
-            size);
+        var release = new ApplicationUpdateRelease(asset.Version, asset.DownloadUri, asset.Sha256, asset.Size);
         return new ApplicationUpdateCheckResult(ApplicationUpdateCheckKind.UpdateAvailable, CurrentVersion, release);
     }
 
@@ -162,71 +88,15 @@ internal sealed class GitHubApplicationUpdateService : IApplicationUpdateService
         IProgress<ApplicationUpdateProgress>? progress,
         CancellationToken cancellationToken)
     {
-        string workDirectory = Path.Combine(
-            Path.GetTempPath(),
-            "TerrariaSplit",
-            "updates",
-            $"{release.Version.ToString(4)}-{Guid.NewGuid():N}");
+        string workDirectory = UpdateWorkspace.Create();
         string archivePath = Path.Combine(workDirectory, ApplicationUpdatePackage.AssetName(release.Version));
         string packageDirectory = Path.Combine(workDirectory, "package");
-        Directory.CreateDirectory(workDirectory);
         try
         {
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            timeout.CancelAfter(TimeSpan.FromMinutes(15));
-            using HttpResponseMessage response = await httpClient.GetAsync(
-                release.DownloadUri,
-                HttpCompletionOption.ResponseHeadersRead,
-                timeout.Token);
-            response.EnsureSuccessStatusCode();
-            long? contentLength = response.Content.Headers.ContentLength;
-            if (contentLength is > MaximumPackageBytes)
-            {
-                throw new InvalidDataException("Downloaded update is too large.");
-            }
-
-            await using Stream source = await response.Content.ReadAsStreamAsync(timeout.Token);
-            using IncrementalHash hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-            byte[] buffer = new byte[1024 * 128];
-            long received = 0;
-            await using (FileStream destination = new(
-                archivePath,
-                FileMode.CreateNew,
-                FileAccess.Write,
-                FileShare.None,
-                1024 * 128,
-                FileOptions.Asynchronous | FileOptions.SequentialScan))
-            {
-                while (true)
-                {
-                    int read = await source.ReadAsync(buffer, timeout.Token);
-                    if (read == 0)
-                    {
-                        break;
-                    }
-
-                    received += read;
-                    if (received > MaximumPackageBytes)
-                    {
-                        throw new InvalidDataException("Downloaded update is too large.");
-                    }
-
-                    hash.AppendData(buffer, 0, read);
-                    await destination.WriteAsync(buffer.AsMemory(0, read), timeout.Token);
-                    progress?.Report(new ApplicationUpdateProgress(received, contentLength ?? release.Size));
-                }
-
-                await destination.FlushAsync(timeout.Token);
-            }
-
-            progress?.Report(new ApplicationUpdateProgress(received, contentLength ?? release.Size, Verifying: true));
-            string actualHash = Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant();
-            if (!CryptographicOperations.FixedTimeEquals(
-                    Convert.FromHexString(actualHash),
-                    Convert.FromHexString(release.Sha256)))
-            {
-                throw new InvalidDataException("Downloaded update SHA-256 digest does not match GitHub.");
-            }
+            var asset = new ReleaseAsset(release.Version, Path.GetFileName(archivePath), release.DownloadUri, release.Sha256, release.Size);
+            await client.DownloadAsync(asset, archivePath,
+                (received, total, verifying) => progress?.Report(new ApplicationUpdateProgress(received, total, verifying)),
+                cancellationToken);
 
             ApplicationUpdatePackage.ExtractSafely(archivePath, packageDirectory);
             ApplicationUpdatePackage.Validate(packageDirectory, release.Version);
@@ -234,39 +104,9 @@ internal sealed class GitHubApplicationUpdateService : IApplicationUpdateService
         }
         catch
         {
-            TryDeleteDirectory(workDirectory);
+            UpdateWorkspace.Delete(workDirectory);
             throw;
         }
-    }
-
-    private static void TryDeleteDirectory(string path)
-    {
-        try
-        {
-            if (Directory.Exists(path))
-            {
-                Directory.Delete(path, recursive: true);
-            }
-        }
-        catch
-        {
-        }
-    }
-}
-
-internal static class ApplicationVersion
-{
-    public static Version Current { get; } = ReadCurrent();
-
-    private static Version ReadCurrent()
-    {
-        string? executablePath = Environment.ProcessPath;
-        string? value = executablePath is null
-            ? null
-            : FileVersionInfo.GetVersionInfo(executablePath).FileVersion;
-        return Version.TryParse(value, out Version? version) && version.Revision >= 0
-            ? version
-            : new Version(0, 0, 0, 0);
     }
 }
 
@@ -279,10 +119,10 @@ internal static class ApplicationUpdatePackage
     public const string MainExecutableName = "TerrariaSplit.exe";
     private static readonly HashSet<string> ProtectedRoots = new(StringComparer.OrdinalIgnoreCase)
     {
-        "Settings", "Data", "Worlds", "terrariasplit.log"
+        "Settings", "Data", "Worlds", "terrariasplit.log", "Terraria.exe"
     };
 
-    public static string AssetName(Version version) => $"TerrariaSplit-v{version.ToString(4)}-win-x64.zip";
+    public static string AssetName(Version version) => GitHubReleaseClient.PackageName(version, ReleasePlatform.Windows) + ".zip";
 
     public static void ExtractSafely(string archivePath, string destinationDirectory)
     {
@@ -310,11 +150,8 @@ internal static class ApplicationUpdatePackage
 
     public static ApplicationUpdateManifest Validate(string packageDirectory, Version? expectedVersion = null)
     {
+        UpdateWorkspace.ValidateTree(packageDirectory);
         ApplicationUpdateManifest manifest = ReadManifest(packageDirectory);
-        if (manifest.SchemaVersion != 1 || manifest.ManagedRoots.Length == 0)
-        {
-            throw new InvalidDataException("Update manifest schema is unsupported.");
-        }
 
         foreach (string root in manifest.ManagedRoots)
         {
@@ -326,7 +163,8 @@ internal static class ApplicationUpdatePackage
             }
         }
 
-        if (!manifest.ManagedRoots.Contains(MainExecutableName, StringComparer.OrdinalIgnoreCase) ||
+        if (!File.Exists(Path.Combine(packageDirectory, MainExecutableName)) ||
+            !manifest.ManagedRoots.Contains(MainExecutableName, StringComparer.OrdinalIgnoreCase) ||
             !manifest.ManagedRoots.Contains(ManifestDirectoryName, StringComparer.OrdinalIgnoreCase))
         {
             throw new InvalidDataException("Update manifest does not manage required application files.");
@@ -348,7 +186,8 @@ internal static class ApplicationUpdatePackage
     public static ApplicationUpdateManifest ReadManifest(string directory)
     {
         string path = ManifestPath(directory);
-        if (!File.Exists(path))
+        UpdateWorkspace.EnsureNoLinks(path);
+        if (!File.Exists(path) || new FileInfo(path).Length > 1024 * 1024)
         {
             throw new InvalidDataException("Update manifest is missing.");
         }
@@ -356,7 +195,10 @@ internal static class ApplicationUpdatePackage
         ApplicationUpdateManifest? manifest = JsonSerializer.Deserialize<ApplicationUpdateManifest>(
             File.ReadAllText(path),
             new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
-        return manifest ?? throw new InvalidDataException("Update manifest is invalid.");
+        if (manifest is not { SchemaVersion: 1, ManagedRoots.Length: > 0 } ||
+            manifest.ManagedRoots.Distinct(StringComparer.OrdinalIgnoreCase).Count() != manifest.ManagedRoots.Length)
+            throw new InvalidDataException("Update manifest is invalid or contains duplicate roots.");
+        return manifest;
     }
 
     public static string ManifestPath(string directory) =>
@@ -368,6 +210,9 @@ internal static class ApplicationUpdatePackage
             Path.IsPathRooted(root) ||
             root.Contains(Path.DirectorySeparatorChar) ||
             root.Contains(Path.AltDirectorySeparatorChar) ||
+            root.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 ||
+            root.EndsWith('.') || root.EndsWith(' ') ||
+            root.StartsWith(".terrariasplit-update-", StringComparison.OrdinalIgnoreCase) ||
             root is "." or ".." ||
             ProtectedRoots.Contains(root))
         {
@@ -380,6 +225,8 @@ internal static class ApplicationUpdateLauncher
 {
     public static void Launch(PreparedApplicationUpdate update, int parentProcessId, string targetDirectory)
     {
+        ValidatePaths(update.WorkDirectory, update.PackageDirectory, targetDirectory);
+        ApplicationUpdatePackage.Validate(update.PackageDirectory, update.Release.Version);
         VerifyTargetWritable(targetDirectory);
         string currentExecutable = Path.Combine(targetDirectory, ApplicationUpdatePackage.MainExecutableName);
         if (!File.Exists(currentExecutable))
@@ -388,7 +235,7 @@ internal static class ApplicationUpdateLauncher
         }
 
         string helperPath = Path.Combine(update.WorkDirectory, "TerrariaSplit.Update.exe");
-        File.Copy(currentExecutable, helperPath, overwrite: true);
+        File.Copy(currentExecutable, helperPath, overwrite: false);
 
         var startInfo = new ProcessStartInfo
         {
@@ -397,6 +244,8 @@ internal static class ApplicationUpdateLauncher
             UseShellExecute = false
         };
         startInfo.ArgumentList.Add("--apply-update");
+        startInfo.ArgumentList.Add("--version");
+        startInfo.ArgumentList.Add(update.Release.Version.ToString(4));
         startInfo.ArgumentList.Add("--parent-pid");
         startInfo.ArgumentList.Add(parentProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture));
         startInfo.ArgumentList.Add("--package");
@@ -405,7 +254,19 @@ internal static class ApplicationUpdateLauncher
         startInfo.ArgumentList.Add(targetDirectory);
         startInfo.ArgumentList.Add("--work");
         startInfo.ArgumentList.Add(update.WorkDirectory);
-        _ = Process.Start(startInfo) ?? throw new InvalidOperationException("Could not start the update helper.");
+        using Process helper = Process.Start(startInfo) ?? throw new InvalidOperationException("Could not start the update helper.");
+    }
+
+    internal static void ValidatePaths(string work, string package, string target)
+    {
+        UpdateWorkspace.Validate(work);
+        UpdateWorkspace.EnsureSeparate(work, target);
+        UpdateWorkspace.EnsureSeparate(work, Path.GetDirectoryName(AppContextRuntimeDataPaths.Default.SettingsDirectory)!);
+        if (!Path.IsPathFullyQualified(target) ||
+            !string.Equals(Path.GetFullPath(package), Path.Combine(Path.GetFullPath(work), "package"), StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("The update package does not belong to this workspace.");
+        if (!File.Exists(Path.Combine(target, ApplicationUpdatePackage.MainExecutableName)))
+            throw new InvalidDataException("The target does not contain an installed timer.");
     }
 
     private static void VerifyTargetWritable(string targetDirectory)
@@ -427,6 +288,8 @@ internal static class ApplicationUpdateLauncher
 
 internal static class ApplicationUpdateCommandLine
 {
+    private static UpdateStartupHandshake? pendingStartup;
+
     public static bool TryRun(string[] args, out int exitCode)
     {
         exitCode = 0;
@@ -435,147 +298,121 @@ internal static class ApplicationUpdateCommandLine
             exitCode = RunApply(args);
             return true;
         }
-
-        if (TryValue(args, "--cleanup-update", out string? work) &&
-            TryValue(args, "--updater-pid", out string? updaterPidText) &&
-            int.TryParse(updaterPidText, out int updaterPid))
-        {
-            WaitForProcess(updaterPid, TimeSpan.FromSeconds(30));
-            TryDeleteWithRetries(work!, 10);
-        }
-
+        pendingStartup = UpdateStartupHandshake.Parse(args, "--cleanup-update");
         return false;
     }
 
+    internal static void NotifyDesktopReady() =>
+        Interlocked.Exchange(ref pendingStartup, null)?.DesktopReady();
+
     private static int RunApply(string[] args)
     {
-        if (!TryValue(args, "--parent-pid", out string? parentText) ||
-            !int.TryParse(parentText, out int parentPid) ||
-            !TryValue(args, "--package", out string? package) ||
-            !TryValue(args, "--target", out string? target) ||
-            !TryValue(args, "--work", out string? work))
-        {
-            return 2;
-        }
+        if (!TryValue(args, "--parent-pid", out var parentText) || !int.TryParse(parentText, out var parentPid) ||
+            !TryValue(args, "--version", out var versionText) || !Version.TryParse(versionText, out var version) || version.Revision < 0 ||
+            !TryValue(args, "--target", out var target) || !TryValue(args, "--package", out var package) ||
+            !TryValue(args, "--work", out var work)) return 2;
 
-        using var operation = AppLog.BeginOperation("Apply application update", new { target, package });
+        using var operation = AppLog.BeginOperation("Apply application update", new { version });
+        bool canRestart = false;
         try
         {
+            ApplicationUpdateLauncher.ValidatePaths(work!, package!, target!);
+            string helperPath = Path.GetFullPath(Path.Combine(work!, "TerrariaSplit.Update.exe"));
+            if (!string.Equals(Environment.ProcessPath, helperPath, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("The update helper must run from its own workspace.");
             if (!WaitForProcess(parentPid, TimeSpan.FromMinutes(2)))
-            {
                 throw new TimeoutException("TerrariaSplit did not exit before the update timeout.");
-            }
-
-            ApplyPackage(package!, target!, Path.Combine(work!, "backup"));
-            string executable = Path.Combine(target!, ApplicationUpdatePackage.MainExecutableName);
-            var restart = new ProcessStartInfo { FileName = executable, WorkingDirectory = target!, UseShellExecute = false };
-            restart.ArgumentList.Add("--cleanup-update");
-            restart.ArgumentList.Add(work!);
-            restart.ArgumentList.Add("--updater-pid");
-            restart.ArgumentList.Add(Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture));
-            _ = Process.Start(restart) ?? throw new InvalidOperationException("Could not restart TerrariaSplit.");
+            canRestart = true;
+            var startup = UpdateStartupHandshake.Create(work!);
+            InstallFiles(package!, target!, Path.GetFileName(work!)!, version, transaction =>
+                transaction.ConfirmStartup(() => Restart(target!, startup), startup, TimeSpan.FromSeconds(45)));
             return 0;
         }
         catch (Exception ex)
         {
-            AppFault fault = AppLog.Failure("Update", "update.install.failed", "Application update failed.",
+            var fault = AppLog.Failure("Update", "update.install.failed", "Application update failed.",
                 "The updater attempted to restore the previous installation.", ex);
-            try
+            SettingsMessageDialog.ShowThemed(null, "TerrariaSplit Update", fault.ToReport(), MessageBoxButtons.OK,
+                MessageBoxIcon.Error, static key => key, selectableMessage: true, fault: fault);
+            if (canRestart && ex is not AggregateException)
             {
-                File.WriteAllText(Path.Combine(work!, "update-error.json"), JsonSerializer.Serialize(fault), System.Text.Encoding.UTF8);
+                try { using Process original = Restart(target!); }
+                catch (Exception restartError)
+                {
+                    AppLog.Event(Microsoft.Extensions.Logging.LogLevel.Warning, "Update", "update.restart.failed", exception: restartError);
+                }
             }
-            catch
-            {
-            }
-
-            SettingsMessageDialog.ShowThemed(
-                null,
-                "TerrariaSplit Update",
-                fault.ToReport(),
-                MessageBoxButtons.OK,
-                MessageBoxIcon.Error,
-                static key => key, selectableMessage: true, fault: fault);
-            string executable = Path.Combine(target!, ApplicationUpdatePackage.MainExecutableName);
-            if (File.Exists(executable))
-            {
-                Process.Start(new ProcessStartInfo { FileName = executable, WorkingDirectory = target!, UseShellExecute = false });
-            }
-
             return 1;
         }
     }
 
-    internal static void ApplyPackage(string packageDirectory, string targetDirectory, string backupDirectory)
+    private static Process Restart(string target, UpdateStartupHandshake? startup = null)
     {
-        ApplicationUpdateManifest next = ApplicationUpdatePackage.Validate(packageDirectory);
-        ApplicationUpdateManifest current = File.Exists(ApplicationUpdatePackage.ManifestPath(targetDirectory))
+        var start = new ProcessStartInfo
+        {
+            FileName = Path.Combine(target, ApplicationUpdatePackage.MainExecutableName),
+            WorkingDirectory = target,
+            UseShellExecute = false
+        };
+        startup?.AddArguments(start, "--cleanup-update");
+        return Process.Start(start) ?? throw new InvalidOperationException("Could not restart TerrariaSplit.");
+    }
+
+    internal static void InstallFiles(string packageDirectory, string targetDirectory, string transactionId,
+        Version? expectedVersion, Action<UpdateTransaction> confirm)
+    {
+        if (!Guid.TryParseExact(transactionId, "N", out _))
+            throw new InvalidDataException("Invalid update transaction ID.");
+        UpdateWorkspace.EnsureSeparate(packageDirectory, targetDirectory);
+        var next = ApplicationUpdatePackage.Validate(packageDirectory, expectedVersion);
+        var current = File.Exists(ApplicationUpdatePackage.ManifestPath(targetDirectory))
             ? ApplicationUpdatePackage.ReadManifest(targetDirectory)
             : next;
-        string[] roots = current.ManagedRoots
-            .Concat(next.ManagedRoots)
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToArray();
+        var roots = current.ManagedRoots.Concat(next.ManagedRoots).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         foreach (string root in roots)
         {
             ApplicationUpdatePackage.ValidateManagedRoot(root);
+            string existing = Path.Combine(targetDirectory, root);
+            if (Directory.Exists(existing)) UpdateWorkspace.ValidateTree(existing);
+            else UpdateWorkspace.EnsureNoLinks(existing);
         }
 
-        Directory.CreateDirectory(backupDirectory);
-        var moved = new List<string>();
-        var installed = new List<string>();
+        // The download can be on another volume. Only rename files inside the installation.
+        string work = Path.Combine(targetDirectory, ".terrariasplit-update-" + transactionId);
+        string staging = Path.Combine(work, "new");
+        string backup = Path.Combine(work, "old");
+        UpdateWorkspace.EnsureNoLinks(work);
+        if (Path.Exists(work)) throw new IOException("The update transaction directory already exists.");
+        Directory.CreateDirectory(work);
+        bool preserve = false;
         try
         {
-            foreach (string root in roots)
-            {
-                string existing = Path.Combine(targetDirectory, root);
-                if (!File.Exists(existing) && !Directory.Exists(existing))
-                {
-                    continue;
-                }
-
-                Move(existing, Path.Combine(backupDirectory, root));
-                moved.Add(root);
-            }
-
+            Directory.CreateDirectory(backup);
+            Directory.CreateDirectory(staging);
             foreach (string root in next.ManagedRoots)
+                Copy(Path.Combine(packageDirectory, root), Path.Combine(staging, root));
+            ApplicationUpdatePackage.Validate(staging, expectedVersion);
+
+            UpdateTransaction.Apply(transaction =>
             {
-                installed.Add(root);
-                Copy(Path.Combine(packageDirectory, root), Path.Combine(targetDirectory, root));
-            }
+                foreach (string root in roots)
+                {
+                    string existing = Path.Combine(targetDirectory, root);
+                    if (Path.Exists(existing)) transaction.Move(existing, Path.Combine(backup, root));
+                }
+                foreach (string root in next.ManagedRoots)
+                    transaction.Move(Path.Combine(staging, root), Path.Combine(targetDirectory, root));
+                confirm(transaction);
+            });
         }
-        catch
+        catch (AggregateException)
         {
-            foreach (string root in installed.AsEnumerable().Reverse())
-            {
-                Delete(Path.Combine(targetDirectory, root));
-            }
-
-            foreach (string root in moved.AsEnumerable().Reverse())
-            {
-                Move(Path.Combine(backupDirectory, root), Path.Combine(targetDirectory, root));
-            }
-
+            preserve = true;
             throw;
         }
-    }
-
-    private static bool TryValue(string[] args, string key, out string? value)
-    {
-        int index = Array.IndexOf(args, key);
-        value = index >= 0 && index + 1 < args.Length ? args[index + 1] : null;
-        return value is not null;
-    }
-
-    private static bool WaitForProcess(int processId, TimeSpan timeout)
-    {
-        try
+        finally
         {
-            using Process process = Process.GetProcessById(processId);
-            return process.WaitForExit((int)timeout.TotalMilliseconds);
-        }
-        catch (ArgumentException)
-        {
-            return true;
+            if (!preserve) UpdateWorkspace.DeleteCreatedDirectory(work);
         }
     }
 
@@ -599,61 +436,6 @@ internal static class ApplicationUpdateCommandLine
             string target = Path.Combine(destination, Path.GetRelativePath(source, file));
             Directory.CreateDirectory(Path.GetDirectoryName(target)!);
             File.Copy(file, target, overwrite: false);
-        }
-    }
-
-    private static void Move(string source, string destination)
-    {
-        Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
-        if (!string.Equals(
-                Path.GetPathRoot(source),
-                Path.GetPathRoot(destination),
-                StringComparison.OrdinalIgnoreCase))
-        {
-            Copy(source, destination);
-            Delete(source);
-            return;
-        }
-
-        if (File.Exists(source))
-        {
-            File.Move(source, destination);
-        }
-        else
-        {
-            Directory.Move(source, destination);
-        }
-    }
-
-    private static void Delete(string path)
-    {
-        if (File.Exists(path))
-        {
-            File.Delete(path);
-        }
-        else if (Directory.Exists(path))
-        {
-            Directory.Delete(path, recursive: true);
-        }
-    }
-
-    private static void TryDeleteWithRetries(string path, int attempts)
-    {
-        for (int i = 0; i < attempts; i++)
-        {
-            try
-            {
-                if (Directory.Exists(path))
-                {
-                    Directory.Delete(path, recursive: true);
-                }
-
-                return;
-            }
-            catch when (i + 1 < attempts)
-            {
-                Thread.Sleep(200);
-            }
         }
     }
 }

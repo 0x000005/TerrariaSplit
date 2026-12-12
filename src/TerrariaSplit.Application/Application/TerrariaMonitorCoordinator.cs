@@ -153,6 +153,23 @@ public sealed class TerrariaMonitorCoordinator : IDisposable
         return QueueRuntimeCommand(command);
     }
 
+    public Task<bool> SubmitRacePenalty(
+        ApplicationController controller,
+        TimeSpan penalty,
+        CancellationToken cancellationToken)
+    {
+        ApplicationUpdate update = controller.HandleSystemEvent(new RaceTimePenaltySystemEvent(penalty));
+        if (update.Effects is not [SubmitRuntimeCommandEffect { Command.Kind: RuntimeCommandKind.AddElapsedPenalty } effect])
+        {
+            return Task.FromResult(false);
+        }
+
+        var receipt = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        long sequence = watcherLoop.QueueCommand(effect.Command, receipt, cancellationToken);
+        controller.AcceptRuntimeCommandSequence(sequence, effect.Command.Kind);
+        return receipt.Task;
+    }
+
     public void Dispose()
     {
         if (disposed)

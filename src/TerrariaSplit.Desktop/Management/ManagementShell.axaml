@@ -1,0 +1,35 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="using:TerrariaSplit.Desktop.Management"
+             xmlns:design="using:TerrariaSplit.Presentation.Theme"
+             x:Class="TerrariaSplit.Desktop.Management.ManagementShell">
+  <Grid RowDefinitions="*,Auto" Background="{DynamicResource WindowBgBrush}">
+    <Grid ColumnDefinitions="Auto,*">
+      <Border Classes="sidebar" Width="{x:Static design:ManagementDesign.NavigationWidth}">
+        <ListBox x:Name="Navigation" Classes="navigation" AutoScrollToSelectedItem="True">
+          <ListBox.ItemsPanel>
+            <ItemsPanelTemplate><DockPanel LastChildFill="False" /></ItemsPanelTemplate>
+          </ListBox.ItemsPanel>
+          <ListBox.Styles>
+            <Style Selector="ListBoxItem"><Setter Property="DockPanel.Dock" Value="Top" /></Style>
+            <Style Selector="ListBox.settings-nav ListBoxItem:nth-last-child(1)"><Setter Property="DockPanel.Dock" Value="Bottom" /></Style>
+          </ListBox.Styles>
+          <ListBox.ItemTemplate>
+            <DataTemplate x:DataType="local:NavigationEntry">
+              <Grid ColumnDefinitions="16,*" ColumnSpacing="10">
+                <Path Data="{Binding Icon}" Width="14" Height="14" Stretch="Uniform" StrokeThickness="1.45"
+                      StrokeLineCap="Round" StrokeJoin="Round" Stroke="{DynamicResource TextPrimaryBrush}"
+                      VerticalAlignment="Center" HorizontalAlignment="Center"/>
+                <TextBlock Grid.Column="1" Text="{Binding Label}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+              </Grid>
+            </DataTemplate>
+          </ListBox.ItemTemplate>
+        </ListBox>
+      </Border>
+      <ContentControl Grid.Column="1" x:Name="Page" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" />
+    </Grid>
+    <Border x:Name="Footer" Grid.Row="1" Classes="footer" IsVisible="False">
+      <StackPanel x:Name="Actions" HorizontalAlignment="Right" Orientation="Horizontal" Spacing="6" />
+    </Border>
+  </Grid>
+</UserControl>

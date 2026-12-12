@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Version>$(TerrariaSplitProductVersion)</Version>
+  </PropertyGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="Updating/LinuxPackageFiles.txt" LogicalName="TerrariaSplit.LinuxPackageFiles.txt" />
+    <ProjectReference Include="../TerrariaSplit.Application/TerrariaSplit.Application.csproj" />
+    <ProjectReference Include="../TerrariaSplit.Configuration/TerrariaSplit.Configuration.csproj" />
+    <ProjectReference Include="../TerrariaSplit.Domain/TerrariaSplit.Domain.csproj" />
+    <ProjectReference Include="../TerrariaSplit.Infrastructure/TerrariaSplit.Infrastructure.csproj" />
+    <ProjectReference Include="../TerrariaSplit.Storage/TerrariaSplit.Storage.csproj" />
+    <ProjectReference Include="../TerrariaSplit.Race.Client/TerrariaSplit.Race.Client.csproj" />
+    <ProjectReference Include="../TerrariaSplit.Race.Contracts/TerrariaSplit.Race.Contracts.csproj" />
+    <ProjectReference Include="../TerrariaSplit.Race.InGame/TerrariaSplit.Race.InGame.csproj" />
+    <ProjectReference Include="../TerrariaSplit.Presentation/TerrariaSplit.Presentation.csproj" />
+    <ProjectReference Include="../TerrariaSplit.Terraria.Core/TerrariaSplit.Terraria.Core.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="TerrariaSplit" />
+    <InternalsVisibleTo Include="TerrariaSplit.Desktop" />
+    <InternalsVisibleTo Include="TerrariaSplit.Tests" />
+    <InternalsVisibleTo Include="TerrariaSplit.Diagnostics" />
+    <InternalsVisibleTo Include="TerrariaSplit.Linux.Race.Smoke" />
+    <InternalsVisibleTo Include="TerrariaSplit.Linux.Management.Smoke" />
+    <InternalsVisibleTo Include="TerrariaSplit.Linux.Update.Smoke" />
+  </ItemGroup>
+</Project>

@@ -1,5 +1,7 @@
 global using TerrariaSplit.Application.Diagnostics;
 global using TerrariaSplit.Configuration;
+global using TerrariaSplit.Infrastructure;
+global using Microsoft.Extensions.Logging;
 global using TerrariaSplit.Storage;
 global using TerrariaSplit.Terraria;
 global using TerrariaSplit.Terraria.Automation;

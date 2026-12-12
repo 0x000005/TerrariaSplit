@@ -53,7 +53,7 @@ internal static class ConfigurationStorageFlowTests
         settings.Overlay.WindowPositionY = 120;
         settings.Overlay.Colors.DeltaEqualText = "#123456";
         settings.Overlay.Colors.TimerEqualText = "#ABCDEF";
-        settings.Automation.AutoCreate.EnableCheats = true;
+        settings.Automation.AutoCreate.EnableSeedFiltering = true;
         settings.Automation.AutoCreate.RequireCrimsonBetweenDungeonAndSpawn = true;
         settings.Automation.AutoCreate.CrimsonDistance = AutoCreateCrimsonDistance.Near;
         settings.Automation.AutoCreate.PyramidFilterCoinPileMinimum = 2;
@@ -115,7 +115,7 @@ internal static class ConfigurationStorageFlowTests
         Check.Equal(120, loaded.Overlay.WindowPositionY);
         Check.Equal("#123456", loaded.Overlay.Colors.DeltaEqualText);
         Check.Equal("#ABCDEF", loaded.Overlay.Colors.TimerEqualText);
-        Check.True(loaded.Automation.AutoCreate.EnableCheats);
+        Check.True(loaded.Automation.AutoCreate.EnableSeedFiltering);
         Check.True(loaded.Automation.AutoCreate.RequireCrimsonBetweenDungeonAndSpawn);
         Check.Equal(AutoCreateCrimsonDistance.Near, loaded.Automation.AutoCreate.CrimsonDistance);
         Check.Equal(2, loaded.Automation.AutoCreate.PyramidFilterCoinPileMinimum);
@@ -279,7 +279,7 @@ internal static class ConfigurationStorageFlowTests
         {
             WorldSize = AutoCreateWorldSize.Small,
             WorldEvil = AutoCreateWorldEvil.Crimson,
-            EnableCheats = true,
+            EnableSeedFiltering = true,
             EnablePyramidFilter = true,
             RequireCrimsonBetweenDungeonAndSpawn = true,
             JungleRouteDepth = AutoCreateJungleRouteDepth.Deep,
@@ -298,7 +298,7 @@ internal static class ConfigurationStorageFlowTests
             {
                 WorldSize = size,
                 WorldEvil = evil,
-                EnableCheats = true,
+                EnableSeedFiltering = true,
                 EnablePyramidFilter = true,
                 RequireCrimsonBetweenDungeonAndSpawn = true,
                 JungleRouteDepth = AutoCreateJungleRouteDepth.VeryDeep,

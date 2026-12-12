@@ -160,20 +160,19 @@ internal sealed class RunFinalizer
         Dictionary<string, SplitStatusSnapshot> statusById = statuses
             .ToDictionary(status => status.Definition.Id, StringComparer.OrdinalIgnoreCase);
         List<RouteGroup> groups = SplitRouteGroups.Build(routeSettings);
-        if (!TryGetSegmentBestCompletionLimit(groups, statusById, out int lastCompletedGroupIndex))
+        int lastCompletedGroupIndex = groups.FindLastIndex(group =>
+            statusById.TryGetValue(group.Key, out var status) && status.Time.HasValue);
+        // A missing or skipped main split makes the complete prefix unsuitable for segment PBs.
+        for (int i = 0; i <= lastCompletedGroupIndex; i++)
         {
-            return;
+            if (!statusById.TryGetValue(groups[i].Key, out var status) || status.IsSkipped || !status.Time.HasValue)
+                return;
         }
-
         TimeSpan previousGroupSplitTime = TimeSpan.Zero;
         for (int groupIndex = 0; groupIndex <= lastCompletedGroupIndex; groupIndex++)
         {
             RouteGroup group = groups[groupIndex];
-            if (!TryGetCompleteGroupSplitTime(group, statusById, out TimeSpan groupSplitTime))
-            {
-                continue;
-            }
-
+            var groupSplitTime = statusById[group.Key].Time!.Value;
             TimeSpan recordSplitTime = TimeText.ToRecordPrecision(groupSplitTime);
             TimeSpan segmentTime = recordSplitTime - previousGroupSplitTime;
             previousGroupSplitTime = recordSplitTime;
@@ -191,71 +190,10 @@ internal sealed class RunFinalizer
 
             segmentUpdates[group.Key] = new PendingPersonalBestSegmentUpdate(
                 group.Key,
-                SplitRouteGroups.GetGroupDisplayName(group, routeSettings),
+                group.DisplayName,
                 existingText ?? string.Empty,
                 TimeText.FormatRecord(segmentTime));
         }
-    }
-
-    private static bool TryGetSegmentBestCompletionLimit(
-        IReadOnlyList<RouteGroup> groups,
-        Dictionary<string, SplitStatusSnapshot> statusById,
-        out int lastCompletedGroupIndex)
-    {
-        lastCompletedGroupIndex = -1;
-        for (int i = 0; i < groups.Count; i++)
-        {
-            if (TryGetCompleteGroupSplitTime(groups[i], statusById, out _))
-            {
-                lastCompletedGroupIndex = i;
-            }
-        }
-
-        if (lastCompletedGroupIndex < 0)
-        {
-            return false;
-        }
-
-        for (int i = 0; i <= lastCompletedGroupIndex; i++)
-        {
-            RouteGroup group = groups[i];
-            foreach (SplitRouteEntry entry in group.Entries)
-            {
-                if (!statusById.TryGetValue(entry.Id, out SplitStatusSnapshot? status) ||
-                    status.IsSkipped ||
-                    status.Time is null)
-                {
-                    return false;
-                }
-            }
-        }
-
-        return true;
-    }
-
-    private static bool TryGetCompleteGroupSplitTime(
-        RouteGroup group,
-        Dictionary<string, SplitStatusSnapshot> statusById,
-        out TimeSpan splitTime)
-    {
-        splitTime = TimeSpan.Zero;
-        bool found = false;
-        foreach (SplitRouteEntry entry in group.Entries)
-        {
-            if (!statusById.TryGetValue(entry.Id, out SplitStatusSnapshot? status) ||
-                status.Time is not TimeSpan candidate)
-            {
-                return false;
-            }
-
-            if (!found || candidate > splitTime)
-            {
-                splitTime = candidate;
-                found = true;
-            }
-        }
-
-        return found;
     }
 
     private static PendingPersonalBestTimeUpdate? BuildPendingTimeBestUpdate(
@@ -293,7 +231,7 @@ internal sealed class RunFinalizer
             finalMainStatus.Definition.DisplayName,
             existingFinalText,
             TimeText.FormatRecord(finalTime),
-            BuildCompletedSplitValues(routeSettings, statuses));
+            SplitConditionDataRows.RecordedTimes(statuses, includeSplitTotals: false));
     }
 
     private static bool IsCumulativePersonalBestEligible(IReadOnlyList<SplitStatusSnapshot> statuses)
@@ -314,66 +252,6 @@ internal sealed class RunFinalizer
         }
 
         return hasMainSplit;
-    }
-
-    private static Dictionary<string, string> BuildCompletedSplitValues(
-        AppSettings settings,
-        IReadOnlyList<SplitStatusSnapshot> statuses)
-    {
-        var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        foreach (SplitStatusSnapshot status in statuses)
-        {
-            if (status.Time is not TimeSpan splitTime)
-            {
-                continue;
-            }
-
-            string formatted = TimeText.FormatRecord(splitTime);
-            IReadOnlyList<SplitConditionDataRow> rows = SplitConditionDataRows
-                .ForSplit(settings, status.Definition.Id)
-                .ToList();
-
-            if (status.Definition.IsAttached)
-            {
-                if (TryGetAttachedCompletedSplitRow(rows, out SplitConditionDataRow attachedRow))
-                {
-                    values[attachedRow.Key] = formatted;
-                }
-
-                continue;
-            }
-
-            foreach (SplitConditionDataRow row in rows)
-            {
-                if (status.TryGetFactCompletionTime(row.Condition.FactKey, out TimeSpan factTime))
-                {
-                    values[row.Key] = TimeText.FormatRecord(factTime);
-                    continue;
-                }
-
-                if (status.CompletedFactKeys.Count == 0 ||
-                    status.CompletedFactKeys.Contains(row.Condition.FactKey, StringComparer.OrdinalIgnoreCase))
-                {
-                    values[row.Key] = formatted;
-                }
-            }
-        }
-
-        return values;
-    }
-
-    private static bool TryGetAttachedCompletedSplitRow(
-        IReadOnlyList<SplitConditionDataRow> rows,
-        out SplitConditionDataRow row)
-    {
-        row = default!;
-        if (rows.Count == 0)
-        {
-            return false;
-        }
-
-        row = rows[0];
-        return true;
     }
 
     private static string BuildPersonalBestUpdatePromptText(

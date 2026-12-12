@@ -126,7 +126,12 @@ internal sealed partial class MainForm : Form
         string message = string.IsNullOrWhiteSpace(result.Message)
             ? Localizer.Get("Failed to save settings.", settings)
             : result.Message;
-        appLogger.LogDebug("Settings save failure was reported to the UI.");
+        IntPtr handle = settingsShell.DialogWindowHandle;
+        IWin32Window owner = handle != IntPtr.Zero
+            ? new SettingsConfirmationOwner(handle) : this;
+        TerrariaSplit.UI.Wpf.Dialogs.ModernMessageDialog.Show(owner,
+            Localizer.Get("TerrariaSplit Settings", settings), message,
+            MessageBoxButtons.OK, MessageBoxIcon.Warning, key => Localizer.Get(key, settings));
     }
 
     private void ShowHotkeyWarning(string message)
@@ -269,11 +274,16 @@ internal sealed partial class MainForm : Form
         e.Cancel = true;
         PersistOverlayWindowPosition();
         CloseAuxiliaryWindowsForExit();
-        BeginInvoke(new Action(() =>
+        hotkeyShell.Unregister();
+        BeginInvoke(new Action(async () =>
         {
             try
             {
+                await automationShell.StopAsync();
+                await worldPoolFillService.DisposeAsync();
                 FinalizeRunBeforeExit();
+                if (runtimeServices is { } services)
+                    await services.RaceShell.DisposeAsync();
             }
             finally
             {
@@ -354,14 +364,7 @@ internal sealed partial class MainForm : Form
             return false;
         }
 
-        SplitStatusSnapshot status = splitStatuses[rowIndex];
-        ColumnRects columns = SplitListRenderer.GetColumnRects(settings, rowRect, status.Definition.IsAttached);
-        if (columns.Time is Rectangle timeRect && timeRect.Contains(point))
-        {
-            return status.IsCompleted;
-        }
-
-        return false;
+        return SplitListLayout.IsCompletedTimeHit(settings, splitStatuses[rowIndex], rowRect, point);
     }
 
     protected override void OnPaintBackground(PaintEventArgs e)

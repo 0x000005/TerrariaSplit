@@ -5,12 +5,51 @@ internal static class ApplicationFlowTests
     public static IEnumerable<TestCase> All()
     {
         yield return TestCase.Sync("application commands coordinate settings, runtime effects and full display invalidation", TestSuite.Flow, CommandJourney);
+        yield return TestCase.Sync("application sequenced commands preserve splits, retry failed history and reset before automation", TestSuite.Flow, WatcherOrdering);
         yield return TestCase.Sync("race events update system state and target only relevant views", TestSuite.Flow, SystemEventJourney);
+        yield return TestCase.Async("race penalty receipts reflect each timer decision in one command batch", TestSuite.Flow, RacePenaltyReceipts);
         yield return TestCase.Sync("world-entry transition facts cannot skip or complete a split", TestSuite.Flow, WorldEntryTransitionFacts);
         yield return TestCase.Sync("manual split starts an idle run without completing a split", TestSuite.Flow, ManualSplitStartsIdleRun);
         yield return TestCase.Sync("manual split completes exactly one advanced split at the timer time without inventing conditions", TestSuite.Flow, ManualSplitJourney);
         yield return TestCase.Sync("run finalization emits persistence effects and commits personal best settings only after every snapshot succeeds", TestSuite.Flow, RunFinalizationJourney);
         yield return TestCase.Sync("cumulative personal best uses the final enabled main split and preserves eligibility and snapshot commit rules", TestSuite.Flow, CumulativePersonalBestEndpointJourney);
+    }
+
+    private static void WatcherOrdering()
+    {
+        var settings = AppSettingsDefaults.Create();
+        settings.Comparison.AutoUpdatePersonalBestData = false;
+        var controller = new ApplicationController(settings, new SettingsSnapshotFactory());
+        var statuses = controller.Definitions.Select(definition =>
+            new SplitStatusSnapshot(definition, TimeSpan.FromSeconds(10), false, [])).ToArray();
+        var snapshot = new RuntimeRunSnapshot(new(SplitTimerPhase.Paused, TimeSpan.FromSeconds(10), 0),
+            statuses, statuses.Length, 0, 1);
+        var world = Snapshot(CoreAndRunTests.Facts());
+        ApplicationUpdate Publish(long sequence, params RunEvent[] events) => controller.HandleSystemEvent(
+            new RuntimeWatcherSystemEvent(new WatcherPollNotification(world, world,
+                TerrariaSplit.Application.Diagnostics.TerrariaWatcherDiagnosticsDefaults.Empty,
+                snapshot, events, sequence, 0, null)));
+        controller.AcceptRuntimeCommandSequence(2, RuntimeCommandKind.TogglePause);
+        controller.AcceptRuntimeCommandSequence(3, RuntimeCommandKind.ClearPendingMenuActions);
+        var finished = Publish(1, new(RunEventKind.SplitCompleted, 0), new(RunEventKind.RunCompleted),
+            new(RunEventKind.MenuActionRequested, MenuAction: MenuActionKind.CreateWorld));
+        Check.True(finished.Effects.OfType<TrackSegmentBestDeltaHighlightEffect>().Any());
+        Check.False(finished.Effects.OfType<StartCreateWorldAutomationEffect>().Any());
+        var failed = finished.Effects.OfType<RecordRunStatisticsEffect>().Single();
+        controller.HandleSystemEvent(new RunStatisticsResultSystemEvent(failed, false));
+        var reset = new ControlCommandSystemEvent(AppCommand.ResetRun(true, false));
+        Check.True(ReferenceEquals(failed, controller.HandleSystemEvent(reset).Effects.OfType<RecordRunStatisticsEffect>().Single()));
+        controller.HandleSystemEvent(new RunStatisticsResultSystemEvent(failed, true));
+        Check.False(controller.HandleSystemEvent(reset).Effects.Contains(failed));
+        controller.AcceptRuntimeCommandSequence(4, RuntimeCommandKind.Reset);
+        Check.Equal(0, Publish(3, new RunEvent(RunEventKind.SplitCompleted, 0)).Effects.Count);
+        foreach (var action in new[] { MenuActionKind.CreateWorld, MenuActionKind.PracticeWorld })
+        {
+            var effects = Publish(4, new RunEvent(RunEventKind.MenuActionRequested, MenuAction: action)).Effects.ToList();
+            int resetAt = effects.FindIndex(e => e is SubmitRuntimeCommandEffect { Command.Kind: RuntimeCommandKind.Reset });
+            int beginAt = effects.FindIndex(e => e is StartCreateWorldAutomationEffect or ShowPracticeWorldSelectorEffect);
+            Check.True(resetAt >= 0 && beginAt > resetAt);
+        }
     }
 
     private static void CommandJourney()
@@ -33,19 +72,23 @@ internal static class ApplicationFlowTests
             .OfType<SubmitRuntimeCommandEffect>()
             .Any(static effect => effect.Command.Kind == RuntimeCommandKind.CompleteNextSplitManually));
 
-        bool previousCheats = controller.Settings.Automation.AutoCreate.EnableCheats;
+        bool previousCheats = controller.Settings.Automation.AutoCreate.EnableSeedFiltering;
         ApplicationUpdate cheats = controller.HandleSystemEvent(new ControlCommandSystemEvent(AppCommand.ToggleCheats()));
-        Check.Equal(!previousCheats, controller.Settings.Automation.AutoCreate.EnableCheats);
+        Check.Equal(previousCheats, controller.Settings.Automation.AutoCreate.EnableSeedFiltering);
+        ApplicationUpdate toggled = controller.HandleSystemEvent(cheats.Effects.OfType<SaveSettingsEffect>().Single().Acknowledge());
+        Check.Equal(!previousCheats, controller.Settings.Automation.AutoCreate.EnableSeedFiltering);
         Check.True(cheats.Effects.OfType<SaveSettingsEffect>().Any());
-        Check.True(cheats.Effects.OfType<ApplySettingsToShellEffect>().Any());
+        Check.True(toggled.Effects.OfType<ApplySettingsToShellEffect>().Any());
 
         AppSettings changed = settingsSnapshots.CreateSnapshot(controller.Settings);
         changed.General.AlwaysOnTop = !changed.General.AlwaysOnTop;
         ApplicationUpdate applied = controller.HandleSystemEvent(new ControlCommandSystemEvent(AppCommand.ApplySettings(changed)));
+        Check.False(changed.General.AlwaysOnTop == controller.Settings.General.AlwaysOnTop);
+        ApplicationUpdate committed = controller.HandleSystemEvent(applied.Effects.OfType<SaveSettingsEffect>().Single().Acknowledge());
         Check.Equal(changed.General.AlwaysOnTop, controller.Settings.General.AlwaysOnTop);
         Check.True(applied.Effects.OfType<SaveSettingsEffect>().Any());
         Check.Equal(0, applied.Effects.OfType<SubmitRuntimeCommandEffect>().Count());
-        Check.True(applied.DisplayInvalidations.Any(item => item.Level == DisplayRefreshLevel.DisplaySettings));
+        Check.True(committed.DisplayInvalidations.Any(item => item.Level == DisplayRefreshLevel.DisplaySettings));
 
         RuntimeRunSnapshot runtimeBeforeRaceUpdate = controller.ViewState.RuntimeSnapshot;
         RaceSettings raceSettings = AppSettingsCloner.CloneRaceSettings(controller.BaseSettings.Race);
@@ -53,13 +96,14 @@ internal static class ApplicationFlowTests
         ApplicationUpdate raceUpdate = controller.HandleSystemEvent(new ControlCommandSystemEvent(
             AppCommand.UpdateRaceSettings(raceSettings)));
         raceSettings.Nickname = "mutated-after-dispatch";
+        ApplicationUpdate raceCommitted = controller.HandleSystemEvent(raceUpdate.Effects.OfType<SaveSettingsEffect>().Single().Acknowledge());
 
         Check.Equal("command-owned-race-settings", controller.BaseSettings.Race.Nickname);
         Check.Equal("command-owned-race-settings", controller.Settings.Race.Nickname);
         Check.True(ReferenceEquals(runtimeBeforeRaceUpdate, controller.ViewState.RuntimeSnapshot));
         Check.Equal(1, raceUpdate.Effects.OfType<SaveSettingsEffect>().Count());
         Check.Equal(0, raceUpdate.Effects.OfType<SubmitRuntimeCommandEffect>().Count());
-        DisplayInvalidation raceInvalidation = raceUpdate.DisplayInvalidations.Single();
+        DisplayInvalidation raceInvalidation = raceCommitted.DisplayInvalidations.Single();
         Check.Equal(DisplayRefreshLevel.DisplaySettings, raceInvalidation.Level);
         Check.Equal(
             DisplayInvalidationTarget.RaceLeaderboard | DisplayInvalidationTarget.TimerOverlay,
@@ -162,6 +206,49 @@ internal static class ApplicationFlowTests
         ApplicationUpdate createWorld = controller.HandleSystemEvent(new ControlCommandSystemEvent(
             AppCommand.QueueMenuAction(MenuActionKind.CreateWorld, DateTime.UtcNow)));
         Check.True(createWorld.Effects.OfType<SubmitRuntimeCommandEffect>().Any());
+    }
+
+    private static async Task RacePenaltyReceipts(CancellationToken token)
+    {
+        var controller = new ApplicationController(AppSettingsDefaults.Create(), new SettingsSnapshotFactory());
+        controller.HandleSystemEvent(new RaceModeSystemEvent(true));
+        controller.HandleSystemEvent(new RacePackageSystemEvent("ROOM", "7"));
+        var processor = new WatcherRuntimeProcessor(TimeSpan.Zero);
+        processor.SetDefinitions(controller.Definitions);
+        var commands = new RuntimeCommandSequencer(processor, () => 1000);
+
+        Task<bool> Queue(int seconds, CancellationToken cancellationToken = default)
+        {
+            var update = controller.HandleSystemEvent(new RaceTimePenaltySystemEvent(TimeSpan.FromSeconds(seconds)));
+            RuntimeCommand command = update.Effects.OfType<SubmitRuntimeCommandEffect>().Single().Command;
+            var receipt = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            commands.Queue(command, receipt, cancellationToken);
+            return receipt.Task;
+        }
+
+        Check.Equal(0, controller.HandleSystemEvent(new RaceTimePenaltySystemEvent(TimeSpan.Zero)).Effects.Count);
+        Task<bool> idle = Queue(630);
+        commands.Queue(RuntimeCommand.CompleteNextSplitManually());
+        Task<bool> running = Queue(540);
+        Task<bool> otherBoss = Queue(450);
+        Task<bool> cancelled = Queue(540, new CancellationToken(canceled: true));
+        commands.Queue(RuntimeCommand.TogglePause());
+        Task<bool> paused = Queue(450);
+        commands.Queue(RuntimeCommand.ClearPendingMenuActions());
+        Check.False(running.IsCompleted);
+        Check.Equal(8L, commands.Drain().LatestAppliedSequence);
+        await Task.WhenAll(idle, running, otherBoss, cancelled, paused).WaitAsync(token);
+        Check.False(await idle);
+        Check.True(await running);
+        Check.True(await otherBoss);
+        Check.False(await cancelled);
+        Check.False(await paused);
+        Check.Equal(TimeSpan.FromSeconds(990), processor.CaptureSnapshot(1000).ElapsedAt(1000));
+
+        Task<bool> stopped = Queue(600);
+        commands.RejectPending();
+        Check.True(stopped.IsCompletedSuccessfully);
+        Check.False(await stopped);
     }
 
     private static void WorldEntryTransitionFacts()

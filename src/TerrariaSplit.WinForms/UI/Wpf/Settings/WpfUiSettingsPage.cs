@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Windows;
 using System.Windows.Controls;
+using static TerrariaSplit.UI.Wpf.Settings.WpfColumnStyleTable;
 using WpfCheckBox = System.Windows.Controls.CheckBox;
 using WpfComboBox = System.Windows.Controls.ComboBox;
 using WpfHorizontalAlignment = System.Windows.HorizontalAlignment;
@@ -10,11 +11,6 @@ namespace TerrariaSplit.UI.Wpf.Settings;
 
 internal sealed class WpfUiSettingsPage : WpfSettingsPageBase
 {
-    private const double ShowColWidth = 44;
-    private const double NumColWidth = 68;
-    private const double AlignColWidth = 98;
-    private const double FontColWidth = 148;
-    private const double FlagColWidth = 44;
 
     private readonly Dictionary<string, ColumnControls> columnControls = new(StringComparer.Ordinal);
     private readonly Dictionary<string, FontControls> fontControls = new(StringComparer.Ordinal);
@@ -177,7 +173,7 @@ internal sealed class WpfUiSettingsPage : WpfSettingsPageBase
         nameTimeGapBox = WpfSettingsUi.CreateNumberBox(Draft.Overlay.Columns.NameTimeGap, 0, 1000, width: NumColWidth - 8);
         timeDeltaGapBox = WpfSettingsUi.CreateNumberBox(Draft.Overlay.Columns.TimeDeltaGap, 0, 1000, width: NumColWidth - 8);
 
-        body.Children.Add(CreateSplitDisplayHeader());
+        body.Children.Add(CreateStyleHeader(Localize));
         body.Children.Add(CreateSplitPairBlock(UiColumnDescriptors.Icon, UiColumnDescriptors.AttachedIcon));
         body.Children.Add(CreateSpacingRow(iconNameGapBox));
         body.Children.Add(CreateSplitPairBlock(UiColumnDescriptors.Name, UiColumnDescriptors.AttachedName));
@@ -195,49 +191,6 @@ internal sealed class WpfUiSettingsPage : WpfSettingsPageBase
 
         UpdateColumnSettingsAvailability();
         parent.Children.Add(card);
-    }
-
-    private Grid CreateSplitDisplayColumnGrid()
-    {
-        return WpfSettingsUi.CreateColumnGrid(
-            new GridLength(1, GridUnitType.Star),
-            new GridLength(ShowColWidth),
-            new GridLength(NumColWidth),
-            new GridLength(AlignColWidth),
-            new GridLength(FontColWidth),
-            new GridLength(NumColWidth),
-            new GridLength(FlagColWidth),
-            new GridLength(FlagColWidth),
-            new GridLength(NumColWidth),
-            new GridLength(NumColWidth),
-            new GridLength(NumColWidth));
-    }
-
-    private Border CreateSplitDisplayHeader()
-    {
-        Grid grid = CreateSplitDisplayColumnGrid();
-        string[] labels =
-        [
-            Localize("Column"), Localize("Show"), Localize("Width"), Localize("Alignment"),
-            Localize("Font family"), Localize("Size"), Localize("Bold"), Localize("Italic"),
-            Localize("Opacity %"), Localize("Shadow %"), Localize("Outline %")
-        ];
-        TextAlignment[] alignments =
-        [
-            TextAlignment.Left, TextAlignment.Center, TextAlignment.Center, TextAlignment.Center,
-            TextAlignment.Center, TextAlignment.Center, TextAlignment.Center, TextAlignment.Center,
-            TextAlignment.Center, TextAlignment.Center, TextAlignment.Center
-        ];
-
-        for (int i = 0; i < labels.Length; i++)
-        {
-            TextBlock header = WpfSettingsUi.CreateTableHeaderText(labels[i], alignments[i]);
-            header.Margin = i == 0 ? new Thickness(0) : new Thickness(3, 0, 3, 0);
-            Grid.SetColumn(header, i);
-            grid.Children.Add(header);
-        }
-
-        return WpfSettingsUi.CreateTableHeaderContainer(grid);
     }
 
     private Border CreateSplitPairBlock(UiColumnDescriptor primary, UiColumnDescriptor attached, bool isLast = false)
@@ -370,7 +323,7 @@ internal sealed class WpfUiSettingsPage : WpfSettingsPageBase
     {
         var card = WpfSettingsUi.CreateCard(Localize("Main timer"), out StackPanel body);
 
-        body.Children.Add(CreateTimerHeader());
+        body.Children.Add(CreateStyleHeader(Localize, timer: true));
         body.Children.Add(CreateTimerRow(UiColumnDescriptors.Timer, EnsureColumn(Draft.Overlay.Columns, UiColumnDescriptors.Timer), isLast: false));
         body.Children.Add(CreateTimerRow(UiColumnDescriptors.TimerMilliseconds, EnsureColumn(Draft.Overlay.Columns, UiColumnDescriptors.TimerMilliseconds), isLast: false));
 
@@ -380,45 +333,6 @@ internal sealed class WpfUiSettingsPage : WpfSettingsPageBase
         WpfSettingsUi.AddSettingRow(body, Localize("Offset Y"), timerOffsetYBox, isLast: true);
 
         parent.Children.Add(card);
-    }
-
-    private Grid CreateTimerColumnGrid()
-    {
-        return WpfSettingsUi.CreateColumnGrid(
-            new GridLength(1, GridUnitType.Star),
-            new GridLength(ShowColWidth),
-            new GridLength(FontColWidth),
-            new GridLength(NumColWidth),
-            new GridLength(FlagColWidth),
-            new GridLength(FlagColWidth),
-            new GridLength(NumColWidth),
-            new GridLength(NumColWidth),
-            new GridLength(NumColWidth));
-    }
-
-    private Border CreateTimerHeader()
-    {
-        Grid grid = CreateTimerColumnGrid();
-        string[] labels =
-        [
-            Localize("Section"), Localize("Show"), Localize("Font family"), Localize("Size"),
-            Localize("Bold"), Localize("Italic"), Localize("Opacity %"), Localize("Shadow %"), Localize("Outline %")
-        ];
-        TextAlignment[] alignments =
-        [
-            TextAlignment.Left, TextAlignment.Center, TextAlignment.Center, TextAlignment.Center,
-            TextAlignment.Center, TextAlignment.Center, TextAlignment.Center, TextAlignment.Center, TextAlignment.Center
-        ];
-
-        for (int i = 0; i < labels.Length; i++)
-        {
-            TextBlock header = WpfSettingsUi.CreateTableHeaderText(labels[i], alignments[i]);
-            header.Margin = i == 0 ? new Thickness(0) : new Thickness(3, 0, 3, 0);
-            Grid.SetColumn(header, i);
-            grid.Children.Add(header);
-        }
-
-        return WpfSettingsUi.CreateTableHeaderContainer(grid);
     }
 
     private Border CreateTimerRow(UiColumnDescriptor descriptor, UiColumnSettings value, bool isLast)

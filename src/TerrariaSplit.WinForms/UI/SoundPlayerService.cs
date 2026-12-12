@@ -1,117 +1,30 @@
-using System.Media;
+using NAudio.Vorbis;
+using NAudio.Wave;
 
 namespace TerrariaSplit.UI;
 
-internal sealed class SoundPlayerService
+internal sealed class SoundPlayerService : EventSoundPlayer
 {
-    private readonly object syncRoot = new();
-    private readonly List<ActiveSound> activeSounds = new();
-
-    public void Play(string? path)
+    internal static WaveStream OpenSound(string path) => Path.GetExtension(path).ToLowerInvariant() switch
     {
-        if (string.IsNullOrWhiteSpace(path))
-        {
-            return;
-        }
+        ".ogg" => new VorbisWaveReader(path),
+        ".wav" => new WaveFileReader(path),
+        _ => new MediaFoundationReader(path)
+    };
 
-        string resolvedPath = Path.IsPathRooted(path)
-            ? path
-            : Path.Combine(AppContext.BaseDirectory, path);
-        if (!File.Exists(resolvedPath))
-        {
-            return;
-        }
-
-        ActiveSound? activeSound = null;
-        try
-        {
-            activeSound = new ActiveSound(new SoundPlayer(resolvedPath));
-            lock (syncRoot)
-            {
-                activeSounds.Add(activeSound);
-            }
-
-            _ = Task.Run(() =>
-            {
-                try
-                {
-                    lock (syncRoot)
-                    {
-                        if (activeSound.StopRequested)
-                        {
-                            return;
-                        }
-                    }
-
-                    activeSound.Player.PlaySync();
-                }
-                catch (Exception ex)
-                {
-                    AppLog.ForSource().LogError(ex, $"Failed to play sound: {resolvedPath}");
-                }
-                finally
-                {
-                    lock (syncRoot)
-                    {
-                        activeSounds.Remove(activeSound);
-                    }
-
-                    activeSound.Player.Dispose();
-                }
-            });
-        }
-        catch (Exception ex)
-        {
-            if (activeSound is not null)
-            {
-                lock (syncRoot)
-                {
-                    activeSounds.Remove(activeSound);
-                }
-
-                activeSound.Player.Dispose();
-            }
-
-            AppLog.ForSource().LogError(ex, $"Failed to play sound: {resolvedPath}");
-        }
-    }
-
-    public void StopAll()
+    protected override async Task PlayFileAsync(string file, CancellationToken cancellationToken)
     {
-        ActiveSound[] sounds;
-        lock (syncRoot)
+        using var source = OpenSound(file);
+        using var output = new WasapiOut();
+        var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        output.PlaybackStopped += (_, args) =>
         {
-            sounds = activeSounds.ToArray();
-            foreach (ActiveSound sound in sounds)
-            {
-                sound.StopRequested = true;
-            }
-
-            activeSounds.Clear();
-        }
-
-        foreach (ActiveSound sound in sounds)
-        {
-            try
-            {
-                sound.Player.Stop();
-            }
-            catch (Exception ex)
-            {
-                AppLog.ForSource().LogError(ex, "Failed to stop sound.");
-            }
-        }
-    }
-
-    private sealed class ActiveSound
-    {
-        public ActiveSound(SoundPlayer player)
-        {
-            Player = player;
-        }
-
-        public SoundPlayer Player { get; }
-
-        public bool StopRequested { get; set; }
+            if (args.Exception is { } error) completion.TrySetException(error);
+            else completion.TrySetResult();
+        };
+        output.Init(source);
+        cancellationToken.ThrowIfCancellationRequested();
+        output.Play();
+        await completion.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
     }
 }

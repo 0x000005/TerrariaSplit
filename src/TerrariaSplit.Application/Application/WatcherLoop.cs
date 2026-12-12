@@ -71,12 +71,24 @@ internal sealed class WatcherLoop : IDisposable
         }
     }
 
-    public long QueueCommand(RuntimeCommand command)
+    public long QueueCommand(
+        RuntimeCommand command,
+        TaskCompletionSource<bool>? penaltyReceipt = null,
+        CancellationToken cancellationToken = default)
     {
-        long sequence = runtimeCommands.Queue(command);
-        Signal();
-        StartIfNeeded();
-        return sequence;
+        lock (lifecycleLock)
+        {
+            if (disposed)
+            {
+                penaltyReceipt?.TrySetResult(false);
+                return 0;
+            }
+
+            long sequence = runtimeCommands.Queue(command, penaltyReceipt, cancellationToken);
+            Signal();
+            StartIfNeeded();
+            return sequence;
+        }
     }
 
     public bool Stop(TimeSpan waitTimeout)
@@ -96,6 +108,7 @@ internal sealed class WatcherLoop : IDisposable
         }
 
         cancellationToStop?.Cancel();
+        runtimeCommands.RejectPending();
         bool completed = taskToWait is null;
         try
         {

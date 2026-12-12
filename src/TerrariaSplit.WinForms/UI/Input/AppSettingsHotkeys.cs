@@ -4,44 +4,20 @@ namespace TerrariaSplit.UI.Input;
 
 internal static class AppSettingsHotkeys
 {
-    public static Keys GetPauseResumeKeys(this AppSettings settings)
+    private static readonly HotkeySettings Defaults = new();
+
+    public static Keys GetEditorKeys(this AppSettings settings, HotkeyField field)
     {
-        return ParseKey(settings.Hotkeys.PauseResumeKey, Keys.F8);
+        string value = field.Read(settings.Hotkeys);
+        if (value is null || HotkeyGesture.IsUnassigned(value)) return Keys.None;
+        return Parse(value) ?? Parse(field.Read(Defaults)) ?? Keys.None;
     }
 
-    public static Keys GetResetKeys(this AppSettings settings)
+    public static Keys? Parse(string value)
     {
-        return ParseKey(settings.Hotkeys.ResetKey, Keys.F6);
-    }
-
-    public static Keys GetMouseClickThroughKeys(this AppSettings settings)
-    {
-        return ParseKey(settings.Hotkeys.MouseClickThroughKey, Keys.F9);
-    }
-
-    public static Keys GetCreateWorldKeys(this AppSettings settings)
-    {
-        return ParseKey(settings.Hotkeys.CreateWorldKey, Keys.None);
-    }
-
-    public static Keys GetPracticeWorldKeys(this AppSettings settings)
-    {
-        return ParseKey(settings.Hotkeys.PracticeWorldKey, Keys.None);
-    }
-
-    public static Keys GetManualSplitKeys(this AppSettings settings)
-    {
-        return ParseKey(settings.Hotkeys.ManualSplitKey, Keys.None);
-    }
-
-    private static Keys ParseKey(string? value, Keys fallback)
-    {
-        if (Enum.TryParse(value, ignoreCase: true, out Keys key) &&
-            HotkeyKeyValidator.TryNormalize(key, out Keys normalizedKey))
-        {
-            return normalizedKey;
-        }
-
-        return fallback;
+        // Keys is a flags enum: some virtual keys serialize as several comma-separated names.
+        if (HotkeyGesture.Parse(value) is { } gesture) value = gesture.ToSettingsValue();
+        if (!Enum.TryParse(value, ignoreCase: true, out Keys key)) return null;
+        return HotkeyKeyValidator.TryNormalize(key, out Keys normalized) ? normalized : null;
     }
 }

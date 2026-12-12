@@ -10,11 +10,7 @@ namespace TerrariaSplit.UI.Wpf.Settings;
 
 internal sealed class WpfGeneralSettingsPage : WpfSettingsPageBase
 {
-    private HotkeyCaptureBox pauseKeyBox = null!;
-    private HotkeyCaptureBox resetKeyBox = null!;
-    private HotkeyCaptureBox mouseClickThroughKeyBox = null!;
-    private HotkeyCaptureBox createWorldKeyBox = null!;
-    private HotkeyCaptureBox practiceWorldKeyBox = null!;
+    private readonly Dictionary<HotkeyAction, HotkeyCaptureBox> inputs = [];
     private WpfCheckBox showMouseClickThroughIndicatorBox = null!;
     private WpfComboBox languageBox = null!;
     private WpfCheckBox alwaysOnTopBox = null!;
@@ -25,9 +21,9 @@ internal sealed class WpfGeneralSettingsPage : WpfSettingsPageBase
 
     internal WpfTextBox GlobalScaleBox => globalScaleBox;
 
-    internal HotkeyCaptureBox CreateWorldKeyBox => createWorldKeyBox;
+    internal HotkeyCaptureBox CreateWorldKeyBox => inputs[HotkeyAction.CreateWorld];
 
-    internal HotkeyCaptureBox PracticeWorldKeyBox => practiceWorldKeyBox;
+    internal HotkeyCaptureBox PracticeWorldKeyBox => inputs[HotkeyAction.PracticeWorld];
 
     protected override FrameworkElement BuildPage(WpfSettingsPageContext context)
     {
@@ -37,11 +33,8 @@ internal sealed class WpfGeneralSettingsPage : WpfSettingsPageBase
     public override void Apply(AppSettings settings)
     {
         settings.General.Language = languageBox.SelectedItem as string ?? LanguageNames.English;
-        settings.Hotkeys.PauseResumeKey = pauseKeyBox.Hotkey.ToString();
-        settings.Hotkeys.ResetKey = resetKeyBox.Hotkey.ToString();
-        settings.Hotkeys.MouseClickThroughKey = mouseClickThroughKeyBox.Hotkey.ToString();
-        settings.Hotkeys.CreateWorldKey = createWorldKeyBox.Hotkey.ToString();
-        settings.Hotkeys.PracticeWorldKey = practiceWorldKeyBox.Hotkey.ToString();
+        foreach (var field in HotkeyBindings.General)
+            field.Write(settings.Hotkeys, HotkeyKeyValidator.ToSettingsValue(inputs[field.Action].Hotkey));
         settings.General.ShowMouseClickThroughIndicator = showMouseClickThroughIndicatorBox.IsChecked == true;
         settings.Overlay.Columns.ScalePercent = WpfSettingsValueParser.ParseIntBox(globalScaleBox, 100, 25, 300);
         settings.General.AlwaysOnTop = alwaysOnTopBox.IsChecked == true;
@@ -66,22 +59,17 @@ internal sealed class WpfGeneralSettingsPage : WpfSettingsPageBase
         parent.Children.Add(commonCard);
 
         // Hotkeys
-        pauseKeyBox = WpfSettingsUi.CreateHotkeyBox(Draft.GetPauseResumeKeys());
-        resetKeyBox = WpfSettingsUi.CreateHotkeyBox(Draft.GetResetKeys());
-        mouseClickThroughKeyBox = WpfSettingsUi.CreateHotkeyBox(Draft.GetMouseClickThroughKeys());
-        createWorldKeyBox = WpfSettingsUi.CreateHotkeyBox(Draft.GetCreateWorldKeys());
-        practiceWorldKeyBox = WpfSettingsUi.CreateHotkeyBox(Draft.GetPracticeWorldKeys());
-        AttachAutomationHotkeyWarnings();
-
         var hotkeysCard = WpfSettingsUi.CreateCard(
             Localize("Hotkeys"),
             out StackPanel hotkeysBody,
-            subtitle: Localize("Hotkeys support a single key, or a Ctrl / Alt / Shift chord. Press Esc in a hotkey box to disable that shortcut."));
-        WpfSettingsUi.AddSettingRow(hotkeysBody, Localize("Pause / Resume"), pauseKeyBox);
-        WpfSettingsUi.AddSettingRow(hotkeysBody, Localize("Reset (Disabled in world)"), resetKeyBox);
-        WpfSettingsUi.AddSettingRow(hotkeysBody, Localize("Mouse passthrough"), mouseClickThroughKeyBox);
-        WpfSettingsUi.AddSettingRow(hotkeysBody, Localize("Create world (Disabled in world)"), createWorldKeyBox);
-        WpfSettingsUi.AddSettingRow(hotkeysBody, Localize("Load world (Disabled in world)"), practiceWorldKeyBox, isLast: true);
+            subtitle: Localize(HotkeyBindings.Instructions));
+        foreach (var field in HotkeyBindings.General)
+        {
+            var input = WpfSettingsUi.CreateHotkeyBox(Draft.GetEditorKeys(field));
+            inputs[field.Action] = input;
+            WpfSettingsUi.AddSettingRow(hotkeysBody, Localize(field.Label), input, isLast: field == HotkeyBindings.General[^1]);
+        }
+        AttachAutomationHotkeyWarnings();
         parent.Children.Add(hotkeysCard);
 
         // Special Options
@@ -96,16 +84,16 @@ internal sealed class WpfGeneralSettingsPage : WpfSettingsPageBase
 
     private void AttachAutomationHotkeyWarnings()
     {
-        Keys previousCreateWorldHotkey = createWorldKeyBox.Hotkey;
-        createWorldKeyBox.HotkeyCaptured += (_, _) =>
+        Keys previousCreateWorldHotkey = CreateWorldKeyBox.Hotkey;
+        CreateWorldKeyBox.HotkeyCaptured += (_, _) =>
         {
-            Keys currentCreateWorldHotkey = createWorldKeyBox.Hotkey;
+            Keys currentCreateWorldHotkey = CreateWorldKeyBox.Hotkey;
             if (previousCreateWorldHotkey == Keys.None && currentCreateWorldHotkey != Keys.None)
             {
                 Dialogs.ShowWarning(
                     string.Format(
                         CultureInfo.CurrentCulture,
-                        Localize("Create World hotkey {0} is now active. Please read the Create World notes in the Automation settings tab first. Enabling this blindly may move save files to the backup folder unless existing saves are kept."),
+                        Localize(HotkeyBindings.CreationWarning),
                         HotkeyKeyValidator.Format(currentCreateWorldHotkey)),
                     Localize("Hotkey warning"));
             }

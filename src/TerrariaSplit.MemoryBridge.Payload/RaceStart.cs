@@ -19,6 +19,11 @@ namespace TerrariaSplit.MemoryBridge.Payload
                 return new PayloadCommandResult(3, "The Race hook has no active package.", false);
             }
 
+            LinuxRaceSessionContext session = linuxRaceSession;
+            if (session != null && (!session.IsHostAlive() || !LinuxSavePathsMatch(session) ||
+                !session.IsAllowedWorld(current.Path) || !session.IsAllowedPlayer(current.PlayerPath)))
+                return new PayloadCommandResult(48, "The Linux Race save paths or host identity are no longer valid.", false);
+
             TimeSpan countdownDuration;
             string countdownFormat;
             if (!TryParseRaceStartCommand(command, out countdownDuration, out countdownFormat))
@@ -98,6 +103,9 @@ namespace TerrariaSplit.MemoryBridge.Payload
 
                     try
                     {
+                        if (session != null && (!ReferenceEquals(session, linuxRaceSession) || !session.IsHostAlive() || !LinuxSavePathsMatch(session) ||
+                            !session.IsAllowedWorld(current.Path) || !session.IsAllowedPlayer(current.PlayerPath)))
+                            throw new InvalidOperationException("The Linux Race save paths or host identity changed before entry.");
                         if (!(bool)gameMenu.GetValue(null))
                         {
                             throw new InvalidOperationException("Terraria is not at the main menu.");

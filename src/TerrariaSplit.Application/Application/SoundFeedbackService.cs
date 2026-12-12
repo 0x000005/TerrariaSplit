@@ -19,10 +19,10 @@ internal static class SoundFeedbackService
         TimeSpan? referenceSplit = ReferenceSplitSetService.TryGetReferenceSplit(settings, definition, out TimeSpan configuredReferenceSplit)
             ? configuredReferenceSplit
             : null;
-        TimeSpan? segmentTime = SplitTimingComparisons.TryGetCompletedSegmentTime(settings, statuses, completedIndex, out TimeSpan completedSegmentTime)
+        TimeSpan? segmentTime = SplitComparisonService.TryGetCompletedSegmentTime(statuses, completedIndex, out TimeSpan completedSegmentTime)
             ? completedSegmentTime
             : null;
-        TimeSpan? personalBestSegment = SplitTimingComparisons.TryGetPersonalBestSegment(settings, definition, out TimeSpan configuredPersonalBestSegment)
+        TimeSpan? personalBestSegment = SplitComparisonService.TryGetPersonalBestSegment(settings, definition, out TimeSpan configuredPersonalBestSegment)
             ? configuredPersonalBestSegment
             : null;
 
@@ -37,8 +37,8 @@ internal static class SoundFeedbackService
 
     private static bool IsFinalGroupCompletion(AppSettings settings, string splitId)
     {
-        List<RouteGroup> groups = SplitRouteGroups.Build(settings);
-        return groups.Count > 0 &&
-            groups[^1].Entries.Any(entry => string.Equals(entry.Id, splitId, StringComparison.OrdinalIgnoreCase));
+        var last = settings.Route.SplitRoute.LastOrDefault(entry => entry.Enabled && !entry.IsAttached &&
+            !string.IsNullOrWhiteSpace(entry.Id));
+        return last is not null && string.Equals(last.Id, splitId, StringComparison.OrdinalIgnoreCase);
     }
 }

@@ -1,5 +1,6 @@
 using System.Windows;
 using System.Windows.Controls;
+using static TerrariaSplit.UI.Wpf.Settings.WpfColumnStyleTable;
 using System.Windows.Media;
 using TerrariaSplit.UI.Wpf.Settings;
 using WpfButton = System.Windows.Controls.Button;
@@ -15,11 +16,6 @@ namespace TerrariaSplit.UI.Wpf.Race;
 
 internal sealed class WpfRaceLeaderboardPages
 {
-    private const double ShowColWidth = 44;
-    private const double NumColWidth = 68;
-    private const double AlignColWidth = 98;
-    private const double FontColWidth = 148;
-    private const double FlagColWidth = 44;
     private const double SwatchColWidth = 156;
 
     private const string KeyRank = "RaceLeaderboardRank";
@@ -47,7 +43,7 @@ internal sealed class WpfRaceLeaderboardPages
     {
         this.shell = shell;
         this.dialogs = dialogs;
-        leaderboardSettings = CloneLeaderboardSettings(shell.LeaderboardSettings);
+        leaderboardSettings = shell.LeaderboardSettings;
     }
 
     public FrameworkElement BuildInterfacePage()
@@ -58,7 +54,7 @@ internal sealed class WpfRaceLeaderboardPages
                 Localize("Leaderboard display"),
                 out StackPanel body);
 
-            body.Children.Add(CreateInterfaceHeader());
+            body.Children.Add(CreateStyleHeader(Localize));
             body.Children.Add(CreateInterfaceRow(KeyRank, "Rank", leaderboardSettings.Rank, leaderboardSettings.RankAlignment, leaderboardSettings.TextEffects.Rank));
             body.Children.Add(CreateSpacingRow(SpaceRankPlayer, leaderboardSettings.RankPlayerGap));
             body.Children.Add(CreateInterfaceRow(KeyPlayer, "Nickname", leaderboardSettings.Player, leaderboardSettings.PlayerAlignment, leaderboardSettings.TextEffects.Player));
@@ -118,50 +114,6 @@ internal sealed class WpfRaceLeaderboardPages
         });
     }
 
-    // ==================== Interface Table ====================
-
-    private static Grid CreateInterfaceGrid()
-    {
-        return WpfSettingsUi.CreateColumnGrid(
-            new GridLength(1, GridUnitType.Star),
-            new GridLength(ShowColWidth),
-            new GridLength(NumColWidth),
-            new GridLength(AlignColWidth),
-            new GridLength(FontColWidth),
-            new GridLength(NumColWidth),
-            new GridLength(FlagColWidth),
-            new GridLength(FlagColWidth),
-            new GridLength(NumColWidth),
-            new GridLength(NumColWidth),
-            new GridLength(NumColWidth));
-    }
-
-    private Border CreateInterfaceHeader()
-    {
-        Grid grid = CreateInterfaceGrid();
-        string[] labels =
-        [
-            Localize("Column"), Localize("Show"), Localize("Width"), Localize("Alignment"),
-            Localize("Font family"), Localize("Size"), Localize("Bold"), Localize("Italic"),
-            Localize("Opacity %"), Localize("Shadow %"), Localize("Outline %")
-        ];
-        TextAlignment[] aligns =
-        [
-            TextAlignment.Left, TextAlignment.Center, TextAlignment.Center, TextAlignment.Center,
-            TextAlignment.Center, TextAlignment.Center, TextAlignment.Center, TextAlignment.Center,
-            TextAlignment.Center, TextAlignment.Center, TextAlignment.Center
-        ];
-        for (int i = 0; i < labels.Length; i++)
-        {
-            TextBlock h = WpfSettingsUi.CreateTableHeaderText(labels[i], aligns[i]);
-            h.Margin = i == 0 ? new Thickness(0) : new Thickness(3, 0, 3, 0);
-            Grid.SetColumn(h, i);
-            grid.Children.Add(h);
-        }
-
-        return WpfSettingsUi.CreateTableHeaderContainer(grid);
-    }
-
     private Border CreateInterfaceRow(
         string key,
         string labelKey,
@@ -173,7 +125,7 @@ internal sealed class WpfRaceLeaderboardPages
         bool includeItalic = true,
         bool isLast = false)
     {
-        Grid grid = CreateInterfaceGrid();
+        Grid grid = CreateSplitDisplayColumnGrid();
         var cellPad = new Thickness(3, 0, 3, 0);
 
         TextBlock label = WpfSettingsUi.CreateRowLabel(Localize(labelKey));
@@ -252,7 +204,7 @@ internal sealed class WpfRaceLeaderboardPages
 
     private Border CreateSpacingRow(string key, int value)
     {
-        Grid grid = CreateInterfaceGrid();
+        Grid grid = CreateSplitDisplayColumnGrid();
         TextBlock label = WpfSettingsUi.CreateTableHeaderText(Localize("Spacing"));
         label.Margin = new Thickness(6, 0, 6, 0);
         WpfTextBox box = WpfSettingsUi.CreateNumberBox(value, 0, 1000, width: NumColWidth - 8);
@@ -572,7 +524,7 @@ internal sealed class WpfRaceLeaderboardPages
 
     private void SaveLeaderboardSettings()
     {
-        RaceLeaderboardSettings settings = CloneLeaderboardSettings(shell.LeaderboardSettings);
+        RaceLeaderboardSettings settings = AppSettingsCloner.CloneLeaderboardSettings(shell.LeaderboardSettings);
         settings.UseRankColorForMainTimer = useRankColorForMainTimerBox?.IsChecked == true;
         settings.RankPlayerGap = GetSpacing(SpaceRankPlayer, settings.RankPlayerGap);
         settings.PlayerIconGap = GetSpacing(SpacePlayerIcon, settings.PlayerIconGap);
@@ -661,67 +613,6 @@ internal sealed class WpfRaceLeaderboardPages
 
     private static string NormalizeColor(string text, string fallback) =>
         ColorText.Format(ColorText.Parse(text, ColorText.Parse(fallback, System.Drawing.Color.White)));
-
-    private static RaceLeaderboardSettings CloneLeaderboardSettings(RaceLeaderboardSettings source) => new()
-    {
-        UseRankColorForMainTimer = source.UseRankColorForMainTimer,
-        WindowPositionX = source.WindowPositionX,
-        WindowPositionY = source.WindowPositionY,
-        RankPlayerGap = source.RankPlayerGap,
-        PlayerIconGap = source.PlayerIconGap,
-        IconTimeGap = source.IconTimeGap,
-        RankAlignment = source.RankAlignment,
-        PlayerAlignment = source.PlayerAlignment,
-        IconAlignment = source.IconAlignment,
-        TimeAlignment = source.TimeAlignment,
-        Rank = CloneColumn(source.Rank),
-        Player = CloneColumn(source.Player),
-        Icon = CloneColumn(source.Icon),
-        Time = CloneColumn(source.Time),
-        TextEffects = new RaceLeaderboardTextEffectSettings
-        {
-            Rank = CloneEffect(source.TextEffects?.Rank),
-            Player = CloneEffect(source.TextEffects?.Player),
-            Icon = CloneEffect(source.TextEffects?.Icon),
-            Time = CloneEffect(source.TextEffects?.Time)
-        },
-        Colors = new RaceLeaderboardColorSettings
-        {
-            RankGradient = new RaceLeaderboardRankGradientColorSettings
-            {
-                Start = source.Colors?.RankGradient?.Start ?? "#FFE673",
-                Middle = source.Colors?.RankGradient?.Middle ?? "#FFFFFF",
-                End = source.Colors?.RankGradient?.End ?? "#FF6B6B"
-            },
-            Rank = CloneColumnColor(source.Colors?.Rank),
-            Player = CloneColumnColor(source.Colors?.Player),
-            PlayerSelf = CloneColumnColor(source.Colors?.PlayerSelf ?? source.Colors?.Player),
-            PlayerOther = CloneColumnColor(source.Colors?.PlayerOther ?? source.Colors?.Player),
-            Icon = CloneColumnColor(source.Colors?.Icon),
-            Time = CloneColumnColor(source.Colors?.Time)
-        }
-    };
-
-    private static UiColumnSettings CloneColumn(UiColumnSettings? s) => s is null
-        ? new UiColumnSettings()
-        : new UiColumnSettings
-        {
-            Show = s.Show,
-            Width = s.Width,
-            FontFamily = s.FontFamily,
-            FontSize = s.FontSize,
-            Bold = s.Bold,
-            Italic = s.Italic
-        };
-
-    private static RaceLeaderboardColumnEffectSettings CloneEffect(RaceLeaderboardColumnEffectSettings? s) => s is null
-        ? new RaceLeaderboardColumnEffectSettings()
-        : new RaceLeaderboardColumnEffectSettings
-        {
-            OpacityPercent = s.OpacityPercent,
-            ShadowPercent = s.ShadowPercent,
-            OutlineThicknessPercent = s.OutlineThicknessPercent
-        };
 
     private static RaceLeaderboardColumnColorSettings CloneColumnColor(RaceLeaderboardColumnColorSettings? s) => s is null
         ? new RaceLeaderboardColumnColorSettings()

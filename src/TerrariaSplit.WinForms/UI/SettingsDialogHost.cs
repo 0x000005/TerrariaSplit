@@ -16,8 +16,8 @@ internal sealed class SettingsDialogHost : IDisposable
     private readonly ISettingsSnapshotFactory settingsSnapshots;
     private readonly Action<Action> dispatchToOwner;
     private readonly Func<bool> canSaveSettings;
-    private readonly Action<AppSettings> appliedCallback;
-    private readonly Action<SettingsDialogResult> closedCallback;
+    private readonly Func<AppSettings, bool> appliedCallback;
+    private readonly Action closedCallback;
     private readonly Action<AppSettings, PreparedApplicationUpdate> updateRestartCallback;
     private readonly Rectangle ownerBounds;
     private readonly object sync = new();
@@ -35,8 +35,8 @@ internal sealed class SettingsDialogHost : IDisposable
         ISettingsSnapshotFactory settingsSnapshots,
         Action<Action> dispatchToOwner,
         Func<bool> canSaveSettings,
-        Action<AppSettings> appliedCallback,
-        Action<SettingsDialogResult> closedCallback,
+        Func<AppSettings, bool> appliedCallback,
+        Action closedCallback,
         Action<AppSettings, PreparedApplicationUpdate> updateRestartCallback,
         Rectangle ownerBounds)
     {
@@ -168,21 +168,15 @@ internal sealed class SettingsDialogHost : IDisposable
 
         PositionNearOwner(dialog);
 
-        dialog.Applied += (_, _) => ApplySettingsFromDialog(dialog);
+        dialog.ApplyRequested += close => ApplySettingsFromDialog(dialog, close);
         dialog.UpdateRestartRequested += update =>
         {
             AppSettings applied = settingsSnapshots.CreateSnapshot(dialog.Result);
             DispatchToOwner(() => updateRestartCallback(applied, update));
         };
 
-        DialogResult dialogResult = DialogResult.Cancel;
-        AppSettings resultSettings = settingsSnapshots.CreateSnapshot(dialog.Result);
         dialog.Closed += (_, _) =>
         {
-            dialogResult = dialog.CloseResult == DialogResult.None
-                ? DialogResult.Cancel
-                : dialog.CloseResult;
-            resultSettings = settingsSnapshots.CreateSnapshot(dialog.Result);
             lock (sync)
             {
                 windowHandle = IntPtr.Zero;
@@ -194,8 +188,6 @@ internal sealed class SettingsDialogHost : IDisposable
         dialog.Show();
         Dispatcher.Run();
         dialog.Dispose();
-
-        var result = new SettingsDialogResult(dialogResult, resultSettings);
 
         bool notifyClosed;
         lock (sync)
@@ -209,7 +201,7 @@ internal sealed class SettingsDialogHost : IDisposable
 
         if (notifyClosed)
         {
-            DispatchToOwner(() => closedCallback(result));
+            DispatchToOwner(closedCallback);
         }
     }
 
@@ -264,7 +256,7 @@ internal sealed class SettingsDialogHost : IDisposable
         return false;
     }
 
-    private void ApplySettingsFromDialog(SettingsWindow dialog)
+    private void ApplySettingsFromDialog(SettingsWindow dialog, bool close)
     {
         lock (sync)
         {
@@ -277,11 +269,13 @@ internal sealed class SettingsDialogHost : IDisposable
         }
 
         AppSettings applied = settingsSnapshots.CreateSnapshot(dialog.Result);
+        dialog.IsEnabled = false;
         if (!TryDispatchToOwner(() =>
         {
+            bool accepted = false;
             try
             {
-                appliedCallback(applied);
+                accepted = appliedCallback(applied);
             }
             finally
             {
@@ -289,9 +283,17 @@ internal sealed class SettingsDialogHost : IDisposable
                 {
                     applyInProgress = false;
                 }
+                if (!dialog.Dispatcher.HasShutdownStarted)
+                    dialog.Dispatcher.InvokeAsync(() =>
+                    {
+                        if (dialog.IsDisposed) return;
+                        dialog.IsEnabled = true;
+                        if (accepted && close) dialog.AcceptAndClose();
+                    });
             }
         }))
         {
+            dialog.IsEnabled = true;
             lock (sync)
             {
                 applyInProgress = false;
@@ -299,7 +301,3 @@ internal sealed class SettingsDialogHost : IDisposable
         }
     }
 }
-
-internal readonly record struct SettingsDialogResult(
-    DialogResult DialogResult,
-    AppSettings Result);

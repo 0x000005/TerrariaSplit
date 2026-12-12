@@ -12,7 +12,8 @@ public sealed record RaceWorldUploadRequest(
     string FileName,
     RaceRoutePayload Route,
     RaceWorldSettings WorldSettings,
-    RaceSeedAssignment? Seed);
+    RaceSeedAssignment? Seed,
+    string? InstanceId = null);
 
 public sealed record RaceWorldUploadOutcome(
     RaceOperationResult<RaceRoomState> Result,
@@ -45,23 +46,24 @@ public sealed class RaceWorldUploadCoordinator
         }
 
         string roomCode = NormalizeRoomCode(request.RoomCode);
-        RoomUploadState roomState = roomStates.GetOrAdd(
-            roomCode,
-            static _ => new RoomUploadState());
+        var authorization = rooms.AuthorizeWorldUpload(roomCode, request.Nickname);
+        if (authorization.Value is not { } room)
+            return new(authorization, PackageChanged: false);
+        if (request.InstanceId is not null && room.InstanceId != request.InstanceId)
+            return Failure(RaceErrors.RoomClosed, "The original room was closed.");
+        RoomUploadState roomState = roomStates.GetOrAdd(room.InstanceId, static _ => new RoomUploadState());
         await roomState.Gate.WaitAsync(cancellationToken);
         RaceStoredWorldFile? stored = null;
         try
         {
-            RaceOperationResult<RaceRoomState> authorization = rooms.AuthorizeWorldUpload(
-                roomCode,
-                request.Nickname);
-            if (!authorization.Succeeded)
+            if (!rooms.IsCurrent(room))
             {
-                return new RaceWorldUploadOutcome(authorization, PackageChanged: false);
+                roomStates.TryRemove(new KeyValuePair<string, RoomUploadState>(room.InstanceId, roomState));
+                return Failure(RaceErrors.RoomClosed, "The original room was closed.");
             }
 
             stored = await worldFiles.SaveAsync(
-                roomCode,
+                room.InstanceId,
                 request.Nickname,
                 request.FileName,
                 source,
@@ -70,7 +72,7 @@ public sealed class RaceWorldUploadCoordinator
 
             if (roomState.TryGetReceipt(request.OperationId, out string previousFingerprint))
             {
-                DiscardStagedFileIfUnreferenced(roomCode, stored);
+                DiscardStagedFileIfUnreferenced(room, stored);
                 if (!string.Equals(previousFingerprint, fingerprint, StringComparison.Ordinal))
                 {
                     return Failure(
@@ -79,6 +81,8 @@ public sealed class RaceWorldUploadCoordinator
                 }
 
                 RaceOperationResult<RaceRoomState> current = rooms.GetRoomState(roomCode);
+                if (current.Value?.InstanceId != room.InstanceId)
+                    return Failure(RaceErrors.RoomClosed, "The original room was closed.");
                 return new RaceWorldUploadOutcome(current, PackageChanged: false);
             }
 
@@ -90,10 +94,10 @@ public sealed class RaceWorldUploadCoordinator
                     request.WorldSettings,
                     request.Seed,
                     stored.Info),
-                out RaceWorldFileInfo? replacedWorldFile);
+                out RaceWorldFileInfo? replacedWorldFile, room.InstanceId);
             if (!result.Succeeded)
             {
-                DiscardStagedFileIfUnreferenced(roomCode, stored);
+                DiscardStagedFileIfUnreferenced(room, stored);
                 return new RaceWorldUploadOutcome(result, PackageChanged: false);
             }
 
@@ -101,7 +105,7 @@ public sealed class RaceWorldUploadCoordinator
             if (replacedWorldFile is not null &&
                 !HasSameStorageIdentity(replacedWorldFile, stored.Info))
             {
-                worldFiles.DeleteStoredFile(roomCode, replacedWorldFile);
+                worldFiles.DeleteStoredFile(room.InstanceId, replacedWorldFile);
             }
 
             return new RaceWorldUploadOutcome(result, PackageChanged: true);
@@ -110,7 +114,7 @@ public sealed class RaceWorldUploadCoordinator
         {
             if (stored is not null)
             {
-                DiscardStagedFileIfUnreferenced(roomCode, stored);
+                DiscardStagedFileIfUnreferenced(room, stored);
             }
 
             throw;
@@ -121,28 +125,25 @@ public sealed class RaceWorldUploadCoordinator
         }
     }
 
-    public async Task DeleteRoomAsync(
-        string roomCode,
-        CancellationToken cancellationToken = default)
+    public async Task DeleteRoomAsync(RaceRoomState room)
     {
-        string normalizedRoomCode = NormalizeRoomCode(roomCode);
-        RoomUploadState roomState = roomStates.GetOrAdd(
-            normalizedRoomCode,
-            static _ => new RoomUploadState());
-        await roomState.Gate.WaitAsync(cancellationToken);
-        try
+        if (room.Status != RaceRoomStatus.Closed || !Guid.TryParseExact(room.InstanceId, "N", out _))
+            throw new InvalidOperationException("Only closed room instances can be removed.");
+
+        if (roomStates.TryRemove(room.InstanceId, out var uploads))
         {
-            worldFiles.DeleteRoom(normalizedRoomCode);
-            roomState.ClearReceipts();
+            await uploads.Gate.WaitAsync().ConfigureAwait(false);
+            try { worldFiles.DeleteRoom(room.InstanceId); }
+            finally { uploads.Gate.Release(); }
         }
-        finally
+        else
         {
-            roomState.Gate.Release();
+            worldFiles.DeleteRoom(room.InstanceId);
         }
     }
 
     private void DiscardStagedFileIfUnreferenced(
-        string roomCode,
+        RaceRoomState room,
         RaceStoredWorldFile stored)
     {
         if (!stored.WasCreated)
@@ -150,8 +151,8 @@ public sealed class RaceWorldUploadCoordinator
             return;
         }
 
-        RaceOperationResult<RaceRoomState> current = rooms.GetRoomState(roomCode);
-        if (current.Succeeded &&
+        RaceOperationResult<RaceRoomState> current = rooms.GetRoomState(room.RoomCode);
+        if (current.Value?.InstanceId == room.InstanceId &&
             current.Value?.WorldFile is RaceWorldFileInfo currentWorldFile &&
             HasSameStorageIdentity(currentWorldFile, stored.Info))
         {
@@ -223,11 +224,6 @@ public sealed class RaceWorldUploadCoordinator
             }
         }
 
-        public void ClearReceipts()
-        {
-            receipts.Clear();
-            receiptOrder.Clear();
-        }
     }
 
     private sealed record UploadFingerprintPayload(

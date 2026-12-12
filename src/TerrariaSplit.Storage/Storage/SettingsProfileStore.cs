@@ -2,6 +2,9 @@ namespace TerrariaSplit.Storage;
 
 internal static class SettingsProfileStore
 {
+    internal static StringComparer PathComparer { get; } =
+        OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+
     public static string NormalizeSettingsPath(string settingsDirectory, string defaultSettingsFileName, string path)
     {
         string fileName = Path.GetFileName(string.IsNullOrWhiteSpace(path) ? defaultSettingsFileName : path);
@@ -55,10 +58,9 @@ internal static class SettingsProfileStore
         {
             Directory.CreateDirectory(settingsDirectory);
             if (File.Exists(activeSettingsPath) &&
-                string.Equals(
+                PathComparer.Equals(
                     File.ReadAllText(activeSettingsPath).Trim(),
-                    settingsFileName,
-                    StringComparison.OrdinalIgnoreCase))
+                    settingsFileName))
             {
                 return;
             }

@@ -2,9 +2,9 @@ namespace TerrariaSplit.UI;
 
 internal sealed partial class RaceShell
 {
-    private bool DispatchOwnerThreadIfRequired(Action action)
+    protected override bool DispatchOwnerThreadIfRequired(Action action)
     {
-        if (owner.IsDisposed || !owner.InvokeRequired)
+        if (IsOwnerUnavailable || !owner.InvokeRequired)
         {
             return false;
         }
@@ -13,7 +13,7 @@ internal sealed partial class RaceShell
         return true;
     }
 
-    private bool PostOwnerThread(Action action)
+    protected override bool PostOwnerThread(Action action)
     {
         try
         {
@@ -33,7 +33,7 @@ internal sealed partial class RaceShell
         return false;
     }
 
-    private Task InvokeOwnerThreadAsync(Action action)
+    protected override Task InvokeOwnerThreadAsync(Action action)
     {
         if (owner.IsDisposed)
         {

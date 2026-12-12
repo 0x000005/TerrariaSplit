@@ -1,0 +1,44 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>TerrariaSplit.Desktop</AssemblyName>
+    <Version>$(TerrariaSplitProductVersion)</Version>
+    <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
+    <PublishTrimmed>false</PublishTrimmed>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Avalonia.Desktop" Version="11.3.9" />
+    <InternalsVisibleTo Include="TerrariaSplit.Linux.Race.Smoke" />
+    <InternalsVisibleTo Include="TerrariaSplit.Linux.Management.Smoke" />
+    <InternalsVisibleTo Include="TerrariaSplit.Linux.RaceImport.Smoke" />
+    <InternalsVisibleTo Include="TerrariaSplit.Linux.Update.Smoke" />
+    <InternalsVisibleTo Include="TerrariaSplit.LinuxOverlay.Render" />
+    <InternalsVisibleTo Include="TerrariaSplit.Linux.VisualSettings.Smoke" />
+    <PackageReference Include="Avalonia.Themes.Fluent" Version="11.3.9" />
+    <ProjectReference Include="../TerrariaSplit.Application/TerrariaSplit.Application.csproj" />
+    <ProjectReference Include="../TerrariaSplit.Client/TerrariaSplit.Client.csproj" />
+    <ProjectReference Include="../TerrariaSplit.Presentation/TerrariaSplit.Presentation.csproj" />
+    <ProjectReference Include="../TerrariaSplit.Terraria.Core/TerrariaSplit.Terraria.Core.csproj" />
+    <ProjectReference Include="../TerrariaSplit.Configuration/TerrariaSplit.Configuration.csproj" />
+    <ProjectReference Include="../TerrariaSplit.Domain/TerrariaSplit.Domain.csproj" />
+    <ProjectReference Include="../TerrariaSplit.Infrastructure/TerrariaSplit.Infrastructure.csproj" />
+    <ProjectReference Include="../TerrariaSplit.Linux/TerrariaSplit.Linux.csproj" />
+    <ProjectReference Include="../TerrariaSplit.Race.Client/TerrariaSplit.Race.Client.csproj" />
+    <ProjectReference Include="../TerrariaSplit.Race.Contracts/TerrariaSplit.Race.Contracts.csproj" />
+    <ProjectReference Include="../TerrariaSplit.Race.InGame/TerrariaSplit.Race.InGame.csproj" />
+    <ProjectReference Include="../TerrariaSplit.Linux.RaceHost/TerrariaSplit.Linux.RaceHost.csproj"
+                      ReferenceOutputAssembly="false" SkipGetTargetFrameworkProperties="true" Private="false"
+                      GlobalPropertiesToRemove="RuntimeIdentifier;SelfContained;PublishSelfContained;PublishSingleFile" />
+    <ProjectReference Include="../TerrariaSplit.Statistics/TerrariaSplit.Statistics.csproj" />
+    <ProjectReference Include="../TerrariaSplit.Storage/TerrariaSplit.Storage.csproj" />
+    <Content Include="../TerrariaSplit.WinForms/Assets/**/*" Link="Assets/%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="../../.build/linux/worldfilter/build/TerrariaSplit.WorldFilter.so" Condition="Exists('../../.build/linux/worldfilter/build/TerrariaSplit.WorldFilter.so')" Link="TerrariaSplit.WorldFilter.so" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+  <Target Name="IncludeLinuxRaceHost" BeforeTargets="GetCopyToOutputDirectoryItems;ComputeFilesToPublish" DependsOnTargets="ResolveProjectReferences">
+    <ItemGroup>
+      <_RaceHostFile Include="$(ArtifactsPath)bin/TerrariaSplit.Linux.RaceHost/$([System.String]::Copy('$(Configuration)').ToLowerInvariant())/*.dll;$(ArtifactsPath)bin/TerrariaSplit.Linux.RaceHost/$([System.String]::Copy('$(Configuration)').ToLowerInvariant())/*.exe" />
+      <ContentWithTargetPath Include="@(_RaceHostFile)" TargetPath="Runtime/Race/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    </ItemGroup>
+  </Target>
+</Project>

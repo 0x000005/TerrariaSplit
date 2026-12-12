@@ -11,10 +11,10 @@ internal static class RuntimeLayoutProbe
     {
         if (args.Length == 0 || args[0] != "runtime-layout-probe") return false;
         if (args.Length != 2 || !int.TryParse(args[1], out int pid))
-            throw new ArgumentException("Usage: runtime-layout-probe <Terraria 1.4.5.8 pid>");
-        using Process process = Process.GetProcessById(pid);
-        using Process? newest = TerrariaProcessFinder.FindNewest();
-        if (newest?.Id != pid) throw new InvalidOperationException("The target must be the newest Terraria process.");
+            throw new ArgumentException("Usage: runtime-layout-probe <current Terraria pid>");
+        using Process? process = TerrariaProcessFinder.FindCurrent();
+        if (process is null || process.Id != pid)
+            throw new InvalidOperationException("The requested PID does not match the current Terraria session.");
         var memory = new ProcessMemoryReader(process);
         var resolver = new TerrariaClrMemoryResolver();
         resolver.SetProcess(process);
@@ -43,7 +43,7 @@ internal static class RuntimeLayoutProbe
             var buttons = Enum.GetValues<TerrariaMenuButton>().Select(button =>
             {
                 var target = new TerrariaMenuTarget(button, button == TerrariaMenuButton.WorldSize ? 1 : 0,
-                    WorldPath: button == TerrariaMenuButton.DisplayWorldSeed ? state.ActiveWorldPath : null);
+                    FilePath: button == TerrariaMenuButton.DisplayWorldSeed ? state.ActiveWorldPath : null);
                 bool available = observer.TryReadButton(state, target, out TerrariaMenuButtonPosition position, out string detail);
                 return new { Button = target.ToString(), Available = available, position.Point, Detail = detail };
             }).ToArray();

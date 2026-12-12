@@ -39,7 +39,7 @@ internal static class HotkeyKeyValidator
 
     public static bool TryNormalize(Keys keys, out Keys normalized)
     {
-        Keys modifiers = NormalizeModifiers(keys & Keys.Modifiers);
+        Keys modifiers = keys & (Keys.Control | Keys.Alt | Keys.Shift);
         Keys keyCode = keys & Keys.KeyCode;
         if (keyCode == Keys.None || BlockedKeyCodes.Contains(keyCode) || (uint)keyCode > byte.MaxValue)
         {
@@ -51,51 +51,18 @@ internal static class HotkeyKeyValidator
         return true;
     }
 
-    public static string Format(Keys keys)
+    public static string Format(Keys keys) => ToGesture(keys)?.Format() ?? keys.ToString();
+
+    public static string ToSettingsValue(Keys keys) => ToGesture(keys)?.ToSettingsValue() ?? "None";
+
+    private static HotkeyGesture? ToGesture(Keys keys)
     {
         if (!TryNormalize(keys, out Keys normalized))
         {
-            return keys.ToString();
+            return null;
         }
 
-        var parts = new List<string>(4);
-        if ((normalized & Keys.Control) == Keys.Control)
-        {
-            parts.Add("Ctrl");
-        }
-
-        if ((normalized & Keys.Alt) == Keys.Alt)
-        {
-            parts.Add("Alt");
-        }
-
-        if ((normalized & Keys.Shift) == Keys.Shift)
-        {
-            parts.Add("Shift");
-        }
-
-        parts.Add((normalized & Keys.KeyCode).ToString());
-        return string.Join(" + ", parts);
-    }
-
-    private static Keys NormalizeModifiers(Keys modifiers)
-    {
-        Keys normalized = Keys.None;
-        if ((modifiers & Keys.Control) == Keys.Control)
-        {
-            normalized |= Keys.Control;
-        }
-
-        if ((modifiers & Keys.Alt) == Keys.Alt)
-        {
-            normalized |= Keys.Alt;
-        }
-
-        if ((modifiers & Keys.Shift) == Keys.Shift)
-        {
-            normalized |= Keys.Shift;
-        }
-
-        return normalized;
+        return new HotkeyGesture((normalized & Keys.KeyCode).ToString(),
+            normalized.HasFlag(Keys.Control), normalized.HasFlag(Keys.Alt), normalized.HasFlag(Keys.Shift));
     }
 }

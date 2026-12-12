@@ -257,23 +257,19 @@ internal sealed partial class MainForm : Form
             : null;
         Point compositePoint = compositeLayout?.MapStatusPointToComposite(point) ?? point;
 
-        foreach (SplitDisplayRow row in SplitDisplayRows.Build(
+        IReadOnlyList<SplitDisplayRow> rows = SplitDisplayRows.Build(
             settings,
             statuses,
             currentSplitIndex,
             GetCurrentVisibleStatusRowCount(),
-            ShouldIgnoreVisibleGroupLimitForCompletedRun()))
+            ShouldIgnoreVisibleGroupLimitForCompletedRun());
+        if (!SplitListLayout.TryHitRow(layout, rows, compositePoint, out rowIndex, out Rectangle bounds))
         {
-            Rectangle currentRowRect = layout.GetRowRect(row.RowIndex);
-            if (currentRowRect.Contains(compositePoint))
-            {
-                rowIndex = row.StatusIndex;
-                rowRect = compositeLayout?.ToStatusLocal(currentRowRect) ?? currentRowRect;
-                return true;
-            }
+            return false;
         }
 
-        return false;
+        rowRect = compositeLayout?.ToStatusLocal(bounds) ?? bounds;
+        return true;
     }
 
     private void TryOpenPracticeEdit(Point point)
@@ -284,9 +280,7 @@ internal sealed partial class MainForm : Form
         }
 
         SplitStatusSnapshot status = splitStatuses[rowIndex];
-        ColumnRects columns = SplitListRenderer.GetColumnRects(settings, rowRect, status.Definition.IsAttached);
-
-        if (columns.Time is Rectangle timeRect && timeRect.Contains(point) && status.IsCompleted)
+        if (SplitListLayout.IsCompletedTimeHit(settings, status, rowRect, point))
         {
             EditPracticeSplitTime(rowIndex, status);
         }

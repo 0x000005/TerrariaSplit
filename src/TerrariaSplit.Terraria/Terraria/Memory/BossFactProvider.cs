@@ -20,10 +20,7 @@ internal sealed class BossFactProvider
             return TerrariaGameFacts.Unknown;
         }
 
-        BossFactDescriptor[] bosses = SplitCatalog.BossFacts
-            .Where(boss => readPlan.IncludesBossFactKey(boss.FactKey))
-            .ToArray();
-        foreach (BossFactDescriptor boss in bosses)
+        foreach (BossFactDescriptor boss in readPlan.Bosses)
         {
             builder.SetBoolean(boss.FactKey, ReadFact(memory, context, boss.FactKey));
         }

@@ -1,161 +1,31 @@
 using System.Drawing;
 using System.Windows.Forms;
+using static TerrariaSplit.UI.Rendering.SplitCompletionTimeline;
 
 namespace TerrariaSplit.UI.Rendering;
 
 internal static class SplitCompletionAnimationRenderer
 {
-    public const int ReservedRowCount = 7;
-    private static readonly TimeSpan SplitCompletionFadeDuration = TimeSpan.FromSeconds(0.45);
-    private static readonly TimeSpan SplitCompletionDeltaIntroGap = TimeSpan.FromSeconds(0.06);
+    public const int ReservedRowCount = SplitCompletionTimeline.ReservedRowCount;
     private const float SplitCompletionLabelFontRatio = 0.64f;
     private const float SplitCompletionDeltaFontRatio = 0.82f;
-    private const float SplitCompletionIconTopRatio = 0.05f;
     private const float SplitCompletionTextLeftPaddingRatio = 0.02f;
     private const float SplitCompletionTextRightPaddingRatio = 0.005f;
     private const float SplitCompletionIconTextGapRatio = 0.012f;
     private const float SplitCompletionDeltaGapRatio = 0.28f;
     private const float SplitCompletionRowGapRatio = 0.16f;
-    private const float SplitCompletionDeltaOutroLeadRatio = 0.55f;
-    private const float SplitCompletionDeltaIntroDurationRatio = 0.85f;
-    private const float SplitCompletionDeltaSlideDistanceRatio = 0.55f;
-    private const float SplitCompletionDeltaMinSlideDistance = 10f;
-    private const float SplitCompletionDeltaMaxSlideDistance = 20f;
 
-    public static bool TryGetActiveAnimation(
-        AppSettings settings,
-        SplitCompletionAnimation? animation,
-        DateTime nowUtc,
-        out TimeSpan elapsed,
-        out float opacity)
-    {
-        elapsed = TimeSpan.Zero;
-        opacity = 0f;
-        if (animation is null)
-        {
-            return false;
-        }
+    public static TimeSpan GetAnimationDuration(AppSettings settings) =>
+        SplitCompletionTimeline.GetAnimationDuration(settings);
 
-        elapsed = nowUtc - animation.StartedAtUtc;
-        TimeSpan duration = GetAnimationDuration(settings);
-        if (elapsed >= duration)
-        {
-            return false;
-        }
+    public static float GetAnimationOpacity(TimeSpan elapsed, TimeSpan duration) =>
+        SplitCompletionTimeline.GetAnimationOpacity(elapsed, duration);
 
-        opacity = GetAnimationOpacity(elapsed, duration);
-        return true;
-    }
+    public static float GetListOpacity(TimeSpan elapsed, TimeSpan duration) =>
+        SplitCompletionTimeline.GetListOpacity(elapsed, duration);
 
-    public static TimeSpan GetAnimationDuration(AppSettings settings)
-    {
-        return TimeSpan.FromSeconds(Math.Clamp(settings.Overlay.SplitCompletionAnimationDurationSeconds, 2f, 20f));
-    }
-
-    public static float GetAnimationOpacity(TimeSpan elapsed, TimeSpan duration)
-    {
-        if (elapsed < TimeSpan.Zero || elapsed >= duration)
-        {
-            return 0f;
-        }
-
-        TimeSpan fadeDuration = GetFadeDuration(duration);
-        TimeSpan listFadeDuration = GetListFadeDuration(duration);
-        if (elapsed < fadeDuration)
-        {
-            return EaseInOut((float)((elapsed - listFadeDuration).TotalMilliseconds /
-                (fadeDuration - listFadeDuration).TotalMilliseconds));
-        }
-
-        TimeSpan fadeOutStart = duration - fadeDuration;
-        if (elapsed > fadeOutStart)
-        {
-            return EaseInOut((float)((duration - listFadeDuration - elapsed).TotalMilliseconds /
-                (fadeDuration - listFadeDuration).TotalMilliseconds));
-        }
-
-        return 1f;
-    }
-
-    public static bool IsOutgoingListPhase(TimeSpan elapsed, TimeSpan duration) =>
-        elapsed < GetListFadeDuration(duration);
-
-    public static bool IsIncomingListPhase(TimeSpan elapsed, TimeSpan duration) =>
-        elapsed >= duration - GetListFadeDuration(duration);
-
-    public static float GetListOpacity(TimeSpan elapsed, TimeSpan duration)
-    {
-        TimeSpan listFade = GetListFadeDuration(duration);
-        if (IsOutgoingListPhase(elapsed, duration))
-        {
-            return 1f - EaseInOut((float)(elapsed.TotalMilliseconds / listFade.TotalMilliseconds));
-        }
-
-        return IsIncomingListPhase(elapsed, duration)
-            ? EaseInOut((float)((elapsed - (duration - listFade)).TotalMilliseconds / listFade.TotalMilliseconds))
-            : 0f;
-    }
-
-    // The list uses 40% of each existing fade window; the Boss uses the remaining 60%.
-    private static TimeSpan GetListFadeDuration(TimeSpan duration) =>
-        TimeSpan.FromTicks(GetFadeDuration(duration).Ticks * 2 / 5);
-
-    public static SplitCompletionDeltaMotion GetDeltaMotion(
-        TimeSpan elapsed,
-        TimeSpan duration,
-        float slideDistance)
-    {
-        if (slideDistance <= 0f || duration <= TimeSpan.Zero)
-        {
-            return new SplitCompletionDeltaMotion(0f, 1f);
-        }
-
-        TimeSpan fadeDuration = GetFadeDuration(duration);
-        if (elapsed < TimeSpan.Zero || elapsed >= duration)
-        {
-            return new SplitCompletionDeltaMotion(slideDistance, 0f);
-        }
-
-        TimeSpan fadeOutStart = duration - fadeDuration;
-        TimeSpan deltaFadeOutStart = fadeOutStart - TimeSpan.FromMilliseconds(
-            fadeDuration.TotalMilliseconds * SplitCompletionDeltaOutroLeadRatio);
-        TimeSpan deltaIntroStart = fadeDuration + SplitCompletionDeltaIntroGap;
-        TimeSpan deltaIntroDuration = TimeSpan.FromMilliseconds(Math.Max(
-            0.24 * 1000d,
-            Math.Min(
-                0.40 * 1000d,
-                fadeDuration.TotalMilliseconds * SplitCompletionDeltaIntroDurationRatio)));
-        TimeSpan deltaIntroEnd = deltaIntroStart + deltaIntroDuration;
-
-        if (elapsed < deltaIntroStart)
-        {
-            return new SplitCompletionDeltaMotion(slideDistance, 0f);
-        }
-
-        if (elapsed < deltaIntroEnd)
-        {
-            float progress = (float)((elapsed - deltaIntroStart).TotalMilliseconds / deltaIntroDuration.TotalMilliseconds);
-            float reveal = EaseInOut(progress);
-            return new SplitCompletionDeltaMotion(slideDistance * (1f - reveal), reveal);
-        }
-
-        if (elapsed > deltaFadeOutStart)
-        {
-            float progress = (float)((elapsed - deltaFadeOutStart).TotalMilliseconds / fadeDuration.TotalMilliseconds);
-            float hide = EaseInOut(progress);
-            return new SplitCompletionDeltaMotion(slideDistance * hide, 1f - hide);
-        }
-
-        return new SplitCompletionDeltaMotion(0f, 1f);
-    }
-
-    public static float GetDeltaSlideDistance(float deltaFontSize)
-    {
-        return Math.Clamp(
-            deltaFontSize * SplitCompletionDeltaSlideDistanceRatio,
-            SplitCompletionDeltaMinSlideDistance,
-            SplitCompletionDeltaMaxSlideDistance);
-    }
+    public static SplitCompletionDeltaMotion GetDeltaMotion(TimeSpan elapsed, TimeSpan duration, float slideDistance) =>
+        SplitCompletionTimeline.GetDeltaMotion(elapsed, duration, slideDistance);
 
     public static void Render(
         Graphics graphics,
@@ -188,14 +58,13 @@ internal static class SplitCompletionAnimationRenderer
             return geometry.Bounds;
         }
 
-        (int firstRowIndex, int lastRowIndex) = GetRenderedRowRange(context);
-        Rectangle firstVisibleRow = context.Layout.GetRowRect(firstRowIndex);
-        Rectangle lastVisibleRow = context.Layout.GetRowRect(lastRowIndex);
-        int animationHeight = firstVisibleRow.Height * ReservedRowCount +
-            context.Layout.RowGap * Math.Max(0, ReservedRowCount - 1);
-        int visibleCenterY = firstVisibleRow.Top + (lastVisibleRow.Bottom - firstVisibleRow.Top) / 2;
-        int animationTop = visibleCenterY - animationHeight / 2;
-        return new Rectangle(firstVisibleRow.X, animationTop, firstVisibleRow.Width, animationHeight);
+        IReadOnlyList<SplitDisplayRow> rows = SplitDisplayRows.Build(
+            context.Settings,
+            context.Statuses,
+            context.CurrentSplitIndex,
+            context.VisibleStatusRowCount,
+            context.IgnoreVisibleGroupLimit);
+        return SplitCompletionTimeline.GetAnimationBounds(context.Layout, rows, context.VisibleStatusRowCount);
     }
 
     public static SplitCompletionAnimationGeometry CaptureGeometry(
@@ -207,45 +76,6 @@ internal static class SplitCompletionAnimationRenderer
         Rectangle bounds = GetAnimationBounds(naturalContext);
         return new SplitCompletionAnimationGeometry(bounds,
             GetCenterX(graphics, naturalContext, resources, naturalContext.Layout.TimerRect, bounds));
-    }
-
-    private static (int FirstRowIndex, int LastRowIndex) GetRenderedRowRange(OverlayRenderContext context)
-    {
-        IReadOnlyList<SplitDisplayRow> rows = SplitDisplayRows.Build(
-            context.Settings,
-            context.Statuses,
-            context.CurrentSplitIndex,
-            context.VisibleStatusRowCount,
-            context.IgnoreVisibleGroupLimit);
-        if (rows.Count == 0)
-        {
-            return (0, Math.Max(ReservedRowCount, context.VisibleStatusRowCount) - 1);
-        }
-
-        int first = rows.Min(row => row.RowIndex);
-        int last = rows.Max(row => row.RowIndex);
-        int span = last - first + 1;
-        if (span >= ReservedRowCount)
-        {
-            return (first, last);
-        }
-
-        int totalRows = Math.Max(Math.Max(context.VisibleStatusRowCount, last + 1), ReservedRowCount);
-        int start = first - (ReservedRowCount - span) / 2;
-        start = Math.Clamp(start, 0, Math.Max(0, totalRows - ReservedRowCount));
-        return (start, start + ReservedRowCount - 1);
-    }
-
-    private static TimeSpan GetFadeDuration(TimeSpan duration)
-    {
-        double seconds = Math.Min(SplitCompletionFadeDuration.TotalSeconds, duration.TotalSeconds * 0.45);
-        return TimeSpan.FromSeconds(Math.Max(0.05, seconds));
-    }
-
-    private static float EaseInOut(float value)
-    {
-        float t = Math.Clamp(value, 0f, 1f);
-        return t * t * (3f - 2f * t);
     }
 
     private static void DrawIcon(
@@ -264,7 +94,7 @@ internal static class SplitCompletionAnimationRenderer
             return;
         }
 
-        Rectangle iconRect = GetIconRect(context, listBounds, centerX);
+        Rectangle iconRect = GetIconRect(context.Settings, listBounds, centerX);
 
         if (iconFileNames.Count == 1)
         {
@@ -273,14 +103,7 @@ internal static class SplitCompletionAnimationRenderer
         }
 
         TimeSpan duration = GetAnimationDuration(context.Settings);
-        float progress = Math.Clamp((float)(elapsed.TotalMilliseconds / duration.TotalMilliseconds), 0f, 0.999f);
-        float position = progress * iconFileNames.Count;
-        int iconIndex = Math.Min(iconFileNames.Count - 1, (int)position);
-        float localProgress = position - iconIndex;
-        bool hasNextIcon = iconIndex < iconFileNames.Count - 1;
-        float fadeProgress = hasNextIcon
-            ? EaseInOut((localProgress - 0.68f) / 0.32f)
-            : 0f;
+        (int iconIndex, float fadeProgress) = GetIconFrame(elapsed, duration, iconFileNames.Count);
 
         DrawIconFrame(
             graphics,
@@ -291,7 +114,7 @@ internal static class SplitCompletionAnimationRenderer
             iconRect,
             opacity * (1f - fadeProgress));
 
-        if (hasNextIcon && fadeProgress > 0.01f)
+        if (fadeProgress > 0.01f)
         {
             DrawIconFrame(
                 graphics,
@@ -302,20 +125,6 @@ internal static class SplitCompletionAnimationRenderer
                 iconRect,
                 opacity * fadeProgress);
         }
-    }
-
-    private static Rectangle GetIconRect(OverlayRenderContext context, Rectangle listBounds, float centerX)
-    {
-        int maxIconSize = Math.Max(1, Math.Min((int)(listBounds.Width * 0.475f), (int)(listBounds.Height * 0.40f)));
-        int minIconSize = Math.Min(context.ScaleInt(90), maxIconSize);
-        int iconSize = Math.Clamp(context.ScaleInt(188), minIconSize, maxIconSize);
-        int iconX = (int)Math.Round(centerX - iconSize / 2f, MidpointRounding.AwayFromZero);
-        iconX = Math.Clamp(iconX, listBounds.Left, listBounds.Right - iconSize);
-        return new Rectangle(
-            iconX,
-            listBounds.Top + Math.Max(0, (int)Math.Round(listBounds.Height * SplitCompletionIconTopRatio)),
-            iconSize,
-            iconSize);
     }
 
     private static void DrawIconFrame(
@@ -347,7 +156,7 @@ internal static class SplitCompletionAnimationRenderer
         TimeSpan elapsed,
         float opacity)
     {
-        Rectangle iconRect = GetIconRect(context, listBounds, centerX);
+        Rectangle iconRect = GetIconRect(context.Settings, listBounds, centerX);
         int leftPadding = Math.Max(context.ScaleInt(6), (int)Math.Round(listBounds.Width * SplitCompletionTextLeftPaddingRatio));
         int rightPadding = Math.Max(context.ScaleInt(1), (int)Math.Round(listBounds.Width * SplitCompletionTextRightPaddingRatio));
         int top = iconRect.Bottom + Math.Max(context.ScaleInt(4), (int)Math.Round(listBounds.Height * SplitCompletionIconTextGapRatio));
@@ -534,33 +343,10 @@ internal static class SplitCompletionAnimationRenderer
             return geometry.CenterX;
         }
 
-        bool useMainTimer = SplitCompletionAnimationHorizontalPositions.Normalize(
-                context.Settings.Overlay.SplitCompletionAnimationHorizontalPosition) == SplitCompletionAnimationHorizontalPositions.MainTimer &&
-            (context.Settings.Overlay.Columns.Timer.Show || context.Settings.Overlay.Columns.TimerMilliseconds.Show);
-        if (!useMainTimer)
-        {
-            if (SplitListRenderer.GetColumnRects(context.Settings, listBounds).Time is Rectangle timeColumn && timeColumn.Width > 0)
-            {
-                return timeColumn.Left + timeColumn.Width / 2f;
-            }
-
-            return listBounds.Left + listBounds.Width / 2f;
-        }
-
         Rectangle timerTextBounds = TimerRenderer.GetTimerTextBounds(context, timerRect);
-        float groupWidth = TimerRenderer.MeasureTimerTextGroupWidth(graphics, context, resources, timerTextBounds);
-        float centerX = timerTextBounds.Left + groupWidth / 2f;
-        return Math.Clamp(centerX, listBounds.Left, listBounds.Right);
-    }
-
-    private static string GetDeltaText(
-        AppSettings settings,
-        SplitComparison comparison,
-        bool showComparison)
-    {
-        return showComparison && comparison.ShowDelta && comparison.Delta is TimeSpan delta
-            ? TimeText.FormatDelta(delta, settings.Overlay.EnableDynamicDeltaTimeUnits)
-            : string.Empty;
+        float width = TimerTextLayout.AnchorsToTimer(context.Settings)
+            ? TimerRenderer.MeasureTimerTextGroupWidth(graphics, context, resources, timerTextBounds) : 0f;
+        return TimerTextLayout.CompletionCenter(context.Settings, listBounds, timerTextBounds, width);
     }
 
     private static float GetValueFontSize(

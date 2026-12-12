@@ -10,108 +10,52 @@ public sealed record SplitConditionDataRow(
     int ConditionIndex,
     bool IsAttached = false);
 
+public readonly record struct SplitTimingRow(string Key, SplitCondition Condition);
+
+public sealed record SplitTimingGroup(string Id, string DisplayName, int RouteIndex, bool IsAttached,
+    SplitCondition Condition, IReadOnlyList<SplitTimingRow> Rows)
+{
+    public bool TryGetTime(IReadOnlyDictionary<string, string> values, out TimeSpan time) =>
+        SplitConditionDataRows.TryGetSplitTime(values, Rows, Condition, IsAttached, out time);
+
+    public IEnumerable<SplitConditionDataRow> DisplayRows(string? language)
+    {
+        for (int index = 0; index < Rows.Count; index++)
+        {
+            var (key, fact) = Rows[index];
+            string name = IsAttached ? DisplayName :
+                SplitConditionDataRows.CreateDisplayName(DisplayName, fact, Rows.Count, language);
+            yield return new SplitConditionDataRow(key, name, Id, DisplayName,
+                fact.Clone(), RouteIndex, IsAttached ? -1 : index, IsAttached);
+        }
+    }
+}
+
 public static class SplitConditionDataRows
 {
-    public static IReadOnlyList<string> BuildKeys(AppSettings settings)
-    {
-        return BuildKeys(settings.Route.SplitRoute);
-    }
+    public static IReadOnlyList<string> BuildKeys(AppSettings settings) => BuildKeys(settings.Route.SplitRoute);
 
-    public static IReadOnlyList<string> BuildKeys(IEnumerable<SplitRouteEntry> route)
+    public static IReadOnlyList<string> BuildKeys(IEnumerable<SplitRouteEntry> route) =>
+        Describe(route).SelectMany(group => group.Rows.Select(row => row.Key)).ToList();
+
+    public static IReadOnlyList<SplitConditionDataRow> Build(AppSettings settings) =>
+        Build(settings.Route.SplitRoute, settings.General.Language);
+
+    public static IReadOnlyList<SplitConditionDataRow> Build(IEnumerable<SplitRouteEntry> route, string? language = null) =>
+        Describe(route).SelectMany(group => group.DisplayRows(language)).ToList();
+
+    public static IEnumerable<SplitTimingGroup> Describe(IEnumerable<SplitRouteEntry> route)
     {
-        var keys = new List<string>();
-        var seenKeys = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        int index = 0;
         foreach (SplitRouteEntry entry in route)
         {
-            if (!entry.Enabled || string.IsNullOrWhiteSpace(entry.Id))
-            {
-                continue;
-            }
-
-            string splitId = entry.Id.Trim();
-            if (entry.IsAttached)
-            {
-                keys.Add(CreateCompletedSplitKey(splitId));
-                continue;
-            }
-
-            foreach (SplitCondition fact in (entry.Condition ?? SplitCondition.All([]))
-                         .ToFlatGroup()
-                         .GetFactConditions())
-            {
-                string baseKey = CreateBaseKey(splitId, fact);
-                int occurrence = seenKeys.TryGetValue(baseKey, out int count) ? count + 1 : 1;
-                seenKeys[baseKey] = occurrence;
-                keys.Add(occurrence == 1 ? baseKey : $"{baseKey}:{occurrence}");
-            }
+            if (!entry.Enabled || string.IsNullOrWhiteSpace(entry.Id)) continue;
+            string id = entry.Id.Trim();
+            string name = string.IsNullOrWhiteSpace(entry.DisplayName) ? id : entry.DisplayName.Trim();
+            var condition = entry.Condition ?? SplitCondition.All([]);
+            yield return new SplitTimingGroup(id, name, index++, entry.IsAttached, condition,
+                TimingRows(id, condition, entry.IsAttached));
         }
-
-        return keys;
-    }
-
-    public static IReadOnlyList<SplitConditionDataRow> Build(AppSettings settings)
-    {
-        return Build(settings.Route.SplitRoute, settings.General.Language);
-    }
-
-    public static IReadOnlyList<SplitConditionDataRow> Build(IEnumerable<SplitRouteEntry> route, string? language = null)
-    {
-        var rows = new List<SplitConditionDataRow>();
-        var seenKeys = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-        int routeIndex = 0;
-        foreach (SplitRouteEntry entry in route)
-        {
-            if (!entry.Enabled || string.IsNullOrWhiteSpace(entry.Id))
-            {
-                continue;
-            }
-
-            string splitId = entry.Id.Trim();
-            string splitDisplayName = string.IsNullOrWhiteSpace(entry.DisplayName)
-                ? splitId
-                : entry.DisplayName.Trim();
-            SplitCondition condition = entry.Condition ?? SplitCondition.All([]);
-            if (entry.IsAttached)
-            {
-                rows.Add(new SplitConditionDataRow(
-                    CreateCompletedSplitKey(splitId),
-                    splitDisplayName,
-                    splitId,
-                    splitDisplayName,
-                    condition.Clone(),
-                    routeIndex,
-                    ConditionIndex: -1,
-                    IsAttached: true));
-                routeIndex++;
-                continue;
-            }
-
-            List<SplitCondition> facts = (entry.Condition ?? SplitCondition.All([]))
-                .ToFlatGroup()
-                .GetFactConditions()
-                .ToList();
-
-            for (int conditionIndex = 0; conditionIndex < facts.Count; conditionIndex++)
-            {
-                SplitCondition fact = facts[conditionIndex];
-                string baseKey = CreateBaseKey(splitId, fact);
-                int occurrence = seenKeys.TryGetValue(baseKey, out int count) ? count + 1 : 1;
-                seenKeys[baseKey] = occurrence;
-
-                rows.Add(new SplitConditionDataRow(
-                    occurrence == 1 ? baseKey : $"{baseKey}:{occurrence}",
-                    CreateDisplayName(splitDisplayName, fact, facts.Count, language),
-                    splitId,
-                    splitDisplayName,
-                    fact.Clone(),
-                    routeIndex,
-                    conditionIndex));
-            }
-
-            routeIndex++;
-        }
-
-        return rows;
     }
 
     public static bool TryGetSplitTime(
@@ -145,7 +89,7 @@ public static class SplitConditionDataRows
 
         return TryGetSplitTime(
             values,
-            BuildTimingRows(settings.Route.SplitRoute, splitId),
+            TimingRows(entry.Id.Trim(), entry.Condition, entry.IsAttached),
             entry.Condition,
             entry.IsAttached,
             out split);
@@ -153,96 +97,87 @@ public static class SplitConditionDataRows
 
     public static IEnumerable<SplitConditionDataRow> ForSplit(AppSettings settings, string splitId)
     {
-        return Build(settings).Where(row => string.Equals(row.SplitId, splitId, StringComparison.OrdinalIgnoreCase));
+        int index = 0;
+        foreach (var entry in settings.Route.SplitRoute)
+        {
+            if (!entry.Enabled || string.IsNullOrWhiteSpace(entry.Id)) continue;
+            if (entry.Id.Trim().Equals(splitId, StringComparison.OrdinalIgnoreCase))
+            {
+                var group = Describe([entry]).Single() with { RouteIndex = index };
+                return group.DisplayRows(settings.General.Language);
+            }
+            index++;
+        }
+        return [];
     }
 
-    private static bool TryGetSplitTime(
-        IReadOnlyDictionary<string, string> values,
-        IReadOnlyList<SplitTimingRow> rows,
-        SplitCondition condition,
-        bool isAttached,
-        out TimeSpan split)
+    internal static bool TryGetSplitTime(IReadOnlyDictionary<string, string> values,
+        IReadOnlyList<SplitTimingRow> rows, SplitCondition condition, bool isAttached, out TimeSpan split)
     {
         split = TimeSpan.Zero;
-        var parsed = new List<TimeSpan>(rows.Count);
-        Dictionary<string, List<TimeSpan>>? factTimes = isAttached
-            ? null
-            : new Dictionary<string, List<TimeSpan>>(StringComparer.OrdinalIgnoreCase);
-        foreach (SplitTimingRow row in rows)
+        if (rows.Count == 0) return false;
+        if (isAttached) return TryGetTime(values, rows[0].Key, out split);
+        var factTimes = new Dictionary<string, TimeSpan>(StringComparer.OrdinalIgnoreCase);
+        foreach (var row in rows)
         {
-            if (!TryGetTime(values, row.Key, out TimeSpan value))
-            {
-                continue;
-            }
-
-            parsed.Add(value);
-            if (factTimes is not null)
-            {
-                string signature = CreateFactSignature(row.Condition);
-                if (!factTimes.TryGetValue(signature, out List<TimeSpan>? times))
-                {
-                    times = [];
-                    factTimes[signature] = times;
-                }
-
-                times.Add(value);
-            }
+            if (!TryGetTime(values, row.Key, out TimeSpan value)) continue;
+            string signature = CreateFactSignature(row.Condition);
+            if (!factTimes.TryGetValue(signature, out var earlier) || value < earlier)
+                factTimes[signature] = value;
         }
-
-        if (parsed.Count == 0)
-        {
-            return false;
-        }
-
-        if (isAttached)
-        {
-            split = parsed.Max();
-            return true;
-        }
-
-        foreach (List<TimeSpan> times in factTimes!.Values)
-        {
-            times.Sort();
-        }
-
-        return TryGetConditionCompletionTime(condition ?? SplitCondition.All([]), factTimes, out split);
+        return TryGetConditionCompletionTime(condition, factTimes, out split);
     }
 
     private static IReadOnlyList<SplitTimingRow> BuildTimingRows(
         IEnumerable<SplitRouteEntry> route,
         string splitId)
     {
+        SplitRouteEntry? entry = route.FirstOrDefault(e => e.Enabled &&
+            string.Equals(e.Id?.Trim(), splitId, StringComparison.OrdinalIgnoreCase));
+        return entry is null ? [] : TimingRows(splitId, entry.Condition, entry.IsAttached);
+    }
+
+    public static IReadOnlyList<SplitTimingRow> TimingRows(string splitId, SplitCondition? condition, bool attached)
+    {
+        condition ??= SplitCondition.All([]);
+        if (attached) return [new(CreateCompletedSplitKey(splitId), condition)];
         var rows = new List<SplitTimingRow>();
         var seenKeys = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-        foreach (SplitRouteEntry entry in route)
+        foreach (SplitCondition fact in condition.GetFactConditions())
         {
-            if (!entry.Enabled ||
-                string.IsNullOrWhiteSpace(entry.Id) ||
-                !string.Equals(entry.Id.Trim(), splitId, StringComparison.OrdinalIgnoreCase))
-            {
-                continue;
-            }
+            string baseKey = CreateBaseKey(splitId, fact);
+            int occurrence = seenKeys.GetValueOrDefault(baseKey) + 1;
+            seenKeys[baseKey] = occurrence;
+            rows.Add(new(occurrence == 1 ? baseKey : $"{baseKey}:{occurrence}", fact));
+        }
+        return rows;
+    }
 
-            string normalizedSplitId = entry.Id.Trim();
-            SplitCondition condition = entry.Condition ?? SplitCondition.All([]);
-            if (entry.IsAttached)
+    public static Dictionary<string, string> RecordedTimes(
+        IEnumerable<SplitStatusSnapshot> statuses, bool includeSplitTotals)
+    {
+        var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (SplitStatusSnapshot status in statuses)
+        {
+            if (status.IsSkipped || (!includeSplitTotals && status.Time is null)) continue;
+            SplitDefinition split = status.Definition;
+            string? total = status.Time is TimeSpan time ? TimeText.FormatRecord(time) : null;
+            if (includeSplitTotals && total is not null) values[split.Id] = total;
+            var rows = TimingRows(split.Id, split.Condition, split.IsAttached);
+            foreach (var row in rows)
             {
-                rows.Add(new SplitTimingRow(CreateCompletedSplitKey(normalizedSplitId), condition));
-                continue;
-            }
-
-            foreach (SplitCondition fact in condition.ToFlatGroup().GetFactConditions())
-            {
-                string baseKey = CreateBaseKey(normalizedSplitId, fact);
-                int occurrence = seenKeys.TryGetValue(baseKey, out int count) ? count + 1 : 1;
-                seenKeys[baseKey] = occurrence;
-                rows.Add(new SplitTimingRow(
-                    occurrence == 1 ? baseKey : $"{baseKey}:{occurrence}",
-                    fact));
+                if (split.IsAttached)
+                {
+                    if (total is not null) values[row.Key] = total;
+                }
+                else if (status.TryGetFactCompletionTime(row.Condition.FactKey, out var observed))
+                    values[row.Key] = TimeText.FormatRecord(observed);
+                else if (total is not null && (rows.Count == 1 ||
+                    status.CompletedFactKeys.Contains(row.Condition.FactKey, StringComparer.OrdinalIgnoreCase)))
+                    values[row.Key] = total;
             }
         }
-
-        return rows;
+        return values;
     }
 
     private static bool TryGetTime(
@@ -287,7 +222,7 @@ public static class SplitConditionDataRows
         return normalized.Trim('-');
     }
 
-    private static string CreateDisplayName(string splitDisplayName, SplitCondition fact, int conditionCount, string? language)
+    internal static string CreateDisplayName(string splitDisplayName, SplitCondition fact, int conditionCount, string? language)
     {
         string factName = SplitTargetDisplayNames.FormatFact(fact, language);
         return conditionCount == 1 && string.Equals(splitDisplayName, factName, StringComparison.OrdinalIgnoreCase)
@@ -297,14 +232,14 @@ public static class SplitConditionDataRows
 
     private static bool TryGetConditionCompletionTime(
         SplitCondition condition,
-        IReadOnlyDictionary<string, List<TimeSpan>> factTimes,
+        IReadOnlyDictionary<string, TimeSpan> factTimes,
         out TimeSpan time)
     {
         time = TimeSpan.Zero;
         string kind = SplitConditionKind.Normalize(condition.Kind);
         if (kind == SplitConditionKind.Fact)
         {
-            return TryGetFactCompletionTime(condition, factTimes, out time);
+            return factTimes.TryGetValue(CreateFactSignature(condition), out time);
         }
 
         List<TimeSpan> childTimes = new();
@@ -341,22 +276,4 @@ public static class SplitConditionDataRows
             .ElementAt(requiredCount - 1);
         return true;
     }
-
-    private static bool TryGetFactCompletionTime(
-        SplitCondition condition,
-        IReadOnlyDictionary<string, List<TimeSpan>> factTimes,
-        out TimeSpan time)
-    {
-        time = TimeSpan.Zero;
-        if (!factTimes.TryGetValue(CreateFactSignature(condition), out List<TimeSpan>? times) ||
-            times.Count == 0)
-        {
-            return false;
-        }
-
-        time = times[0];
-        return true;
-    }
-
-    private readonly record struct SplitTimingRow(string Key, SplitCondition Condition);
 }

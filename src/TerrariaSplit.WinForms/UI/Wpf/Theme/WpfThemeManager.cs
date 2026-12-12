@@ -1,5 +1,6 @@
 using System.Windows;
 using System.Windows.Media;
+using TerrariaSplit.Presentation.Theme;
 using WpfColor = System.Windows.Media.Color;
 
 namespace TerrariaSplit.UI.Wpf.Theme;
@@ -115,8 +116,42 @@ internal static class WpfThemeManager
             [ThemeBundleMarkerKey] = true
         };
         bundle.MergedDictionaries.Add(LoadDictionary("Controls.xaml"));
-        bundle.MergedDictionaries.Add(LoadDictionary(GetColorFileName(theme)));
-        bundle.MergedDictionaries.Add(LoadDictionary(GetDensityFileName(density)));
+        var colors = LoadDictionary(GetColorFileName(theme));
+        var palette = theme == WpfThemePreset.FluentMica ? ManagementDesign.Palette : ManagementDesign.DisabledPalette;
+        foreach (var (name, argb) in palette)
+        {
+            var color = (WpfColor)System.Windows.Media.ColorConverter.ConvertFromString(argb);
+            var brush = new System.Windows.Media.SolidColorBrush(color);
+            brush.Freeze();
+            colors["Theme" + name + "Color"] = color;
+            colors[name + "Brush"] = brush;
+        }
+        foreach (string control in new[] { "Button", "ComboBox", "TextControl", "ToggleButton", "RepeatButton" })
+        {
+            colors[control + "BackgroundDisabled"] = colors["DisabledTrackBrush"];
+            colors[control + "ForegroundDisabled"] = colors["DisabledTextBrush"];
+            colors[control + "BorderBrushDisabled"] = colors["DisabledFillBrush"];
+        }
+        colors["ComboBoxDropDownGlyphForegroundDisabled"] = colors["DisabledTextBrush"];
+        colors["ThumbBackgroundDisabled"] = colors["DisabledSelectedBrush"];
+        bundle.MergedDictionaries.Add(colors);
+        var slider = new Style(typeof(System.Windows.Controls.Slider), (Style)bundle[typeof(System.Windows.Controls.Slider)]);
+        slider.Resources["SliderTrackFill"] = colors["DisabledFillBrush"];
+        slider.Resources["SliderThumbBackground"] = colors["DisabledTextBrush"];
+        slider.Resources["SliderOuterThumbBackground"] = colors["DisabledSelectedBrush"];
+        bundle["DisabledSliderStyle"] = slider;
+        var metrics = LoadDictionary(GetDensityFileName(density));
+        if (density == WpfDensityPreset.Compact)
+        {
+            foreach (var (name, value) in ManagementDesign.CompactMetrics) metrics[name] = value;
+            metrics["CardCornerRadius"] = new CornerRadius(ManagementDesign.CardCornerRadius);
+            metrics["ControlCornerRadius"] = new CornerRadius(ManagementDesign.ControlCornerRadius);
+            metrics["PagePadding"] = new Thickness(ManagementDesign.PagePadding);
+            metrics["CardPadding"] = new Thickness(ManagementDesign.CardPaddingX, ManagementDesign.CardPaddingY,
+                ManagementDesign.CardPaddingX, ManagementDesign.CardPaddingY);
+            metrics["SectionSpacing"] = new Thickness(0, 0, 0, ManagementDesign.SectionGap);
+        }
+        bundle.MergedDictionaries.Add(metrics);
         return bundle;
     }
 

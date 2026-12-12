@@ -4,14 +4,19 @@ public static class ReferenceSplitSetService
 {
     public const string PersonalBestReferenceSetName = "PB";
 
+    public static IReadOnlyDictionary<string, string> GetActiveValues(AppSettings settings) =>
+        settings.Comparison.UsePersonalBestAsReferenceTime
+            ? settings.Comparison.PersonalBestTimes
+            : GetActiveReferenceSet(settings).Splits;
+
     public static bool TryGetReferenceSplit(AppSettings settings, SplitDefinition definition, out TimeSpan split)
     {
-        return SplitConditionDataRows.TryGetSplitTime(settings, GetActiveReferenceSet(settings).Splits, definition, out split);
+        return SplitConditionDataRows.TryGetSplitTime(settings, GetActiveValues(settings), definition, out split);
     }
 
     public static string GetReferenceText(AppSettings settings, string name)
     {
-        return GetActiveReferenceSet(settings).Splits.TryGetValue(name, out string? value) ? value : string.Empty;
+        return GetActiveValues(settings).TryGetValue(name, out string? value) ? value : string.Empty;
     }
 
     public static void SetReferenceText(AppSettings settings, string name, string value)

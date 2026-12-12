@@ -7,62 +7,15 @@ internal sealed class MemoryBridgeClient
 {
     private const string ExecutableName = "TerrariaSplit.MemoryBridge.exe";
 
-    public MemoryBridgeCommandResult Execute(
-        string command, TimeSpan timeout, params string[] arguments)
-    {
-        var clock = Stopwatch.StartNew();
-        AppLog.Debug("memory.command.start", new { command, arguments, timeoutMs = timeout.TotalMilliseconds, executable = FindExecutable(), protocolVersion = MemoryBridge.Protocol.MemoryBridgeProtocol.Version });
-        MemoryBridgeCommandResult result = ExecuteCore(command, timeout, arguments);
-        LogResult(command, result, clock.Elapsed);
-        return result;
-    }
-
-    private MemoryBridgeCommandResult ExecuteCore(
-        string command,
-        TimeSpan timeout,
-        params string[] arguments)
-    {
-        string? executablePath = FindExecutable();
-        if (executablePath is null)
-        {
-            return MemoryBridgeCommandResult.NotStarted($"{ExecutableName} not found.");
-        }
-
-        try
-        {
-            using Process? process = Process.Start(CreateStartInfo(executablePath, command, arguments));
-            if (process is null)
-            {
-                return MemoryBridgeCommandResult.NotStarted($"Failed to start {ExecutableName}.");
-            }
-
-            Task<string> stdout = process.StandardOutput.ReadToEndAsync();
-            Task<string> stderr = process.StandardError.ReadToEndAsync();
-            if (!process.WaitForExit(ToTimeoutMilliseconds(timeout)))
-            {
-                TryKill(process);
-                process.WaitForExit();
-                return MemoryBridgeCommandResult.TimedOutResult(
-                    stdout.GetAwaiter().GetResult().Trim(),
-                    stderr.GetAwaiter().GetResult().Trim());
-            }
-
-            return MemoryBridgeCommandResult.Completed(
-                process.ExitCode,
-                stdout.GetAwaiter().GetResult().Trim(),
-                stderr.GetAwaiter().GetResult().Trim());
-        }
-        catch (Exception ex) when (IsLaunchException(ex))
-        {
-            return MemoryBridgeCommandResult.NotStarted(ex.Message);
-        }
-    }
-
     public async Task<MemoryBridgeCommandResult> ExecuteAsync(
         string command, TimeSpan timeout, CancellationToken cancellationToken, params string[] arguments)
     {
         var clock = Stopwatch.StartNew();
-        AppLog.Debug("memory.command.start", new { command, arguments, timeoutMs = timeout.TotalMilliseconds, executable = FindExecutable(), protocolVersion = MemoryBridge.Protocol.MemoryBridgeProtocol.Version });
+        AppLog.Debug("memory.command.start", new
+        {
+            command, argumentCount = arguments.Length, timeoutMs = timeout.TotalMilliseconds,
+            protocolVersion = MemoryBridge.Protocol.MemoryBridgeProtocol.Version
+        });
         try
         {
             MemoryBridgeCommandResult result = await ExecuteCoreAsync(command, timeout, cancellationToken, arguments).ConfigureAwait(false);
@@ -77,7 +30,11 @@ internal sealed class MemoryBridgeClient
     }
 
     private static void LogResult(string command, MemoryBridgeCommandResult result, TimeSpan elapsed)
-        => AppLog.Debug("memory.command.end", new { command, elapsedMs = elapsed.TotalMilliseconds, result });
+        => AppLog.Debug("memory.command.end", new
+        {
+            command, elapsedMs = elapsed.TotalMilliseconds, result.Started, result.TimedOut, result.ExitCode,
+            outputLength = result.StandardOutput.Length, errorLength = result.StandardError.Length
+        });
 
     private async Task<MemoryBridgeCommandResult> ExecuteCoreAsync(
         string command,
@@ -156,11 +113,6 @@ internal sealed class MemoryBridgeClient
         }
 
         return startInfo;
-    }
-
-    private static int ToTimeoutMilliseconds(TimeSpan timeout)
-    {
-        return checked((int)Math.Clamp(Math.Ceiling(timeout.TotalMilliseconds), 1, int.MaxValue));
     }
 
     private static bool IsLaunchException(Exception exception)

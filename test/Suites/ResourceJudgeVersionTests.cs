@@ -24,13 +24,13 @@ internal static class ResourceJudgeVersionTests
 
     private static void VersionAndLayoutJourney()
     {
-        Check.Equal(72, Marshal.SizeOf<JungleSeedJudgeNativeClient.NativeRequirements>());
+        Check.Equal(72, Marshal.SizeOf<ResourceJudgeNativeClient.NativeRequirements>());
         string[] fields = ["Size", "PyramidItemMask", "PyramidGoldMinimum", "PyramidMaximumDepth", "CrimsonMaximumDistance",
             "JungleMinimumY", "JungleItemMask", "LifeCrystalMinimum", "SpelunkerPotionMinimum", "FeatherfallPotionMinimum",
             "StarfuryMaximumDistance", "FinchStaffMaximumDistance", "WorldSize", "Evil", "TerrariaVersion",
             "DungeonEntranceMask", "TreeScoreMinimum", "HookGemMask"];
         for (int index = 0; index < fields.Length; index++)
-            Check.Equal(index * 4, Marshal.OffsetOf<JungleSeedJudgeNativeClient.NativeRequirements>(fields[index]).ToInt32());
+            Check.Equal(index * 4, Marshal.OffsetOf<ResourceJudgeNativeClient.NativeRequirements>(fields[index]).ToInt32());
         Check.Equal(TerrariaResourceJudgeVersion.Version1461, new ResourceJudgeRequirements(PyramidItemMask: 7).TargetBuild.Version);
         Check.Equal(TerrariaResourceJudgeVersion.Version1461, new ResourceJudgeRequirements(PyramidItemMask: 7,
             TerrariaVersion: TerrariaResourceJudgeVersion.Default).TargetBuild.Version);
@@ -46,7 +46,7 @@ internal static class ResourceJudgeVersionTests
             TerrariaResourceJudgeBuild build = TerrariaResourceJudgeBuilds.ForGameVersion(game);
             Check.Equal(expected, build.Version);
             var q = WorldSeedFilterEvaluator.RequestedRequirements(settings, expected);
-            var native = new JungleSeedJudgeNativeClient.NativeRequirements(q);
+            var native = new ResourceJudgeNativeClient.NativeRequirements(q);
             Check.Equal(72u, native.Size);
             Check.Equal((int)expected, native.TerrariaVersion);
             string signature = WorldPoolSignature.From(settings, LanguageNames.English, game);
@@ -72,7 +72,7 @@ internal static class ResourceJudgeVersionTests
             .Contains("pyramidMaxDepth=-1;pyramidDepthModel=", StringComparison.Ordinal));
         var openAir = WorldSeedFilterEvaluator.RequestedRequirements(depthSettings);
         openAir.Validate();
-        Check.Equal(-1, new JungleSeedJudgeNativeClient.NativeRequirements(openAir).PyramidMaximumDepth);
+        Check.Equal(-1, new ResourceJudgeNativeClient.NativeRequirements(openAir).PyramidMaximumDepth);
         Check.Equal(53, openAir.EndPass);
         Check.False(openAir.PyramidFastEligible);
         new ResourceJudgeRequirements(PyramidMaximumDepth: -1).Validate();
@@ -117,7 +117,7 @@ internal static class ResourceJudgeVersionTests
         q.Validate();
         Check.Equal(93, q.EndPass);
         Check.False(q.PyramidFastEligible);
-        var native = new JungleSeedJudgeNativeClient.NativeRequirements(q);
+        var native = new ResourceJudgeNativeClient.NativeRequirements(q);
         Check.Equal(6, native.DungeonEntranceMask); Check.Equal(150, native.TreeScoreMinimum); Check.Equal(56, native.HookGemMask);
         Check.Equal(32, new ResourceJudgeRequirements(DungeonEntranceMask: 1, CrimsonMaximumDistance: 525).EndPass);
         Check.Equal(97, new ResourceJudgeRequirements(TreeScoreMinimum: 100, LifeCrystalMinimum: 1).EndPass);
@@ -126,7 +126,7 @@ internal static class ResourceJudgeVersionTests
         Check.Throws<ArgumentOutOfRangeException>(() => new ResourceJudgeRequirements(HookGemMask: 64).Validate());
         Check.True(new[] { 1, 2, 4, 8, 16, 32 }.Select(AutoCreateHookGem.AtOrAbove).SequenceEqual(new[] { 63, 62, 60, 56, 48, 32 }));
         int calls = 0;
-        var client = new JungleSeedJudgeNativeClient((seed, _, id, requested, threads) =>
+        var client = new ResourceJudgeNativeClient((seed, _, id, requested, threads) =>
         {
             Check.Equal(q, requested); calls++;
             return Result(seed, id, requested, threads);
@@ -147,7 +147,7 @@ internal static class ResourceJudgeVersionTests
     private static async Task DungeonSelectionJourney(CancellationToken token)
     {
         int calls = 0;
-        var client = new JungleSeedJudgeNativeClient((seed, _, id, q, threads) =>
+        var client = new ResourceJudgeNativeClient((seed, _, id, q, threads) =>
         {
             calls++;
             return Result(seed, id, q, threads);
@@ -162,7 +162,7 @@ internal static class ResourceJudgeVersionTests
             settings.DungeonEntranceMask = mask;
             SettingsSectionNormalizer.NormalizeAutoCreate(settings);
             bool active = mask is > 0 and < 7;
-            Check.True(settings.EnableCheats);
+            Check.True(settings.EnableSeedFiltering);
             Check.Equal(mask, settings.DungeonEntranceMask);
             Check.Equal(active, WorldSeedFilterEvaluator.IsEnabledFor(settings));
             Check.Equal(active ? mask : 0, WorldSeedFilterEvaluator.RequestedRequirements(settings).DungeonEntranceMask);
@@ -179,7 +179,7 @@ internal static class ResourceJudgeVersionTests
             Check.Equal(mask, Race.Client.RaceWorldSettingsFactory.ToAutoCreateWorldSettings(world).DungeonEntranceMask);
             Check.True(cheats.Enabled);
             Check.Equal(active ? UI.Rendering.CheatFilterIndicatorLevel.Terrain : UI.Rendering.CheatFilterIndicatorLevel.Pyramid,
-                UI.Rendering.CheatFilterIndicator.Resolve(cheats));
+                UI.Rendering.CheatFilterIndicator.Resolve(Race.Client.RaceWorldSettingsFactory.EffectiveFilters(cheats, true)));
         }
         settings.TreeScoreMinimum = 150;
         settings.DungeonEntranceMask = 0;
@@ -193,6 +193,18 @@ internal static class ResourceJudgeVersionTests
 
     private static void FilterTierJourney()
     {
+        var disabled = JsonSerializer.Deserialize<AutoCreateWorldSettings>(
+            """{"EnableCheats":false,"PyramidMaximumDepth":10,"ResourceFilterLifeCrystalMinimum":8}""")!;
+        Check.False(disabled.EnableSeedFiltering);
+        Check.True(JsonSerializer.Serialize(disabled).Contains("\"EnableCheats\":false", StringComparison.Ordinal));
+        Check.False(EffectiveSeedFilters.From(disabled).HasConditions);
+        Check.Equal(0, WorldSeedFilterEvaluator.RequestedRequirements(disabled).LifeCrystalMinimum);
+        disabled.EnableSeedFiltering = true;
+        Check.Equal(10, EffectiveSeedFilters.From(disabled).PyramidMaximumDepth);
+        Check.Equal(6, WorldSeedFilterEvaluator.RequestedRequirements(disabled).LifeCrystalMinimum);
+        disabled.FixedSeed = "123";
+        Check.False(EffectiveSeedFilters.From(disabled).HasConditions);
+        Check.Equal(0, WorldSeedFilterEvaluator.RequestedRequirements(disabled).LifeCrystalMinimum);
         Check.Sequence(new[] { 0, 30, 20, 10, 2 }, AutoCreatePyramidFilterDepth.All);
         Check.Sequence(new[] { 0, 1, 2, 3, 4 }, AutoCreatePyramidCoinPileMinimum.All);
         foreach (var (size, jungleY, crimsonFar) in new[]
@@ -240,35 +252,35 @@ internal static class ResourceJudgeVersionTests
 
     private static async Task NewFilterNativeJourney(CancellationToken token)
     {
-        var client = new JungleSeedJudgeNativeClient(JungleSeedJudgeNativeLibraryLocator.ResolvePath(), TimeSpan.FromSeconds(60));
+        var client = new ResourceJudgeNativeClient(ResourceJudgeNativeLibraryLocator.ResolvePath(), TimeSpan.FromSeconds(60));
         foreach (var version in new[] { TerrariaResourceJudgeVersion.Version1458, TerrariaResourceJudgeVersion.Version1461 })
             foreach (var q in new ResourceJudgeRequirements[]
             {
                 new(DungeonEntranceMask: 6, TerrariaVersion: version), new(TreeScoreMinimum: 150, TerrariaVersion: version),
                 new(HookGemMask: 60, TerrariaVersion: version), new(DungeonEntranceMask: 7, TreeScoreMinimum: 100, HookGemMask: 63, TerrariaVersion: version)
             })
-                await CheckNative(client, q, JungleSeedJudgeGameMode.Classic, token);
+                await CheckNative(client, q, ResourceJudgeGameMode.Classic, token);
         foreach (string seed in new[] { "85", "1621" })
         {
             var q = new ResourceJudgeRequirements(PyramidItemMask: 7, PyramidMaximumDepth: -1);
-            var result = await client.AnalyzeAsync(seed, JungleSeedJudgeGameMode.Classic, token, q, threads: 1);
+            var result = await client.AnalyzeAsync(seed, ResourceJudgeGameMode.Classic, token, q, threads: 1);
             Check.True(result.Complete);
-            Check.Equal(seed == "85" ? JungleSeedJudgeDecision.Accepted : JungleSeedJudgeDecision.Rejected, result.Decision!.Value);
+            Check.Equal(seed == "85" ? ResourceJudgeDecision.Accepted : ResourceJudgeDecision.Rejected, result.Decision!.Value);
         }
     }
 
     private static void ResponseJourney()
     {
-        string Serialize(JungleSeedJudgeResult result) => JsonSerializer.Serialize(result,
+        string Serialize(ResourceJudgeResult result) => JsonSerializer.Serialize(result,
             new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
         foreach (TerrariaResourceJudgeVersion version in new[] { TerrariaResourceJudgeVersion.Version1458, TerrariaResourceJudgeVersion.Version1461 })
         {
             var q = new ResourceJudgeRequirements(PyramidItemMask: 7, TerrariaVersion: version);
-            JungleSeedJudgeResult response = Result("0", "test", q, 1);
-            Check.True(JungleSeedJudgeProtocolSerializer.DeserializeResponse(Serialize(response), "test", version).Complete);
+            ResourceJudgeResult response = Result("0", "test", q, 1);
+            Check.True(ResourceJudgeProtocolSerializer.DeserializeResponse(Serialize(response), "test", version).Complete);
             TerrariaResourceJudgeBuild other = TerrariaResourceJudgeBuilds.ForVersion(version == TerrariaResourceJudgeVersion.Version1458
                 ? TerrariaResourceJudgeVersion.Version1461 : TerrariaResourceJudgeVersion.Version1458);
-            foreach (JungleSeedJudgeResult wrong in new[]
+            foreach (ResourceJudgeResult wrong in new[]
             {
                 response with { ProtocolVersion = 6 }, response with { CompatibilityId = other.CompatibilityId },
                 response with { CompatibilityId = "terraria-" + q.TargetBuild.TerrariaVersion + "-resource-judge-filter-v7-sizes-pass97" },
@@ -277,13 +289,13 @@ internal static class ResourceJudgeVersionTests
                 response with { TerrariaVersion = other.TerrariaVersion }, response with { GenerationCompatibilityId = other.GenerationCompatibilityId },
                 response with { TerrariaVersion = null }, response with { GenerationCompatibilityId = null }
             })
-                Check.Throws<InvalidDataException>(() => JungleSeedJudgeProtocolSerializer.DeserializeResponse(Serialize(wrong), "test", version));
-            Check.Throws<InvalidDataException>(() => JungleSeedJudgeProtocolSerializer.DeserializeResponse(Serialize(response), "different-id", version));
-            JungleSeedJudgeResult failure = response with { Status = JungleSeedJudgeStatus.GenerationFailed,
+                Check.Throws<InvalidDataException>(() => ResourceJudgeProtocolSerializer.DeserializeResponse(Serialize(wrong), "test", version));
+            Check.Throws<InvalidDataException>(() => ResourceJudgeProtocolSerializer.DeserializeResponse(Serialize(response), "different-id", version));
+            ResourceJudgeResult failure = response with { Status = ResourceJudgeStatus.GenerationFailed,
                 Decision = null, TerrariaVersion = null, GenerationCompatibilityId = null, Detail = "native generation failed" };
-            Check.Equal(JungleSeedJudgeStatus.GenerationFailed,
-                JungleSeedJudgeProtocolSerializer.DeserializeResponse(Serialize(failure), "test", version).Status);
-            Check.True(JungleSeedJudgeProtocolSerializer.DeserializeResponse(Serialize(response with
+            Check.Equal(ResourceJudgeStatus.GenerationFailed,
+                ResourceJudgeProtocolSerializer.DeserializeResponse(Serialize(failure), "test", version).Status);
+            Check.True(ResourceJudgeProtocolSerializer.DeserializeResponse(Serialize(response with
                 { RequestedThreads = 8, AvailableThreads = 16, Threads = 6 }), "test", version).Complete);
         }
     }
@@ -291,7 +303,7 @@ internal static class ResourceJudgeVersionTests
     private static async Task PipelineJourney(CancellationToken token)
     {
         var recorded = new List<TerrariaResourceJudgeVersion>();
-        var client = new JungleSeedJudgeNativeClient((seed, _, id, q, threads) =>
+        var client = new ResourceJudgeNativeClient((seed, _, id, q, threads) =>
         {
             recorded.Add(q.TerrariaVersion);
             return Result(seed, id, q, threads);
@@ -299,7 +311,7 @@ internal static class ResourceJudgeVersionTests
         using var evaluator = new WorldSeedFilterEvaluator(client);
         foreach ((string game, TerrariaResourceJudgeVersion expected) in Mappings())
         {
-            var loop = new PyramidSeedPreScreenLoop(evaluator, _ => { });
+            var loop = new VisibleSeedLoop(evaluator, _ => { });
             var ui = new SeedUi();
             Check.True((await loop.RunAsync(Settings(), TerrariaMenuProfile.FromVersion(game), ui, ui, token)).Accepted);
             Check.Equal(expected, recorded[^1]);
@@ -314,26 +326,26 @@ internal static class ResourceJudgeVersionTests
 
     private static async Task NativeJourney(CancellationToken token)
     {
-        var client = new JungleSeedJudgeNativeClient(JungleSeedJudgeNativeLibraryLocator.ResolvePath(), TimeSpan.FromSeconds(60));
+        var client = new ResourceJudgeNativeClient(ResourceJudgeNativeLibraryLocator.ResolvePath(), TimeSpan.FromSeconds(60));
         foreach (TerrariaResourceJudgeVersion version in new[] { TerrariaResourceJudgeVersion.Version1458, TerrariaResourceJudgeVersion.Version1461 })
         {
             for (int size = 1; size <= 3; size++) for (int evil = 1; evil <= 2; evil++)
-                await CheckNative(client, new(PyramidItemMask: 7, WorldSize: size, Evil: evil, TerrariaVersion: version), JungleSeedJudgeGameMode.Classic, token);
-            foreach (JungleSeedJudgeGameMode mode in new[] { JungleSeedJudgeGameMode.Expert, JungleSeedJudgeGameMode.Master, JungleSeedJudgeGameMode.Journey })
+                await CheckNative(client, new(PyramidItemMask: 7, WorldSize: size, Evil: evil, TerrariaVersion: version), ResourceJudgeGameMode.Classic, token);
+            foreach (ResourceJudgeGameMode mode in new[] { ResourceJudgeGameMode.Expert, ResourceJudgeGameMode.Master, ResourceJudgeGameMode.Journey })
                 await CheckNative(client, new(PyramidItemMask: 7, TerrariaVersion: version), mode, token);
         }
-        await CheckNative(client, new(PyramidItemMask: 7, TerrariaVersion: TerrariaResourceJudgeVersion.Default), JungleSeedJudgeGameMode.Classic, token);
-        await CheckNative(client, new(PyramidItemMask: 7, TerrariaVersion: TerrariaResourceJudgeVersion.Version1458), JungleSeedJudgeGameMode.Classic, token);
-        JungleSeedJudgeResult[] full = await Task.WhenAll(new[] { TerrariaResourceJudgeVersion.Version1458, TerrariaResourceJudgeVersion.Version1461 }
-            .Select(version => CheckNative(client, new(LifeCrystalMinimum: 1, TerrariaVersion: version), JungleSeedJudgeGameMode.Classic, token)));
+        await CheckNative(client, new(PyramidItemMask: 7, TerrariaVersion: TerrariaResourceJudgeVersion.Default), ResourceJudgeGameMode.Classic, token);
+        await CheckNative(client, new(PyramidItemMask: 7, TerrariaVersion: TerrariaResourceJudgeVersion.Version1458), ResourceJudgeGameMode.Classic, token);
+        ResourceJudgeResult[] full = await Task.WhenAll(new[] { TerrariaResourceJudgeVersion.Version1458, TerrariaResourceJudgeVersion.Version1461 }
+            .Select(version => CheckNative(client, new(LifeCrystalMinimum: 1, TerrariaVersion: version), ResourceJudgeGameMode.Classic, token)));
         Check.True(full.All(result => result.CheckpointPassIndex == 97));
         Check.False(full[0].GenerationCompatibilityId == full[1].GenerationCompatibilityId);
     }
 
-    private static async Task<JungleSeedJudgeResult> CheckNative(JungleSeedJudgeNativeClient client, ResourceJudgeRequirements q,
-        JungleSeedJudgeGameMode mode, CancellationToken token)
+    private static async Task<ResourceJudgeResult> CheckNative(ResourceJudgeNativeClient client, ResourceJudgeRequirements q,
+        ResourceJudgeGameMode mode, CancellationToken token)
     {
-        JungleSeedJudgeResult result = await client.AnalyzeAsync("0", mode, token, q, threads: 1);
+        ResourceJudgeResult result = await client.AnalyzeAsync("0", mode, token, q, threads: 1);
         Check.True(result.Complete);
         Check.Equal(q.TargetBuild.TerrariaVersion, result.TerrariaVersion);
         Check.Equal(q.TargetBuild.GenerationCompatibilityId, result.GenerationCompatibilityId);
@@ -343,15 +355,15 @@ internal static class ResourceJudgeVersionTests
         return result;
     }
 
-    private static JungleSeedJudgeResult Result(string seed, string id, ResourceJudgeRequirements q, int threads) =>
-        new(JungleSeedJudgeProtocol.Version, id, q.TargetBuild.CompatibilityId, JungleSeedJudgeStatus.Complete,
-            seed, JungleSeedJudgeDecision.Accepted, "RequirementsSatisfied", q.EndPass, q.EndPass,
+    private static ResourceJudgeResult Result(string seed, string id, ResourceJudgeRequirements q, int threads) =>
+        new(ResourceJudgeProtocol.Version, id, q.TargetBuild.CompatibilityId, ResourceJudgeStatus.Complete,
+            seed, ResourceJudgeDecision.Accepted, "RequirementsSatisfied", q.EndPass, q.EndPass,
             q.PyramidFastEligible ? "PyramidFast" : "FullPrefix", false, threads, 16, threads, 1, 1,
             TerrariaVersion: q.TargetBuild.TerrariaVersion, GenerationCompatibilityId: q.TargetBuild.GenerationCompatibilityId);
 
     private static AutoCreateWorldSettings Settings() => new()
     {
-        EnableCheats = true, EnablePyramidFilter = true, PyramidFilterItemMask = 7, PyramidMaximumDepth = 0, HookGemMask = 0,
+        EnableSeedFiltering = true, EnablePyramidFilter = true, PyramidFilterItemMask = 7, PyramidMaximumDepth = 0, HookGemMask = 0,
         WorldSize = AutoCreateWorldSize.Small, WorldEvil = AutoCreateWorldEvil.Crimson,
         WorldDifficulty = AutoCreateWorldDifficulty.Classic, JungleRouteDepth = AutoCreateJungleRouteDepth.None
     };
@@ -365,16 +377,12 @@ internal static class ResourceJudgeVersionTests
         yield return ("1.4.6.2", TerrariaResourceJudgeVersion.Version1461);
     }
 
-    private sealed class SeedUi : IPyramidSeedRandomizer, IPyramidVisibleSeedReader
+    private sealed class SeedUi : IVisibleSeedRandomizer, IVisibleSeedReader
     {
         private int seed = 10;
         public string ReadCurrentSeed() => seed.ToString();
-        public bool TryPredictNextSeedBatch(int count, out IReadOnlyList<string> seeds, out string detail)
-        {
-            seeds = Enumerable.Range(seed + 1, count).Select(value => value.ToString()).ToArray(); detail = "predicted"; return true;
-        }
         public Task<bool> RandomizeVisibleSeedAsync(int attempt, CancellationToken token) { seed++; return Task.FromResult(true); }
-        public Task<PyramidVisibleSeedReadResult> WaitForSeedAfterRandomizeAsync(string? previous, CancellationToken token) =>
-            Task.FromResult(PyramidVisibleSeedReadResult.FromSeed(seed.ToString(), 1));
+        public Task<VisibleSeedReadResult> WaitForSeedAfterRandomizeAsync(string? previous, CancellationToken token) =>
+            Task.FromResult(VisibleSeedReadResult.FromSeed(seed.ToString(), 1));
     }
 }

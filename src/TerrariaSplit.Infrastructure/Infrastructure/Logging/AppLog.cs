@@ -51,7 +51,7 @@ public static class AppLog
         Operation.Value = new(Guid.NewGuid().ToString("N"), name, null,
             Provider.MinimumLevel == LogLevel.None ? null : Provider.Freeze(parameters));
         var clock = Stopwatch.StartNew();
-        Event(LogLevel.Information, "App", "operation.start", new { name, parameters });
+        Event(LogLevel.Information, "App", "operation.start", new { name, parameters = Operation.Value.Parameters });
         return new CallbackScope(() =>
         {
             Event(LogLevel.Debug, "App", "operation.end", new { name, elapsedMs = clock.Elapsed.TotalMilliseconds });

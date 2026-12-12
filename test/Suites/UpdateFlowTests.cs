@@ -1,6 +1,8 @@
 using System.IO.Compression;
 using System.Net;
 using System.Text;
+using System.Diagnostics;
+using TerrariaSplit.Client.Updating;
 
 namespace TerrariaSplit.Tests;
 
@@ -10,7 +12,8 @@ internal static class UpdateFlowTests
     {
         yield return TestCase.Async("update discovery accepts only a newer stable release with the exact asset and digest", TestSuite.Flow, ReleaseDiscovery);
         yield return TestCase.Sync("update package blocks traversal and protected user roots before installation", TestSuite.Flow, PackageSafety);
-        yield return TestCase.Sync("update installation replaces managed files, removes obsolete assets and preserves user data", TestSuite.Flow, InstallationJourney);
+        yield return TestCase.Sync("update installation requires an explicit startup confirmation and preserves blocked rollback files", TestSuite.Flow, InstallationJourney);
+        yield return TestCase.Sync("update waits for a confirmed child and restores the installation on launch, exit and timeout failures", TestSuite.Flow, StartupJourney);
     }
 
     private static async Task ReleaseDiscovery(CancellationToken cancellationToken)
@@ -37,6 +40,18 @@ internal static class UpdateFlowTests
             valid.Replace("TerrariaSplit-v2.0.0.0-win-x64.zip", "TerrariaSplit_v2.0.0.0.zip"),
             valid.Replace("sha256:" + digest, "")
         ];
+        using (var current = new GitHubApplicationUpdateService())
+        {
+            var number = current.CurrentVersion;
+            string label = System.Diagnostics.FileVersionInfo.GetVersionInfo(typeof(GitHubApplicationUpdateService).Assembly.Location)
+                .ProductVersion!.Split('+')[0];
+            Check.Equal(label, GitHubReleaseClient.DisplayVersion(number));
+            var sameNumber = valid.Replace("2.0.0.0", number.ToString(4));
+            using var service = new GitHubApplicationUpdateService(new StaticResponseHandler(sameNumber));
+            var expected = label.EndsWith("-beta", StringComparison.Ordinal)
+                ? ApplicationUpdateCheckKind.UpdateAvailable : ApplicationUpdateCheckKind.UpToDate;
+            Check.Equal(expected, (await service.CheckAsync(cancellationToken)).Kind);
+        }
         foreach (string json in rejected)
         {
             using var service = new GitHubApplicationUpdateService(new StaticResponseHandler(json), new Version(1, 9, 0, 0));
@@ -89,12 +104,111 @@ internal static class UpdateFlowTests
         Directory.CreateDirectory(Path.Combine(package, "Assets"));
         File.WriteAllText(Path.Combine(package, "Assets", "current.txt"), "current");
 
-        ApplicationUpdateCommandLine.ApplyPackage(package, target, directory.Combine("备份 空间"));
-        Check.Equal("new", File.ReadAllText(Path.Combine(target, "TerrariaSplit.exe")));
-        Check.True(File.Exists(Path.Combine(target, "Assets", "current.txt")));
-        Check.False(File.Exists(Path.Combine(target, "Assets", "obsolete.txt")));
+        Check.Throws<InvalidOperationException>(() =>
+            ApplicationUpdateCommandLine.InstallFiles(package, target, Guid.NewGuid().ToString("N"), null, _ => { }));
+        Check.Equal("old", File.ReadAllText(Path.Combine(target, "TerrariaSplit.exe")));
+        Check.False(File.Exists(Path.Combine(target, "Assets", "current.txt")));
+        Check.True(File.Exists(Path.Combine(target, "Assets", "obsolete.txt")));
         Check.Equal("user-settings", File.ReadAllText(Path.Combine(target, "Settings", "settings.json")));
         Check.Equal("user-data", File.ReadAllText(Path.Combine(target, "Data", "pb.json")));
+
+        Check.Throws<InvalidDataException>(() => ApplicationUpdateCommandLine.InstallFiles(
+            package, package, Guid.NewGuid().ToString("N"), null, _ => { }));
+        string blockedId = Guid.NewGuid().ToString("N");
+        string transactionDir = Path.Combine(target, ".terrariasplit-update-" + blockedId);
+        Check.Throws<AggregateException>(() => ApplicationUpdateCommandLine.InstallFiles(package, target, blockedId, null,
+            _ =>
+            {
+                File.WriteAllText(Path.Combine(transactionDir, "new", "Runtime"), "occupied");
+                throw new IOException("Simulated failed restart");
+            }));
+        Check.Equal("occupied", File.ReadAllText(Path.Combine(transactionDir, "new", "Runtime")));
+        Check.Equal("old", File.ReadAllText(Path.Combine(transactionDir, "old", "TerrariaSplit.exe")));
+        Check.Equal("user-data", File.ReadAllText(Path.Combine(target, "Data", "pb.json")));
+    }
+
+    private static void StartupJourney()
+    {
+        using var directory = new TestDirectory();
+        string target = directory.Combine("installation");
+        string package = directory.Combine("package");
+        string temporary = directory.Combine("temp");
+        Directory.CreateDirectory(temporary);
+        foreach (var root in new[] { target, package })
+        {
+            WriteManifest(root, "TerrariaSplit.exe", "Assets", "Runtime");
+            Directory.CreateDirectory(Path.Combine(root, "Assets"));
+            File.WriteAllText(Path.Combine(root, "Assets", root == target ? "obsolete.txt" : "current.txt"), "asset");
+            File.WriteAllText(Path.Combine(root, "TerrariaSplit.exe"), root == target ? "old" : "new");
+        }
+        Directory.CreateDirectory(Path.Combine(target, "Data"));
+        string sentinel = Path.Combine(target, "Data", "keep.txt");
+        File.WriteAllText(sentinel, "untouched");
+        Check.False(ApplicationUpdateCommandLine.TryRun(
+            ["--cleanup-update", target, "--updater-pid", int.MaxValue.ToString()], out _));
+        Check.True(File.Exists(sentinel));
+        string? previous = Environment.GetEnvironmentVariable("TMP");
+        try
+        {
+            Environment.SetEnvironmentVariable("TMP", temporary);
+            foreach (string mode in new[] { "launch", "exit", "timeout", "ready" })
+            {
+                string work = UpdateWorkspace.Create();
+                Check.True(Path.GetFullPath(work).StartsWith(temporary, StringComparison.OrdinalIgnoreCase));
+                var startup = UpdateStartupHandshake.Create(work);
+                Process? owned = null;
+                Process Launch()
+                {
+                    if (mode == "launch") throw new IOException("Simulated launch failure.");
+                    var start = new ProcessStartInfo(Environment.ProcessPath!) { UseShellExecute = false, CreateNoWindow = true };
+                    if (Path.GetFileNameWithoutExtension(Environment.ProcessPath) == "dotnet")
+                        start.ArgumentList.Add(typeof(Program).Assembly.Location);
+                    start.ArgumentList.Add("--update-test-child");
+                    start.ArgumentList.Add(mode);
+                    startup.AddArguments(start, "--cleanup-update");
+                    var child = Process.Start(start)!;
+                    owned = Process.GetProcessById(child.Id);
+                    _ = owned.Handle;
+                    return child;
+                }
+                void Install() => ApplicationUpdateCommandLine.InstallFiles(package, target, Path.GetFileName(work), null,
+                    transaction => transaction.ConfirmStartup(Launch, startup,
+                        mode == "timeout" ? TimeSpan.FromMilliseconds(200) : TimeSpan.FromSeconds(5)));
+                try
+                {
+                    if (mode == "launch") Check.Throws<IOException>(Install);
+                    else if (mode == "exit") Check.Throws<InvalidOperationException>(Install);
+                    else if (mode == "timeout") Check.Throws<TimeoutException>(Install);
+                    else Install();
+                    Check.Equal(mode == "ready", startup.IsCommitted());
+                    Check.Equal(mode == "ready" ? "new" : "old", File.ReadAllText(Path.Combine(target, "TerrariaSplit.exe")));
+                    Check.Equal(mode == "ready", File.Exists(Path.Combine(target, "Assets", "current.txt")));
+                    Check.Equal(mode != "ready", File.Exists(Path.Combine(target, "Assets", "obsolete.txt")));
+                    Check.Equal("untouched", File.ReadAllText(sentinel));
+                }
+                finally
+                {
+                    if (owned is not null)
+                    {
+                        using (owned) UpdateTransaction.StopRestartedProcess(owned);
+                    }
+                }
+            }
+        }
+        finally { Environment.SetEnvironmentVariable("TMP", previous); }
+    }
+
+    internal static int RunChild(string[] args)
+    {
+        if (args[1] == "exit") return 17;
+        if (args[1] == "ready")
+        {
+            if (ApplicationUpdateCommandLine.TryRun(args[2..], out _)) return 2;
+            ApplicationUpdateCommandLine.NotifyDesktopReady();
+        }
+        using var signal = Process.GetProcessById(int.Parse(args[Array.IndexOf(args, "--updater-pid") + 1]));
+        signal.WaitForExit(15000);
+        return 0;
     }
 
     private static void WriteManifest(string directory, params string[] roots)

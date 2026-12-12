@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\TerrariaSplit.Linux\TerrariaSplit.Linux.csproj" />
+    <Compile Include="..\..\src\TerrariaSplit.MemoryBridge.Payload\RaceClipboardScope.cs" Link="Shared\RaceClipboardScope.cs" />
+    <Compile Include="..\..\src\TerrariaSplit.MemoryBridge.Payload\LinuxRaceSessionContext.cs" Link="Shared\LinuxRaceSessionContext.cs" />
+    <Compile Include="..\..\src\TerrariaSplit.Linux\Compatibility\ManagedTerrariaImage.cs" Link="Shared\ManagedTerrariaImage.cs" />
+  </ItemGroup>
+</Project>

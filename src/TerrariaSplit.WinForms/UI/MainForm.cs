@@ -37,8 +37,6 @@ internal sealed partial class MainForm : Form
     private Task? runtimeInitializationTask;
     private int firstFrameComponentCount;
     private int statusRenderCount;
-    private long lastSubmittedRuntimeCommandSequence;
-    private long lastAppliedRuntimeCommandSequence;
     private TerrariaSplit.UI.Wpf.Windows.StatisticsWindow? statisticsWindow;
     private int rtssOverlayDispatchPending;
     private bool runtimeResourcesDisposed;
@@ -47,8 +45,6 @@ internal sealed partial class MainForm : Form
 
     private RuntimeServices RuntimeServices =>
         runtimeServices ?? throw new InvalidOperationException("Runtime services are not fully initialized.");
-
-    private WorldPoolStore worldPoolStore => RuntimeServices.WorldPoolStore;
 
     private WorldPoolFillService worldPoolFillService => RuntimeServices.WorldPoolFillService;
 
@@ -102,7 +98,7 @@ internal sealed partial class MainForm : Form
         StartupDiagnostics.RecordTrace("MainFormConstructing");
         runtimeShell.AttachDispatchActions(DispatchedControlTick, DispatchedStatusPaintTick);
         rtssOverlayScheduler = new HighPrecisionScheduler("TerrariaSplit RTSS overlay", QueueRtssOverlayTick);
-        startupCore = MainShellCompositionRoot.CreateStartupCore(SilentPersonalBestUpdateConfirmation);
+        startupCore = MainShellCompositionRoot.CreateStartupCore(ConfirmPersonalBestUpdate);
         StartupDiagnostics.RecordTrace("StartupCoreReady");
         settingsSnapshots = startupCore.SettingsSnapshots;
         appLogger = startupCore.AppLogger;
@@ -181,13 +177,6 @@ internal sealed partial class MainForm : Form
         Padding = Padding.Empty;
 
         StartupDiagnostics.RecordTrace("MainFormConstructed");
-    }
-
-    private static bool SilentPersonalBestUpdateConfirmation(string promptText)
-    {
-        AppLog.ForSource().LogInformation(
-            "Personal best update confirmation handled silently during runtime: " + promptText);
-        return true;
     }
 
     private void MarkFirstFrameComponentRendered()

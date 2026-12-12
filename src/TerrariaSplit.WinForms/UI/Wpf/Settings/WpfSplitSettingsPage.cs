@@ -9,15 +9,11 @@ using FormsClipboard = System.Windows.Forms.Clipboard;
 using WpfButton = System.Windows.Controls.Button;
 using WpfCheckBox = System.Windows.Controls.CheckBox;
 using WpfComboBox = System.Windows.Controls.ComboBox;
-using WpfDragDropEffects = System.Windows.DragDropEffects;
-using WpfDragEventArgs = System.Windows.DragEventArgs;
 using WpfHorizontalAlignment = System.Windows.HorizontalAlignment;
 using WpfKeyEventArgs = System.Windows.Input.KeyEventArgs;
 using WpfListBox = System.Windows.Controls.ListBox;
 using WpfListBoxItem = System.Windows.Controls.ListBoxItem;
-using WpfMouseEventArgs = System.Windows.Input.MouseEventArgs;
 using WpfOrientation = System.Windows.Controls.Orientation;
-using WpfPoint = System.Windows.Point;
 using WpfTextBox = System.Windows.Controls.TextBox;
 
 namespace TerrariaSplit.UI.Wpf.Settings;
@@ -63,10 +59,6 @@ internal sealed class WpfSplitSettingsPage : WpfSettingsPageBase
     private bool updatingUi;
     private bool allIconFilesSectionExpanded;
 
-    private int routeDragIndex = -1;
-    private WpfPoint routeDragStart;
-    private int conditionDragIndex = -1;
-    private WpfPoint conditionDragStart;
 
     private List<SplitRouteEntry> RouteEntries => routeDraft.Entries;
 
@@ -273,8 +265,6 @@ internal sealed class WpfSplitSettingsPage : WpfSettingsPageBase
         RoutePresetService.CaptureActive(Draft.Route);
         routeController.ClearLoadedEntry();
         routeController.ClearDirty();
-        routeDragIndex = -1;
-        conditionDragIndex = -1;
         conditionController.AdvancedError = string.Empty;
         routeDraft.LoadFrom(Draft.Route);
         RefreshRouteList();
@@ -358,11 +348,7 @@ internal sealed class WpfSplitSettingsPage : WpfSettingsPageBase
                 LoadSelectedRouteEntry();
             }
         };
-        routeList.PreviewMouseLeftButtonDown += RouteListPreviewMouseDown;
-        routeList.PreviewMouseMove += RouteListPreviewMouseMove;
-        routeList.PreviewMouseLeftButtonUp += (_, _) => routeDragIndex = -1;
-        routeList.DragOver += RouteListDragOver;
-        routeList.Drop += RouteListDrop;
+        WpfRouteListReorder.Attach(routeList, SaveSelectedEntryFromControls, MoveRouteEntry);
         panel.Children.Add(routeList);
 
         var actions = new UniformGrid { Columns = 2, Margin = new Thickness(0, 8, 0, 0) };
@@ -428,11 +414,7 @@ internal sealed class WpfSplitSettingsPage : WpfSettingsPageBase
         conditionList = CreateEditorListBox();
         conditionList.AllowDrop = true;
         conditionList.SelectionChanged += (_, _) => LoadSelectedConditionSettings();
-        conditionList.PreviewMouseLeftButtonDown += ConditionListPreviewMouseDown;
-        conditionList.PreviewMouseMove += ConditionListPreviewMouseMove;
-        conditionList.PreviewMouseLeftButtonUp += (_, _) => conditionDragIndex = -1;
-        conditionList.DragOver += ConditionListDragOver;
-        conditionList.Drop += ConditionListDrop;
+        WpfRouteListReorder.Attach(conditionList, () => !conditionController.AdvancedMode, MoveConditionFact);
         conditionList.KeyDown += (_, e) =>
         {
             if (e.Key == Key.Delete)
@@ -825,17 +807,7 @@ internal sealed class WpfSplitSettingsPage : WpfSettingsPageBase
         }
 
         int index = RouteEntries.Count + 1;
-        RouteEntries.Add(new SplitRouteEntry
-        {
-            Id = routeDraft.CreateUniqueSplitId($"split:custom-{index.ToString(CultureInfo.InvariantCulture)}"),
-            DisplayName = $"Custom {index.ToString(CultureInfo.InvariantCulture)}",
-            Enabled = true,
-            IsAttached = false,
-            Condition = SplitCondition.AtLeast([], 1),
-            IconTargetIds = [],
-            UseAdvancedConditionEditor = false
-        });
-        routeDraft.NormalizeAttachedRouteFlags();
+        routeDraft.AddEntry(string.Format(CultureInfo.InvariantCulture, Localize("Custom {0}"), index));
         routeController.MarkDirty();
         RefreshRouteList();
         routeList.SelectedIndex = RouteEntries.Count - 1;
@@ -853,20 +825,9 @@ internal sealed class WpfSplitSettingsPage : WpfSettingsPageBase
             return;
         }
 
-        SplitCondition condition = SplitCondition.AtLeast([CreateFactCondition(target)], 1);
-        RouteEntries.Add(new SplitRouteEntry
-        {
-            Id = routeDraft.CreateUniqueSplitId(SplitSettingsRouteIdFactory.CreateSplitId(target)),
-            DisplayName = SplitTargetDisplayNames.GetTargetName(target, Draft.General.Language),
-            Enabled = true,
-            IsAttached = false,
-            Condition = condition,
-            IconTargetIds = SplitCatalog.InferTargetIds(condition).ToList(),
-            UseAdvancedConditionEditor = false
-        });
+        routeDraft.AddEntry(SplitTargetDisplayNames.GetTargetName(target, Draft.General.Language), target);
 
         routeController.MarkDirty();
-        routeDraft.NormalizeAttachedRouteFlags();
         RefreshRouteList();
         routeList.SelectedIndex = RouteEntries.Count - 1;
     }
@@ -910,7 +871,7 @@ internal sealed class WpfSplitSettingsPage : WpfSettingsPageBase
             return;
         }
 
-        SplitCondition fact = CreateFactCondition(target);
+        SplitCondition fact = SplitRouteDraft.CreateFactCondition(target);
         bool matchAll = IsAllMatchModeSelected();
         int selectedRequiredCount = GetConditionMatchCountFromSelection();
         int index = conditionList.Items.Add(CreateConditionListItem(fact));
@@ -1557,169 +1518,26 @@ internal sealed class WpfSplitSettingsPage : WpfSettingsPageBase
         return true;
     }
 
-    private static SplitCondition CreateFactCondition(SplitTargetDefinition target)
-    {
-        if (target.Kind != SplitTargetKind.Item)
-        {
-            if (target.Kind == SplitTargetKind.Npc && SplitCatalog.TryParseNpcTargetId(target.Id, out int npcId))
-            {
-                return SplitCatalog.CreateNpcPresentCondition(npcId);
-            }
-
-            if (target.Kind == SplitTargetKind.Biome && SplitCatalog.TryParseBiomeTargetId(target.Id, out string? biomeId))
-            {
-                return SplitCatalog.CreateBiomeActiveCondition(biomeId);
-            }
-
-            return SplitCondition.Fact(target.FactKey);
-        }
-
-        return SplitCatalog.TryParseItemTargetId(target.Id, out int itemId)
-            ? SplitCatalog.CreateItemEverOwnedCondition(itemId, 1)
-            : SplitCondition.Fact(target.FactKey, SplitFactComparison.AtLeast, 1);
-    }
-
-    // ==================== WPF Drag & Drop Reordering ====================
-
-    private void RouteListPreviewMouseDown(object sender, MouseButtonEventArgs e)
-    {
-        routeDragIndex = FindItemIndexAtSource(routeList, e.OriginalSource as DependencyObject);
-        routeDragStart = e.GetPosition(routeList);
-    }
-
-    private void RouteListPreviewMouseMove(object sender, WpfMouseEventArgs e)
-    {
-        if (routeDragIndex < 0 || e.LeftButton != MouseButtonState.Pressed)
-        {
-            return;
-        }
-
-        WpfPoint current = e.GetPosition(routeList);
-        if (!ExceededDragDistance(routeDragStart, current))
-        {
-            return;
-        }
-
-        int index = routeDragIndex;
-        routeDragIndex = -1;
-        if (!SaveSelectedEntryFromControls())
-        {
-            return;
-        }
-
-        DragDrop.DoDragDrop(routeList, new System.Windows.DataObject(typeof(RouteDragItem), new RouteDragItem(index)), WpfDragDropEffects.Move);
-    }
-
-    private void RouteListDragOver(object sender, WpfDragEventArgs e)
-    {
-        e.Effects = e.Data.GetDataPresent(typeof(RouteDragItem)) ? WpfDragDropEffects.Move : WpfDragDropEffects.None;
-        e.Handled = true;
-    }
-
-    private void RouteListDrop(object sender, WpfDragEventArgs e)
-    {
-        if (e.Data.GetData(typeof(RouteDragItem)) is not RouteDragItem drag)
-        {
-            return;
-        }
-
-        int insertionIndex = GetInsertionIndex(routeList, e.GetPosition(routeList));
-        MoveRouteEntry(drag.Index, insertionIndex);
-    }
-
     private void MoveRouteEntry(int sourceIndex, int insertionIndex)
     {
-        if (sourceIndex < 0 || sourceIndex >= RouteEntries.Count ||
-            insertionIndex == sourceIndex || insertionIndex == sourceIndex + 1)
-        {
-            return;
-        }
-
-        SplitRouteEntry entry = RouteEntries[sourceIndex];
-        RouteEntries.RemoveAt(sourceIndex);
-        if (insertionIndex > sourceIndex)
-        {
-            insertionIndex--;
-        }
-
-        insertionIndex = Math.Clamp(insertionIndex, 0, RouteEntries.Count);
-        RouteEntries.Insert(insertionIndex, entry);
+        int destination = routeDraft.MoveEntry(sourceIndex, insertionIndex);
+        if (destination < 0) return;
         routeController.ClearLoadedEntry();
         routeController.MarkDirty();
-        routeDraft.NormalizeAttachedRouteFlags();
         RefreshRouteList();
-        routeList.SelectedIndex = insertionIndex;
-    }
-
-    private void ConditionListPreviewMouseDown(object sender, MouseButtonEventArgs e)
-    {
-        if (conditionController.AdvancedMode)
-        {
-            return;
-        }
-
-        conditionDragIndex = FindItemIndexAtSource(conditionList, e.OriginalSource as DependencyObject);
-        conditionDragStart = e.GetPosition(conditionList);
-    }
-
-    private void ConditionListPreviewMouseMove(object sender, WpfMouseEventArgs e)
-    {
-        if (conditionController.AdvancedMode || conditionDragIndex < 0 || e.LeftButton != MouseButtonState.Pressed)
-        {
-            return;
-        }
-
-        WpfPoint current = e.GetPosition(conditionList);
-        if (!ExceededDragDistance(conditionDragStart, current))
-        {
-            return;
-        }
-
-        int index = conditionDragIndex;
-        conditionDragIndex = -1;
-        conditionList.SelectedIndex = index;
-        DragDrop.DoDragDrop(conditionList, new System.Windows.DataObject(typeof(ConditionDragItem), new ConditionDragItem(index)), WpfDragDropEffects.Move);
-    }
-
-    private void ConditionListDragOver(object sender, WpfDragEventArgs e)
-    {
-        e.Effects = !conditionController.AdvancedMode && e.Data.GetDataPresent(typeof(ConditionDragItem))
-            ? WpfDragDropEffects.Move
-            : WpfDragDropEffects.None;
-        e.Handled = true;
-    }
-
-    private void ConditionListDrop(object sender, WpfDragEventArgs e)
-    {
-        if (conditionController.AdvancedMode || e.Data.GetData(typeof(ConditionDragItem)) is not ConditionDragItem drag)
-        {
-            return;
-        }
-
-        int insertionIndex = GetInsertionIndex(conditionList, e.GetPosition(conditionList));
-        MoveConditionFact(drag.Index, insertionIndex);
+        routeList.SelectedIndex = destination;
     }
 
     private void MoveConditionFact(int sourceIndex, int insertionIndex)
     {
-        if (conditionController.AdvancedMode ||
-            !TryGetSelectedRouteEntry(out SplitRouteEntry entry) ||
-            sourceIndex < 0 || sourceIndex >= conditionList.Items.Count ||
-            insertionIndex == sourceIndex || insertionIndex == sourceIndex + 1)
+        if (conditionController.AdvancedMode || !TryGetSelectedRouteEntry(out SplitRouteEntry entry))
         {
             return;
         }
 
         List<ConditionListItem> items = conditionList.Items.Cast<ConditionListItem>().ToList();
-        ConditionListItem item = items[sourceIndex];
-        items.RemoveAt(sourceIndex);
-        if (insertionIndex > sourceIndex)
-        {
-            insertionIndex--;
-        }
-
-        insertionIndex = Math.Clamp(insertionIndex, 0, items.Count);
-        items.Insert(insertionIndex, item);
+        int destination = SplitRouteDraft.Move(items, sourceIndex, insertionIndex);
+        if (destination < 0) return;
 
         conditionList.Items.Clear();
         foreach (ConditionListItem conditionItem in items)
@@ -1727,7 +1545,7 @@ internal sealed class WpfSplitSettingsPage : WpfSettingsPageBase
             conditionList.Items.Add(conditionItem);
         }
 
-        conditionList.SelectedIndex = insertionIndex;
+        conditionList.SelectedIndex = destination;
         UseBasicConditionFromList();
         entry.Condition = GetCurrentCondition();
         entry.IconTargetIds = SplitCatalog.InferTargetIds(entry.Condition).ToList();
@@ -1736,44 +1554,6 @@ internal sealed class WpfSplitSettingsPage : WpfSettingsPageBase
         entry.IconOverride = GetCurrentIconOverride();
         routeController.MarkDirty();
     }
-
-    private static int FindItemIndexAtSource(WpfListBox listBox, DependencyObject? source)
-    {
-        DependencyObject? current = source;
-        while (current is not null && current != listBox)
-        {
-            if (current is WpfListBoxItem item)
-            {
-                return listBox.ItemContainerGenerator.IndexFromContainer(item);
-            }
-
-            current = VisualTreeHelper.GetParent(current);
-        }
-
-        return -1;
-    }
-
-    private static int GetInsertionIndex(WpfListBox listBox, WpfPoint position)
-    {
-        HitTestResult? hit = VisualTreeHelper.HitTest(listBox, position);
-        int index = FindItemIndexAtSource(listBox, hit?.VisualHit);
-        if (index < 0)
-        {
-            return listBox.Items.Count;
-        }
-
-        if (listBox.ItemContainerGenerator.ContainerFromIndex(index) is FrameworkElement container)
-        {
-            WpfPoint local = listBox.TranslatePoint(position, container);
-            return local.Y > container.ActualHeight / 2d ? index + 1 : index;
-        }
-
-        return index;
-    }
-
-    private static bool ExceededDragDistance(WpfPoint start, WpfPoint current) =>
-        Math.Abs(current.X - start.X) >= SystemParameters.MinimumHorizontalDragDistance ||
-        Math.Abs(current.Y - start.Y) >= SystemParameters.MinimumVerticalDragDistance;
 
     private sealed record ConditionListItem(SplitCondition Condition, string DisplayText)
     {
@@ -1789,8 +1569,4 @@ internal sealed class WpfSplitSettingsPage : WpfSettingsPageBase
     {
         public override string ToString() => DisplayName;
     }
-
-    private readonly record struct RouteDragItem(int Index);
-
-    private readonly record struct ConditionDragItem(int Index);
 }

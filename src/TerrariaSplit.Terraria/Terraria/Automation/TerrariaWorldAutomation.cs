@@ -2,19 +2,20 @@ namespace TerrariaSplit.Terraria.Automation;
 
 public sealed class TerrariaWorldAutomation : IDisposable
 {
-    private readonly IWorldPoolStore? worldPool;
+    private readonly WorldPoolFillService? worldPool;
     private readonly EnterWorldWorkflow enterWorldWorkflow = new();
     private readonly AutomationRunner<AppSettings> createWorldRunner;
     private readonly AutomationRunner<EnterWorldAutomationRequest> enterWorldRunner;
 
-    public TerrariaWorldAutomation(IWorldPoolStore? worldPool = null, ILogger? logger = null)
+    public TerrariaWorldAutomation(WorldPoolFillService? worldPool = null, ILogger? logger = null)
     {
         logger ??= NullLogger.Instance;
         this.worldPool = worldPool;
         createWorldRunner = new AutomationRunner<AppSettings>(
             "Create world",
             RunCreateWorldAsync,
-            logger: logger);
+            logger: logger,
+            describe: request => AutomationDiagnostics.WorldOptions(request.Automation.AutoCreate));
         enterWorldRunner = new AutomationRunner<EnterWorldAutomationRequest>(
             "Enter world",
             (request, cancellationToken) => enterWorldWorkflow.RunAsync(
@@ -22,10 +23,13 @@ public sealed class TerrariaWorldAutomation : IDisposable
                 request.Slot,
                 cancellationToken),
             enterWorldWorkflow.Dispose,
-            logger);
+            logger, request => new { hasPlayer = !string.IsNullOrWhiteSpace(request.Slot.PlayerFilePath),
+                hasWorld = !string.IsNullOrWhiteSpace(request.Slot.WorldFilePath) });
     }
 
     public bool IsRunning => IsCreateWorldRunning || IsEnterWorldRunning;
+
+    public Task StopAsync() => Task.WhenAll(createWorldRunner.StopAsync(), enterWorldRunner.StopAsync());
 
     public bool IsCreateWorldRunning => createWorldRunner.IsRunning;
 

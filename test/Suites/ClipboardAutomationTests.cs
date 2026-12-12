@@ -54,6 +54,7 @@ internal static class ClipboardAutomationTests
             false, false, new(300), IntPtr.Zero, 4200, 0, 1, 0, 1, null, null, false, null,
             new Dictionary<string, int>(), new int[8], "character", new PointF(100, 100));
         public TerrariaMenuSnapshot Read() => State;
+        public bool IsHoveredChild(TerrariaMenuSnapshot menu, IntPtr element) => false;
         public bool TryReadButton(TerrariaMenuSnapshot menu, TerrariaMenuTarget target, out TerrariaMenuButtonPosition position, out string detail)
         { detail = "fake template button"; position = new(new(100, 100), detail); return true; }
         public Task InitializeAsync(CancellationToken token) => Task.CompletedTask;
@@ -67,6 +68,7 @@ internal static class ClipboardAutomationTests
         public Action<bool>? OnMouse;
         public bool Position(Point point, out string detail, bool requireForeground = false)
         { observer.State = observer.State with { MousePosition = point }; detail = ""; return true; }
+        public bool Scroll(int direction) => throw new InvalidOperationException("Unexpected scroll.");
         public bool Mouse(bool down)
         {
             if (down) Downs++; else Ups++;
@@ -97,8 +99,9 @@ internal static class ClipboardAutomationTests
             { retries++; return Task.CompletedTask; }, token, clipboard))
         {
             Check.Equal(2, clipboard.Writes); Check.Equal(2, retries);
+            Check.True(PlayerAppearanceTemplate.TryParse(template, out var parsed));
             await menu.ClickAsync("paste template", new(TerrariaMenuButton.AdvancedMenu),
-                new(TerrariaMenuPage.Character, TerrariaMenuPage.Character, ModernMenuAutomation.TemplateMatches(template)), token, scope.EnsureTextAsync);
+                new(TerrariaMenuPage.Character, TerrariaMenuPage.Character, s => parsed!.Matches(s.PlayerValues)), token, scope.EnsureTextAsync);
             Check.Equal(2, applicationTicks); Check.Equal(0, clipboard.Restores);
         }
         Check.True(ReferenceEquals(original, clipboard.Data));

@@ -25,14 +25,7 @@ internal sealed class WpfRaceVoicePage
     public WpfRaceVoicePage(IRacePanelShell shell)
     {
         this.shell = shell;
-        RaceVoiceSettings source = shell.VoiceSettings ?? new RaceVoiceSettings();
-        voiceSettings = new RaceVoiceSettings
-        {
-            Enabled = source.Enabled,
-            VoiceName = source.VoiceName?.Trim() ?? string.Empty,
-            SpeedPercent = Math.Clamp(source.SpeedPercent, 50, 200),
-            Volume = Math.Clamp(source.Volume, 0, 100)
-        };
+        voiceSettings = SettingsSectionNormalizer.NormalizedVoice(shell.VoiceSettings);
     }
 
     public FrameworkElement Build()
@@ -143,10 +136,8 @@ internal sealed class WpfRaceVoicePage
     {
         bool enabled = voiceEnabledBox.IsChecked == true;
         voiceNameBox.IsEnabled = enabled;
-        voiceSpeedSlider.IsEnabled = enabled;
-        voiceVolumeSlider.IsEnabled = enabled;
-        voiceSpeedLabel.Opacity = enabled ? 1d : 0.45d;
-        voiceVolumeLabel.Opacity = enabled ? 1d : 0.45d;
+        WpfSettingsUi.SetSliderEnabled(voiceSpeedSlider, voiceSpeedLabel, enabled);
+        WpfSettingsUi.SetSliderEnabled(voiceVolumeSlider, voiceVolumeLabel, enabled);
         voicePreviewButton.IsEnabled = enabled;
     }
 

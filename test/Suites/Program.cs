@@ -6,6 +6,7 @@ internal static class Program
 {
     private static async Task<int> Main(string[] args)
     {
+        if (args.FirstOrDefault() == "--update-test-child") return UpdateFlowTests.RunChild(args);
         using var diagnosticDirectory = new TestDirectory("test-host-logging");
         AppLog.Initialize(new AppLogOptions
         {
@@ -77,6 +78,7 @@ internal static class TestCatalog
             .Concat(LoggingFlowTests.All())
             .Concat(ApplicationFlowTests.All())
             .Concat(ConfigurationStorageFlowTests.All())
+            .Concat(SettingsStorageCommitTests.All())
             .Concat(RoutePresetTests.All())
             .Concat(RouteDataTests.All())
             .Concat(SettingsInteractionTests.All())
@@ -86,6 +88,7 @@ internal static class TestCatalog
             .Concat(UiScaleCompatibilityTests.All())
             .Concat(ResourceJudgeVersionTests.All())
             .Concat(ModernMenuTests.All())
+            .Concat(CreationWorkflowTests.All())
             .Concat(MemorySessionTests.All())
             .Concat(MenuButtonMemoryTests.All())
             .Concat(ClipboardAutomationTests.All())

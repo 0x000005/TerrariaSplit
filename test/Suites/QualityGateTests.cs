@@ -26,6 +26,38 @@ internal static class QualityGateTests
             ["TerrariaSplit.Configuration"] = Set("TerrariaSplit.Compatibility", "TerrariaSplit.Domain"),
             ["TerrariaSplit.Compatibility"] = Set(),
             ["TerrariaSplit.Domain"] = Set(),
+            ["TerrariaSplit.Terraria.Core"] = Set(
+                "TerrariaSplit.Application",
+                "TerrariaSplit.Compatibility",
+                "TerrariaSplit.Configuration",
+                "TerrariaSplit.Domain",
+                "TerrariaSplit.Infrastructure",
+                "TerrariaSplit.Race.InGame",
+                "TerrariaSplit.Race.Determinism"),
+            ["TerrariaSplit.Presentation"] = Set(
+                "TerrariaSplit.Application",
+                "TerrariaSplit.Configuration",
+                "TerrariaSplit.Domain",
+                "TerrariaSplit.Statistics",
+                "TerrariaSplit.Race.Contracts"),
+            ["TerrariaSplit.Client"] = Set(
+                "TerrariaSplit.Application",
+                "TerrariaSplit.Configuration",
+                "TerrariaSplit.Domain",
+                "TerrariaSplit.Infrastructure",
+                "TerrariaSplit.Storage",
+                "TerrariaSplit.Race.Client",
+                "TerrariaSplit.Race.Contracts",
+                "TerrariaSplit.Race.InGame",
+                "TerrariaSplit.Presentation",
+                "TerrariaSplit.Terraria.Core"),
+            ["TerrariaSplit.Desktop"] = Set("TerrariaSplit.Application", "TerrariaSplit.Configuration", "TerrariaSplit.Domain",
+                "TerrariaSplit.Client", "TerrariaSplit.Presentation", "TerrariaSplit.Terraria.Core",
+                "TerrariaSplit.Infrastructure", "TerrariaSplit.Linux", "TerrariaSplit.Race.Client", "TerrariaSplit.Race.Contracts",
+                "TerrariaSplit.Race.InGame", "TerrariaSplit.Linux.RaceHost", "TerrariaSplit.Statistics", "TerrariaSplit.Storage"),
+            ["TerrariaSplit.Linux.RaceHost"] = Set("TerrariaSplit.MemoryBridge.Payload"),
+            ["TerrariaSplit.Linux"] = Set("TerrariaSplit.Application", "TerrariaSplit.Compatibility",
+                "TerrariaSplit.Configuration", "TerrariaSplit.Domain", "TerrariaSplit.Infrastructure", "TerrariaSplit.Terraria.Core"),
             ["TerrariaSplit.Infrastructure"] = Set(),
             ["TerrariaSplit.Infrastructure.Windows"] = Set("TerrariaSplit.Infrastructure"),
             ["TerrariaSplit.MemoryBridge"] = Set("TerrariaSplit.Compatibility"),
@@ -37,6 +69,7 @@ internal static class QualityGateTests
             ["TerrariaSplit.Statistics"] = Set("TerrariaSplit.Configuration", "TerrariaSplit.Domain"),
             ["TerrariaSplit.Storage"] = Set("TerrariaSplit.Application", "TerrariaSplit.Configuration", "TerrariaSplit.Domain", "TerrariaSplit.Infrastructure"),
             ["TerrariaSplit.Terraria"] = Set(
+                "TerrariaSplit.Terraria.Core",
                 "TerrariaSplit.Compatibility",
                 "TerrariaSplit.Application",
                 "TerrariaSplit.Configuration",
@@ -46,6 +79,7 @@ internal static class QualityGateTests
                 "TerrariaSplit.Race.Determinism",
                 "TerrariaSplit.Race.InGame"),
             ["TerrariaSplit.WinForms"] = Set(
+                "TerrariaSplit.Client", "TerrariaSplit.Presentation", "TerrariaSplit.Terraria.Core",
                 "TerrariaSplit.Application",
                 "TerrariaSplit.Configuration",
                 "TerrariaSplit.Domain",
@@ -61,6 +95,7 @@ internal static class QualityGateTests
                 "TerrariaSplit.Terraria"),
             ["TerrariaSplit.MemoryBridge.Payload"] = Set("TerrariaSplit.Compatibility", "TerrariaSplit.Race.Determinism", "TerrariaSplit.Race.InGame")
         };
+        Check.Equal(allowed.Count, graph.Count);
         foreach ((string project, HashSet<string> references) in graph)
         {
             Check.True(allowed.TryGetValue(project, out HashSet<string>? permitted));
@@ -70,9 +105,45 @@ internal static class QualityGateTests
         }
 
         Check.False(HasDependencyCycle(graph));
+        VerifyPlatformIsolation(root);
         Check.False(graph["TerrariaSplit.Terraria"].Contains("TerrariaSplit.Storage"));
         Check.Equal("net10.0", ReadTargetFramework(Path.Combine(root, "src", "TerrariaSplit.Storage", "TerrariaSplit.Storage.csproj")));
         Check.Equal("net10.0", ReadTargetFramework(Path.Combine(root, "src", "TerrariaSplit.Statistics", "TerrariaSplit.Statistics.csproj")));
+    }
+
+    private static void VerifyPlatformIsolation(string root)
+    {
+        Type simulator = typeof(TerrariaSplit.Terraria.WorldGeneration.Simulation.StageOneReplicaSimulator);
+        Check.Equal(typeof(QualityGateTests).Assembly, simulator.Assembly);
+        foreach (Assembly assembly in new[] { typeof(MemoryBridgeCommands).Assembly,
+                     typeof(TerrariaSplit.Terraria.Automation.AutomationResult).Assembly })
+            Check.False(assembly.DefinedTypes.Any(type => type.Namespace == simulator.Namespace));
+
+        foreach (string project in new[] { "Client", "Presentation", "Terraria.Core" })
+        {
+            string name = "TerrariaSplit." + project;
+            var document = ReadXml(Path.Combine(root, "src", name, name + ".csproj"));
+            Check.Equal("net10.0", RequiredProperty(document, "TargetFramework"));
+            Check.False(document.Descendants().Any(e => e.Name.LocalName is "UseWPF" or "UseWindowsForms" ||
+                e.Name.LocalName == "PackageReference" && ((string?)e.Attribute("Include"))?.StartsWith("Avalonia", StringComparison.Ordinal) == true));
+        }
+        // ProjectReference alone cannot see business code recompiled through shared props.
+        foreach (string file in Directory.EnumerateFiles(Path.Combine(root, "src"), "*", SearchOption.AllDirectories)
+                     .Where(path => Path.GetExtension(path) is ".csproj" or ".props" or ".targets"))
+        {
+            foreach (var item in ReadXml(file).Descendants("Compile"))
+            {
+                foreach (string path in ((string?)item.Attribute("Include") ?? "").Replace('\\', '/').Split(';', StringSplitOptions.TrimEntries))
+                {
+                    if (!path.Contains("../", StringComparison.Ordinal)) continue;
+                    bool allowed = (Path.GetFileName(file), path) is
+                        ("TerrariaSplit.Terraria.csproj", "../TerrariaSplit.MemoryBridge/Protocol/MemoryBridgeProtocol.cs") or
+                        ("TerrariaSplit.MemoryBridge.Payload.csproj", "../TerrariaSplit.Infrastructure.Windows/Infrastructure/Windows/WindowsClipboardSnapshot.cs") or
+                        ("TerrariaSplit.Linux.csproj", "../TerrariaSplit.MemoryBridge.Payload/TerrariaRaceHookContract.cs");
+                    if (!allowed) throw new InvalidOperationException($"Unexpected cross-project source link: {file} -> {path}");
+                }
+            }
+        }
     }
 
     private static void MemoryControlUnitCommandSurface()
@@ -85,7 +156,7 @@ internal static class QualityGateTests
             .Order(StringComparer.Ordinal)
             .ToArray();
         Check.Sequence(
-            new[] { "inject", "random-seed-batch", "runtime-layout" },
+            new[] { "inject", "runtime-layout" },
             commands);
 
         XDocument memoryBridgeProject = ReadXml(Path.Combine(
@@ -128,9 +199,9 @@ internal static class QualityGateTests
         XDocument buildProps = ReadXml(Path.Combine(root, "Directory.Build.props"));
         Check.Equal("true", RequiredProperty(buildProps, "UseArtifactsOutput"));
         Check.True(RequiredProperty(buildProps, "ArtifactsPath").Contains(".build", StringComparison.Ordinal));
-        Check.True(Version.TryParse(
-            RequiredProperty(buildProps, "TerrariaSplitProductVersion"),
-            out _));
+        string productVersion = RequiredProperty(buildProps, "TerrariaSplitProductVersion");
+        string number = productVersion.EndsWith("-beta", StringComparison.Ordinal) ? productVersion[..^5] : productVersion;
+        Check.True(Version.TryParse(number, out var version) && version.Revision >= 0);
         Check.False(DeclaresProperty(buildProps, "DisableFastUpToDateCheck"));
         Check.False(DeclaresProperty(buildProps, "TerrariaSplitIsolationRoot"));
 

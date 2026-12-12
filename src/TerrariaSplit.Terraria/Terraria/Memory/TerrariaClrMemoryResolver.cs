@@ -1,7 +1,4 @@
 using System.Diagnostics;
-using System.Globalization;
-using System.Text.Json;
-using TerrariaSplit.MemoryBridge.Protocol;
 using Process = System.Diagnostics.Process;
 
 namespace TerrariaSplit.Terraria.Memory;
@@ -9,8 +6,6 @@ namespace TerrariaSplit.Terraria.Memory;
 internal sealed class TerrariaClrMemoryResolver
 {
     private static readonly TimeSpan ResolveRetryInterval = TimeSpan.FromSeconds(2);
-    private static readonly TimeSpan MemoryBridgeTimeout = TimeSpan.FromSeconds(15);
-    private readonly MemoryBridgeClient bridgeClient;
     private readonly TerrariaRuntimeLayoutCache layoutCache;
     private Process? process;
     private TerrariaProcessIdentity? processIdentity;
@@ -25,9 +20,8 @@ internal sealed class TerrariaClrMemoryResolver
     private int? lastExitCode;
     private string? lastError;
 
-    public TerrariaClrMemoryResolver(MemoryBridgeClient? bridgeClient = null, TerrariaRuntimeLayoutCache? layoutCache = null)
+    public TerrariaClrMemoryResolver(TerrariaRuntimeLayoutCache? layoutCache = null)
     {
-        this.bridgeClient = bridgeClient ?? new MemoryBridgeClient();
         this.layoutCache = layoutCache ?? TerrariaRuntimeLayoutCache.Shared;
     }
 
@@ -154,70 +148,6 @@ internal sealed class TerrariaClrMemoryResolver
         pendingResolution = null;
         resolutionCancellation?.Dispose();
         resolutionCancellation = null;
-    }
-
-    public bool TryPredictRandomSeedBatch(
-        int count,
-        out IReadOnlyList<string> seedTexts,
-        out string detail)
-    {
-        seedTexts = Array.Empty<string>();
-        detail = string.Empty;
-        int? processId = processIdentity?.ProcessId;
-        if (count is < 1 or > 256)
-        {
-            detail = "Random seed batch size must be between 1 and 256.";
-            return false;
-        }
-        if (process is null || processId is null)
-        {
-            detail = "Terraria process is unavailable.";
-            return false;
-        }
-
-        MemoryBridgeCommandResult commandResult = bridgeClient.Execute(
-            MemoryBridgeCommands.RandomSeedBatch,
-            MemoryBridgeTimeout,
-            processId.Value.ToString(CultureInfo.InvariantCulture),
-            count.ToString(CultureInfo.InvariantCulture));
-        if (commandResult.TimedOut)
-        {
-            detail = "MemoryBridge random seed batch timed out.";
-            return false;
-        }
-
-        try
-        {
-            RandomSeedBatchResponse? response = JsonSerializer.Deserialize<RandomSeedBatchResponse>(
-                commandResult.StandardOutput);
-            if (!commandResult.Succeeded || response?.Success != true || response.Seeds is null)
-            {
-                detail = response?.Error ?? commandResult.FailureDetail("MemoryBridge random seed batch failed.");
-                return false;
-            }
-            if (response.Seeds.Count != count ||
-                response.Seeds.Any(seed =>
-                    !int.TryParse(
-                        seed,
-                        NumberStyles.Integer,
-                        CultureInfo.InvariantCulture,
-                        out int parsed) ||
-                    parsed < 0))
-            {
-                detail = "MemoryBridge returned an invalid random seed batch.";
-                return false;
-            }
-
-            seedTexts = response.Seeds.ToArray();
-            detail =
-                $"predicted {seedTexts.Count} seeds from Terraria UI thread {response.OsThreadId?.ToString(CultureInfo.InvariantCulture) ?? "unknown"}";
-            return true;
-        }
-        catch (JsonException ex)
-        {
-            detail = commandResult.FailureDetail(ex.Message);
-            return false;
-        }
     }
 
     private static TerrariaProcessIdentity? GetProcessIdentity(Process targetProcess)

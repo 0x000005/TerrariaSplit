@@ -36,7 +36,10 @@ internal sealed class WatcherRuntimeProcessor
         pendingMenuActions.Clear();
     }
 
-    public IReadOnlyList<RunEvent> ApplyCommand(RuntimeCommand command, long observedTimestamp)
+    public IReadOnlyList<RunEvent> ApplyCommand(
+        RuntimeCommand command,
+        long observedTimestamp,
+        TaskCompletionSource<bool>? penaltyReceipt = null)
     {
         switch (command.Kind)
         {
@@ -66,11 +69,10 @@ internal sealed class WatcherRuntimeProcessor
             case RuntimeCommandKind.CompleteNextSplitManually:
                 return timerController.CompleteNextSplitManually(observedTimestamp);
             case RuntimeCommandKind.AddElapsedPenalty:
-                if (command.Time is TimeSpan penalty)
-                {
+                bool applied = command.Time is TimeSpan penalty &&
+                    penalty <= TimeSpan.MaxValue - timer.ElapsedAt(observedTimestamp) &&
                     timer.AddElapsedPenalty(penalty);
-                }
-
+                penaltyReceipt?.TrySetResult(applied);
                 return [];
             case RuntimeCommandKind.ClearPendingMenuActions:
                 ClearPendingMenuActions();

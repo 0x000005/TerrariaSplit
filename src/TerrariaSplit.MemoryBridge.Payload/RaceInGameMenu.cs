@@ -2031,21 +2031,7 @@ namespace TerrariaSplit.MemoryBridge.Payload
 
         private static void AddLeftClickHandler(object element, Action callback)
         {
-            Type delegateType = raceUiLeftClickEvent.EventHandlerType;
-            MethodInfo invoke = delegateType.GetMethod("Invoke");
-            ParameterInfo[] parameters = invoke.GetParameters();
-            var expressions = new ParameterExpression[parameters.Length];
-            for (int index = 0; index < expressions.Length; index++)
-            {
-                expressions[index] = Expression.Parameter(parameters[index].ParameterType, "arg" + index);
-            }
-
-            MethodInfo actionInvoke = typeof(Action).GetMethod("Invoke");
-            Delegate handler = Expression.Lambda(
-                delegateType,
-                Expression.Call(Expression.Constant(callback), actionInvoke),
-                expressions).Compile();
-            raceUiLeftClickEvent.AddEventHandler(element, handler);
+            AddEventHandler(element, raceUiLeftClickEvent, callback);
         }
 
         private static void SetSnapPoint(object element, int id)

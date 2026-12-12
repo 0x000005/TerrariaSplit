@@ -1,3 +1,6 @@
+using System.Text.Json;
+using System.Globalization;
+
 namespace TerrariaSplit.Storage;
 
 public sealed class SplitTimeSetRepository
@@ -22,6 +25,7 @@ public sealed class SplitTimeSetRepository
 
     public string? RouteDirectory => routeDirectory;
     internal string RoutesDirectory => paths.RoutesDirectory;
+    internal string SettingsDirectory => paths.SettingsDirectory;
 
     public string ReferenceDirectory => routeDirectory is null ? paths.ReferenceTimesDirectory : Path.Combine(routeDirectory, "reference-times");
 
@@ -39,20 +43,20 @@ public sealed class SplitTimeSetRepository
         Directory.CreateDirectory(PersonalBestSegmentDirectory);
     }
 
-    public List<ReferenceSplitSet> LoadReferenceSets(bool createDefaults = true)
+    public List<ReferenceSplitSet> LoadReferenceSets(bool createDefaults = true, bool preview = false)
     {
-        List<ReferenceSplitSet> sets = LoadSets(ReferenceDirectory);
+        List<ReferenceSplitSet> sets = LoadSets(ReferenceDirectory, newestFirst: false, maxCount: null, protectDamaged: !preview);
         return createDefaults && (sets.Count == 0 || AreReferenceSetsEmpty(sets))
-            ? LoadAndSaveDefaultReferenceSets()
+            ? preview ? [LoadEmbeddedDefaultReferenceSet()] : LoadAndSaveDefaultReferenceSets()
             : sets;
     }
 
     public OperationResult SaveReferenceSets(IEnumerable<ReferenceSplitSet> sets)
     {
-        return SaveNamedSets(
+        return SaveSets(
             ReferenceDirectory,
             sets,
-            "reference split time set");
+            "reference split time set", removeObsolete: true);
     }
 
     public List<ReferenceSplitSet> LoadPersonalBestTimeSets()
@@ -79,6 +83,18 @@ public sealed class SplitTimeSetRepository
             PersonalBestSegmentDirectory,
             sets,
             "personal best segment set");
+    }
+
+    internal OperationResult SaveComparisonSets(ComparisonSettings comparison, SettingsSaveTransaction transaction)
+    {
+        OperationResult result = SaveSets(ReferenceDirectory, comparison.ReferenceSplitSets,
+            "reference split time set", transaction, removeObsolete: true);
+        if (result.Failed) return result;
+        result = SaveSets(PersonalBestTimeDirectory, comparison.PersonalBestTimeSets,
+            "personal best time set", transaction);
+        if (result.Failed) return result;
+        return SaveSets(PersonalBestSegmentDirectory, comparison.PersonalBestSegmentSets,
+            "personal best segment set", transaction);
     }
 
     public OperationResult TrySavePersonalBestTimeSnapshot(
@@ -136,19 +152,34 @@ public sealed class SplitTimeSetRepository
         return ids;
     }
 
-    public List<RunHistoryRecord> LoadRunHistories()
+    public IEnumerable<RunHistoryEntry> IndexHistories(bool knownRoute, CancellationToken cancellationToken)
     {
-        if (!Directory.Exists(LastRunDirectory)) return [];
-        var records = new List<RunHistoryRecord>();
-        foreach (string path in Directory.EnumerateFiles(LastRunDirectory, "*.json").OrderByDescending(Path.GetFileName, StringComparer.OrdinalIgnoreCase))
+        if (!Directory.Exists(LastRunDirectory) || raceScope) yield break;
+        foreach (string path in Directory.EnumerateFiles(LastRunDirectory, "*.json"))
         {
-            RunHistoryRecord? record = JsonFileStore.Read<RunHistoryRecord>(path, "run history");
-            if (record?.Splits is null) continue;
-            if (string.IsNullOrWhiteSpace(record.Name)) record.Name = Path.GetFileNameWithoutExtension(path);
-            records.Add(record);
+            cancellationToken.ThrowIfCancellationRequested();
+            string name = Path.GetFileNameWithoutExtension(path);
+            string? archivedRoute = null;
+            // New archives use their display name as the file name, under their own route ID.
+            if (!knownRoute || routeDirectory is null || name.Length <= 19 || name[19] != '-' ||
+                !DateTime.TryParseExact(name.AsSpan(0, 19), "yyyy-MM-dd-HH-mm-ss", CultureInfo.InvariantCulture,
+                    DateTimeStyles.None, out _))
+            {
+                var header = JsonFileStore.Read<HistoryHeader>(path, "run history header");
+                if (header is null || header.Route?.Id == "race") continue;
+                if (!string.IsNullOrWhiteSpace(header.Name)) name = header.Name;
+                archivedRoute = header.Route?.Name;
+            }
+            yield return new RunHistoryEntry(name, archivedRoute, path);
         }
-        return records;
     }
+
+    private sealed record HistoryHeader(string? Name, HistoryRouteHeader? Route);
+    private sealed record HistoryRouteHeader(string? Id, string? Name);
+
+    public List<RunHistoryRecord> LoadRunHistories() =>
+        IndexHistories(false, CancellationToken.None).OrderByDescending(item => item.Name, StringComparer.OrdinalIgnoreCase)
+            .Select(entry => entry.Load()).OfType<RunHistoryRecord>().ToList();
 
     public void SaveLastRun(Dictionary<string, string> splits, string? lastBossName = null, TimeSpan? runDuration = null, RunHistoryRoute? route = null)
     {
@@ -168,11 +199,6 @@ public sealed class SplitTimeSetRepository
             Route = route
         }, "run history");
         if (saved.Failed) throw new IOException(saved.Message, saved.Exception);
-    }
-
-    private static List<ReferenceSplitSet> LoadSets(string directory)
-    {
-        return LoadSets(directory, newestFirst: false, maxCount: null);
     }
 
     private List<ReferenceSplitSet> LoadAndSaveDefaultReferenceSets()
@@ -215,7 +241,7 @@ public sealed class SplitTimeSetRepository
         return sets.All(set => set.Splits.Values.All(string.IsNullOrWhiteSpace));
     }
 
-    private static List<ReferenceSplitSet> LoadSets(string directory, bool newestFirst, int? maxCount)
+    private static List<ReferenceSplitSet> LoadSets(string directory, bool newestFirst, int? maxCount, bool protectDamaged = false)
     {
         if (!Directory.Exists(directory))
         {
@@ -234,7 +260,7 @@ public sealed class SplitTimeSetRepository
         var sets = new List<ReferenceSplitSet>();
         foreach (string path in paths)
         {
-            ReferenceSplitSet? set = LoadSet(path);
+            ReferenceSplitSet? set = protectDamaged ? ReadReference(path) : LoadSet(path);
             if (set is not null)
             {
                 sets.Add(set);
@@ -242,6 +268,22 @@ public sealed class SplitTimeSetRepository
         }
 
         return sets;
+    }
+
+    private static ReferenceSplitSet? ReadReference(string path)
+    {
+        try
+        {
+            ReferenceSplitSet? set = JsonSerializer.Deserialize<ReferenceSplitSet>(File.ReadAllText(path), JsonFileStore.JsonOptions);
+            if (set?.Splits is null) throw new JsonException("Missing reference data.");
+            set.Name = string.IsNullOrWhiteSpace(set.Name) ? Path.GetFileNameWithoutExtension(path) : set.Name.Trim();
+            return set;
+        }
+        catch (JsonException)
+        {
+            SettingsFileGuard.PreserveDamagedFile(path);
+            return null;
+        }
     }
 
     private static ReferenceSplitSet? LoadLatestSet(string directory)
@@ -280,25 +322,31 @@ public sealed class SplitTimeSetRepository
         }
     }
 
-    private static OperationResult SaveNamedSets(
+    private static OperationResult SaveSets(
         string directory,
         IEnumerable<ReferenceSplitSet> sets,
-        string description)
+        string description,
+        SettingsSaveTransaction? transaction = null,
+        bool removeObsolete = false)
     {
         try
         {
-            Directory.CreateDirectory(directory);
-            HashSet<string> expectedFiles = new(StringComparer.OrdinalIgnoreCase);
+            if (transaction is null) Directory.CreateDirectory(directory);
+            else transaction.EnsureDirectory(directory);
+            HashSet<string>? expectedFiles = removeObsolete ? new(SettingsProfileStore.PathComparer) : null;
+            if (removeObsolete)
+            {
+                foreach (string path in Directory.EnumerateFiles(directory, "*.json"))
+                    _ = ReadReference(path);
+            }
 
             foreach (ReferenceSplitSet set in sets)
             {
-                string fileName = $"{SanitizeFileName(set.Name)}.json";
-                expectedFiles.Add(Path.Combine(directory, fileName));
-                OperationResult saveResult = TrySaveSet(
-                    directory,
-                    fileName,
-                    set,
-                    description);
+                string path = Path.Combine(directory, $"{SanitizeFileName(set.Name)}.json");
+                expectedFiles?.Add(path);
+                OperationResult saveResult = transaction is null
+                    ? JsonFileStore.TryWrite(path, set, description)
+                    : transaction.Write(path, set, description);
                 if (saveResult.Failed)
                 {
                     return OperationResult.Failure(
@@ -307,6 +355,7 @@ public sealed class SplitTimeSetRepository
                 }
             }
 
+            if (expectedFiles is null) return OperationResult.Success();
             foreach (string path in Directory.EnumerateFiles(directory, "*.json"))
             {
                 if (expectedFiles.Contains(path))
@@ -316,7 +365,8 @@ public sealed class SplitTimeSetRepository
 
                 try
                 {
-                    File.Delete(path);
+                    if (transaction is null) File.Delete(path);
+                    else transaction.Delete(path);
                 }
                 catch (Exception ex)
                 {
@@ -336,59 +386,6 @@ public sealed class SplitTimeSetRepository
                 $"Failed to save {description} collection in '{directory}'.",
                 ex);
         }
-    }
-
-    private static OperationResult SaveSets(
-        string directory,
-        IEnumerable<ReferenceSplitSet> sets,
-        string description)
-    {
-        try
-        {
-            Directory.CreateDirectory(directory);
-            foreach (ReferenceSplitSet set in sets)
-            {
-                string fileName = $"{SanitizeFileName(set.Name)}.json";
-                OperationResult saveResult = TrySaveSet(
-                    directory,
-                    fileName,
-                    set,
-                    description);
-                if (saveResult.Failed)
-                {
-                    return OperationResult.Failure(
-                        $"Failed to save {description} '{set.Name}' in '{directory}'.",
-                        saveResult.Exception);
-                }
-            }
-
-            return OperationResult.Success();
-        }
-        catch (Exception ex)
-        {
-            AppLog.ForSource().LogError(ex, $"Failed to save {description} collection: {directory}");
-            return OperationResult.Failure(
-                $"Failed to save {description} collection in '{directory}'.",
-                ex);
-        }
-    }
-
-    private static ReferenceSplitSet SavePersonalBestSnapshot(
-        string directory,
-        Dictionary<string, string> splits,
-        string bossName,
-        string? previousTime,
-        string newTime)
-    {
-        Directory.CreateDirectory(directory);
-        string name = BuildPersonalBestSnapshotName(bossName, previousTime, newTime);
-        var set = new ReferenceSplitSet
-        {
-            Name = name,
-            Splits = new Dictionary<string, string>(splits, StringComparer.OrdinalIgnoreCase)
-        };
-        SaveSet(directory, $"{name}.json", set);
-        return set;
     }
 
     private static OperationResult TrySavePersonalBestSnapshot(
@@ -420,19 +417,6 @@ public sealed class SplitTimeSetRepository
         }
     }
 
-    private static void SaveSet(string directory, string fileName, ReferenceSplitSet set)
-    {
-        OperationResult result = TrySaveSet(
-            directory,
-            fileName,
-            set,
-            "split time set");
-        if (result.Failed)
-        {
-            throw new InvalidOperationException(result.Message, result.Exception);
-        }
-    }
-
     private static OperationResult TrySaveSet(
         string directory,
         string fileName,
@@ -444,7 +428,7 @@ public sealed class SplitTimeSetRepository
 
     private static string BuildLastRunName(string? lastBossName, TimeSpan? runDuration)
     {
-        string dateTime = DateTime.Now.ToString("yyyy-MM-dd-HH-mm-ss");
+        string dateTime = DateTime.Now.ToString("yyyy-MM-dd-HH-mm-ss", CultureInfo.InvariantCulture);
         string bossName = string.IsNullOrWhiteSpace(lastBossName) ? "Unknown" : lastBossName.Trim();
         string duration = runDuration is TimeSpan value ? FormatFileNameDuration(value) : "Unknown";
         return SanitizeFileName($"{dateTime}-{bossName}-{duration}");
@@ -477,5 +461,16 @@ public sealed class SplitTimeSetRepository
         }
 
         return trimmed.Length == 0 ? "Reference" : trimmed;
+    }
+}
+
+public sealed record RunHistoryEntry(string Name, string? RouteName, string Path)
+{
+    public RunHistoryRecord? Load()
+    {
+        RunHistoryRecord? record = JsonFileStore.Read<RunHistoryRecord>(Path, "run history");
+        if (record?.Splits is null || record.Route?.Id == "race") return null;
+        if (string.IsNullOrWhiteSpace(record.Name)) record.Name = Name;
+        return record;
     }
 }

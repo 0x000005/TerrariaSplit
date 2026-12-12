@@ -8,21 +8,15 @@ internal sealed class CreateWorldWorkflow : IDisposable
     private readonly TerrariaAutomationContext automation = new("Create world");
     private readonly WindowActivationService windowActivation;
     private readonly ZenithStarCatchAutomation zenithStarCatchAutomation;
-    private readonly PyramidSeedPreScreenAutomation pyramidSeedPreScreenAutomation;
     private readonly WorldPoolInstallWorkflow worldPoolInstallWorkflow;
-    private readonly WorldCreationMenuDriver menuDriver;
+    private readonly LegacyWorldCreationMenu menuDriver;
 
-    public CreateWorldWorkflow(IWorldPoolStore? worldPool = null)
+    public CreateWorldWorkflow(WorldPoolFillService? worldPool = null)
     {
         windowActivation = new WindowActivationService(automation, "Create world");
         zenithStarCatchAutomation = new ZenithStarCatchAutomation(automation);
-        pyramidSeedPreScreenAutomation = new PyramidSeedPreScreenAutomation(automation);
         worldPoolInstallWorkflow = new WorldPoolInstallWorkflow(worldPool);
-        menuDriver = new WorldCreationMenuDriver(
-            savePreparation,
-            automation,
-            windowActivation,
-            pyramidSeedPreScreenAutomation);
+        menuDriver = new LegacyWorldCreationMenu(savePreparation, automation);
     }
 
     public Task<AutomationResult> RunAsync(CancellationToken cancellationToken = default)
@@ -32,6 +26,12 @@ internal sealed class CreateWorldWorkflow : IDisposable
 
     public async Task<AutomationResult> RunAsync(AppSettings settings, CancellationToken cancellationToken = default)
     {
+        if (cancellationToken.IsCancellationRequested) return AutomationResult.CancelledByUser();
+        if (!PlayerAppearanceTemplate.TryParse(settings.Automation.AutoCreate.PlayerTemplateCode, out var template))
+            return AutomationResult.Failure(PlayerAppearanceTemplate.InvalidMessage,
+                "Automation.AutoCreate.PlayerTemplateCode is not a valid Terraria appearance template.",
+                failureCode: PlayerAppearanceTemplate.FailureCode, stage: "validate player template");
+
         automation.BeginRun();
         using var sessionCancellation = automation.LinkSessionCancellation(cancellationToken);
         cancellationToken = sessionCancellation.Token;
@@ -41,7 +41,7 @@ internal sealed class CreateWorldWorkflow : IDisposable
             AutoCreateWorldSettings autoCreate = settings.Automation.AutoCreate;
             ApplyTiming(autoCreate);
             TerrariaMenuProfile menuProfile = await automation.ResolveMenuProfileAsync(cancellationToken);
-            bool modernMenus = menuProfile.Kind == TerrariaMenuProfileKind.Modern1458;
+            bool modernMenus = menuProfile.Kind == TerrariaMenuProfileKind.StateDriven;
             if (modernMenus) automation.Window.WindowActivationDelayMilliseconds = 0;
             CreateWorldActivationStep activation = await ActivateTerrariaAsync(cancellationToken);
             if (!activation.Succeeded)
@@ -55,24 +55,34 @@ internal sealed class CreateWorldWorkflow : IDisposable
             AppLog.ForSource().LogInformation($"Create world automation using menu profile: {menuProfile.Name}.");
             if (modernMenus) await automation.ConfigureModernMenuAsync(cancellationToken);
 
-            // Cleanup must precede pooled-world installation and player creation:
-            // both produce non-favorite saves that a later cleanup would remove.
-            CreateWorldCleanupStep cleanupStep = await RunSaveCleanupAsync(autoCreate, cancellationToken);
-            if (!cleanupStep.Succeeded)
+            // Keep the same verified save binding for cleanup and pooled-world installation.
+            CreateWorldCleanupStep cleanupStep = default;
+            WorldPoolInstallResult poolInstall = WorldPoolInstallResult.NotInstalled();
+            string worldGenSignature = WorldPoolSignature.From(settings, menuProfile.GameVersion);
+            async Task<string?> PrepareAsync(CancellationToken token)
             {
-                return AutomationResult.Failure(
-                    "Could not prepare Terraria save files.",
-                    "Create world automation save cleanup step failed.");
+                using var session = await WindowsSaveSession.OpenAsync(automation.Session!, token);
+                savePreparation.SaveRoot = session.Files.SaveRoot;
+                cleanupStep = await RunSaveCleanupAsync(autoCreate, session.Files, token);
+                if (!cleanupStep.Succeeded) throw new IOException("Could not prepare Terraria save files.");
+                poolInstall = await InstallPooledWorldAsync(autoCreate, worldGenSignature, session.Files, token);
+                if (!poolInstall.Succeeded) throw new IOException(poolInstall.DiagnosticMessage);
+                return poolInstall.InstalledPath;
+            }
+            if (automation.ModernMenu is { } modern)
+            {
+                using var evaluator = new WorldSeedFilterEvaluator();
+                var judge = TerrariaSplit.Compatibility.TerrariaResourceJudgeBuilds.ForGameVersion(menuProfile.GameVersion);
+                var workflow = new ModernCreationWorkflow<Memory.TerrariaMenuSnapshot>(modern);
+                var files = await workflow.RunAsync(autoCreate, template, PrepareAsync,
+                    (options, seed, token) => evaluator.EvaluateAsync(options, seed, judge.Version, token),
+                    token => zenithStarCatchAutomation.RunAsync(autoCreate, token), cancellationToken);
+                await HoverWorldSeedAsync(files.WorldPath, cancellationToken);
+                return AutomationResult.Success("World creation completed.");
             }
 
-            string worldGenSignature = WorldPoolRuntimeVersion.SignatureFromCurrentRuntime(settings);
-            WorldPoolInstallResult poolInstall = await InstallPooledWorldAsync(autoCreate, worldGenSignature, cancellationToken);
-            if (!poolInstall.Succeeded)
-            {
-                return menuDriver.BuildFailure(poolInstall.UserMessage, poolInstall.DiagnosticMessage);
-            }
-
-            if (!await menuDriver.CreatePlayerAndOpenWorldSelectAsync(autoCreate, geometry, cleanupStep.Cleanup, cancellationToken))
+            await PrepareAsync(cancellationToken);
+            if (!await menuDriver.CreatePlayerAndOpenWorldSelectAsync(autoCreate, template, geometry, cleanupStep.Cleanup, cancellationToken))
             {
                 return menuDriver.BuildFailure(
                     "Could not create or select the Terraria player.",
@@ -81,11 +91,9 @@ internal sealed class CreateWorldWorkflow : IDisposable
 
             if (poolInstall.InstalledWorld is WorldPoolItem installedWorld)
             {
-                worldPoolInstallWorkflow.RemoveInstalled(worldGenSignature, installedWorld);
                 AppLog.ForSource().LogInformation(
                     $"Create world automation installed pooled world {installedWorld.WorldFileName}; " +
                     "stopped at world select.");
-                await HoverWorldSeedAsync(poolInstall.InstalledPath, cancellationToken);
                 return AutomationResult.Success(
                     $"Create world automation installed pooled world {installedWorld.WorldFileName}.");
             }
@@ -98,10 +106,7 @@ internal sealed class CreateWorldWorkflow : IDisposable
         }
         catch (Exception ex)
         {
-            return AutomationResult.Failure(
-                "Create world automation failed.",
-                "Create world automation threw an unhandled exception.",
-                ex);
+            return AutomationResult.WorldFailure(ex);
         }
         finally { automation.EndModernMenu(); }
     }
@@ -114,6 +119,7 @@ internal sealed class CreateWorldWorkflow : IDisposable
 
     private async Task<CreateWorldCleanupStep> RunSaveCleanupAsync(
         AutoCreateWorldSettings settings,
+        GameSaveFiles files,
         CancellationToken cancellationToken)
     {
         TerrariaSaveCleanupResult cleanup = default;
@@ -121,9 +127,11 @@ internal sealed class CreateWorldWorkflow : IDisposable
             settings.PreserveExistingSaves ? "save inventory snapshot" : "save cleanup",
             _ =>
             {
-                cleanup = settings.PreserveExistingSaves
-                    ? ReadPreservedSaveCleanupSnapshot()
-                    : savePreparation.MoveNonFavoritesToBackup();
+                SaveInventory inventory = files.ReadInventory();
+                SaveOperationResult result = files.Prepare(settings.PreserveExistingSaves, cancellationToken);
+                if (!result.Succeeded) throw new IOException(result.Diagnostic);
+                cleanup = new TerrariaSaveCleanupResult(files.SaveRoot, result.BackupDirectory ?? string.Empty,
+                    inventory.FavoritePlayers, inventory.FavoriteWorlds, result.MovedPlayers, result.MovedWorlds);
                 return Task.FromResult(true);
             },
             cancellationToken);
@@ -133,6 +141,7 @@ internal sealed class CreateWorldWorkflow : IDisposable
     private async Task<WorldPoolInstallResult> InstallPooledWorldAsync(
         AutoCreateWorldSettings settings,
         string worldGenSignature,
+        GameSaveFiles files,
         CancellationToken cancellationToken)
     {
         WorldPoolInstallResult installStep = WorldPoolInstallResult.NotInstalled();
@@ -140,7 +149,7 @@ internal sealed class CreateWorldWorkflow : IDisposable
             "install pooled world",
             _ =>
             {
-                installStep = worldPoolInstallWorkflow.TryInstall(settings, worldGenSignature);
+                installStep = worldPoolInstallWorkflow.TryInstall(settings, worldGenSignature, files, cancellationToken);
                 return Task.FromResult(installStep.Succeeded);
             },
             cancellationToken);
@@ -157,8 +166,7 @@ internal sealed class CreateWorldWorkflow : IDisposable
         CancellationToken cancellationToken)
     {
         automation.ThrowIfCancellationRequested(cancellationToken);
-        CreateWorldAttemptResult createResult = await menuDriver.CreateOneWorldAsync(settings, geometry, cancellationToken);
-        if (createResult == CreateWorldAttemptResult.Failed)
+        if (!await menuDriver.CreateWorldAsync(settings, geometry, cancellationToken))
         {
             return menuDriver.BuildFailure(
                 "Could not create the Terraria world.",
@@ -167,9 +175,8 @@ internal sealed class CreateWorldWorkflow : IDisposable
 
         AppLog.ForSource().LogInformation(
             $"Create world automation entered post-click stage; " +
-            $"zenith={settings.EnableZenithStarCatch}, cheats={settings.EnableCheats}.");
+            $"zenith={settings.EnableZenithStarCatch}, cheats={settings.EnableSeedFiltering}.");
         await zenithStarCatchAutomation.RunAsync(settings, cancellationToken);
-        await HoverWorldSeedAsync(null, cancellationToken);
         return AutomationResult.Success("Create world automation completed.");
     }
 
@@ -193,42 +200,12 @@ internal sealed class CreateWorldWorkflow : IDisposable
         menuDriver.ConfigureTiming(settings);
     }
 
-    private TerrariaSaveCleanupResult ReadPreservedSaveCleanupSnapshot()
-    {
-        TerrariaSaveInventorySnapshot inventory = savePreparation.ReadInventorySnapshot();
-        string saveRoot = TerrariaSavePaths.SaveRoot();
-        AppLog.ForSource().LogInformation(
-            $"Create world automation preserved existing save files; " +
-            $"players={inventory.PlayerFiles}, worlds={inventory.WorldFiles}, " +
-            $"favoritePlayers={inventory.FavoritePlayers}, favoriteWorlds={inventory.FavoriteWorlds}.");
-        return new TerrariaSaveCleanupResult(
-            saveRoot,
-            string.Empty,
-            inventory.FavoritePlayers,
-            inventory.FavoriteWorlds,
-            MovedPlayers: 0,
-            MovedWorlds: 0);
-    }
-
     public void Dispose()
     {
         automation.EndModernMenu();
-        pyramidSeedPreScreenAutomation.Dispose();
     }
 }
 
 internal readonly record struct CreateWorldActivationStep(bool Succeeded, Size ClientSize);
 
 internal readonly record struct CreateWorldCleanupStep(bool Succeeded, TerrariaSaveCleanupResult Cleanup);
-
-internal enum CreateWorldAttemptResult
-{
-    Created,
-    Failed
-}
-
-internal enum WorldSeedOptionsResult
-{
-    Applied,
-    Failed
-}

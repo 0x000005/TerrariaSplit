@@ -6,6 +6,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using TerrariaSplit.Terraria.Automation;
 using TerrariaSplit.UI.Wpf.Dialogs;
 using TerrariaSplit.UI.Wpf.Interop;
 using FormsColorDialog = System.Windows.Forms.ColorDialog;
@@ -178,7 +179,7 @@ internal sealed class WpfSettingsDialogService
         return PickFile(
             target,
             "Choose sound",
-            "Wave audio|*.wav|All files|*.*");
+            "Audio|" + string.Join(';', TerrariaSplit.UI.Settings.SoundFileTypes.Patterns) + "|All files|*.*");
     }
 
     public bool PickFile(WpfTextBox target, string title, string filter)
@@ -219,46 +220,26 @@ internal sealed class WpfSettingsDialogService
             FormsMessageBoxIcon.Question) == FormsDialogResult.Yes;
     }
 
-    public void OpenAutoCreateBackupFolder(Func<string, string> localizeTitle)
+    public async Task OpenSaveFolderAsync(bool backup)
     {
+        using var cancellation = new CancellationTokenSource();
+        void Closed(object? sender, EventArgs e) => cancellation.Cancel();
+        owner.Closed += Closed;
         try
         {
-            string backupRoot = TerrariaSavePaths.DeletedSavesRoot();
-            Directory.CreateDirectory(backupRoot);
-            Process.Start(new ProcessStartInfo
-            {
-                FileName = backupRoot,
-                UseShellExecute = true
-            });
+            string folder = await Task.Run(() => TerrariaSavePaths.PrepareFolderAsync(backup, cancellation.Token));
+            if (!cancellation.IsCancellationRequested)
+                Process.Start(new ProcessStartInfo(folder) { UseShellExecute = true })?.Dispose();
         }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
         catch (Exception ex)
         {
-            AppLog.ForSource().LogError(ex, "Failed to open TerrariaSplit deleted backup folder.");
-            ShowWarning(
-                localize("Could not open backup folder."),
-                localizeTitle("Create World"));
+            AppLog.ForSource().LogError(ex, "Failed to open the Terraria save folder. Backup={Backup}", backup);
+            if (!cancellation.IsCancellationRequested)
+                ShowWarning(localize(backup ? "Could not open backup folder." : "Could not open save folder."),
+                    localize("Create World"));
         }
-    }
-
-    public void OpenTerrariaSaveFolder(Func<string, string> localizeTitle)
-    {
-        try
-        {
-            string saveRoot = TerrariaSavePaths.SaveRoot();
-            Directory.CreateDirectory(saveRoot);
-            Process.Start(new ProcessStartInfo
-            {
-                FileName = saveRoot,
-                UseShellExecute = true
-            });
-        }
-        catch (Exception ex)
-        {
-            AppLog.ForSource().LogError(ex, "Failed to open Terraria save folder.");
-            ShowWarning(
-                localize("Could not open save folder."),
-                localizeTitle("Create World"));
-        }
+        finally { owner.Closed -= Closed; }
     }
 
     private FormsDialogResult ShowModernMessage(
@@ -556,6 +537,11 @@ internal sealed class WpfSettingsPageHost
     {
         ApplyIfCreated(SettingsPageId.General, target);
         ApplyIfCreated(SettingsPageId.Automation, target);
+        if (!PlayerAppearanceTemplate.TryParse(target.Automation.AutoCreate.PlayerTemplateCode, out _))
+        {
+            Select(SettingsPageId.Automation);
+            throw new SettingsApplyFailedException(owner.Localize(PlayerAppearanceTemplate.InvalidMessage));
+        }
         ApplyIfCreated(SettingsPageId.Data, target);
         ApplyIfCreated(SettingsPageId.Splits, target);
         SettingsNormalizer.Normalize(target);

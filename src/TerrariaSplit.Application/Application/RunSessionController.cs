@@ -4,12 +4,15 @@ internal sealed class RunLifecycleController
 {
     private readonly RunFinalizer runFinalizer = new();
     private bool runStatsRecorded;
+    private RecordRunStatisticsEffect? pendingArchive;
+    private readonly HashSet<RecordRunStatisticsEffect> failedArchives = new(ReferenceEqualityComparer.Instance);
     private long nextPersonalBestPlanId;
     private AppSettings? runBaseline;
     private bool raceRun;
 
     public void MarkRunStarted(AppSettings settings, bool isRace = false)
     {
+        pendingArchive = null;
         runStatsRecorded = false;
         runBaseline = AppSettingsCloner.Clone(settings);
         raceRun = isRace || settings.Route.ActiveRouteId == "race";
@@ -29,6 +32,8 @@ internal sealed class RunLifecycleController
         IReadOnlyList<SplitStatusSnapshot> statuses,
         bool recordStats, bool isRace = false)
     {
+        bool shouldRecordStatistics = !runStatsRecorded && pendingArchive is null;
+        pendingArchive = null;
         if (!recordStats || isRace || raceRun || routeSettings.Route.ActiveRouteId == "race")
         {
             runStatsRecorded = false;
@@ -37,8 +42,6 @@ internal sealed class RunLifecycleController
             return RunFinalizationRequest.None;
         }
 
-        bool shouldRecordStatistics = !runStatsRecorded;
-        runStatsRecorded = true;
         AppSettings baseline = runBaseline ?? updateTargetSettings;
         baseline.Comparison.AutoUpdatePersonalBestData = updateTargetSettings.Comparison.AutoUpdatePersonalBestData;
         baseline.Comparison.AskBeforeUpdatingPersonalBestData = updateTargetSettings.Comparison.AskBeforeUpdatingPersonalBestData;
@@ -57,17 +60,33 @@ internal sealed class RunLifecycleController
             RunHistorySnapshot.Capture(routeSettings));
     }
 
-    public IReadOnlyList<SplitStatusSnapshot>? CaptureRunStatisticsOnce(
-        IReadOnlyList<SplitStatusSnapshot> statuses, bool isRace = false)
+    public RecordRunStatisticsEffect? CaptureRunStatisticsOnce(
+        AppSettings settings, IReadOnlyList<SplitStatusSnapshot> statuses, bool isRace = false)
     {
-        if (runStatsRecorded || isRace || raceRun)
+        if (pendingArchive is not null || runStatsRecorded || isRace || raceRun)
         {
             return null;
         }
 
-        runStatsRecorded = true;
-        return [.. statuses];
+        return pendingArchive = new([.. statuses], settings.Route.ActiveRouteId, RunHistorySnapshot.Capture(settings));
     }
+
+    public ApplicationUpdate ArchiveResult(RunStatisticsResultSystemEvent result)
+    {
+        if (!result.Saved) failedArchives.Add(result.Request);
+        else
+        {
+            failedArchives.Remove(result.Request);
+            if (ReferenceEquals(pendingArchive, result.Request))
+            {
+                pendingArchive = null;
+                runStatsRecorded = true;
+            }
+        }
+        return ApplicationUpdate.Empty;
+    }
+
+    public IEnumerable<RecordRunStatisticsEffect> FailedArchives => failedArchives;
 }
 
 internal sealed record RunFinalizationRequest(

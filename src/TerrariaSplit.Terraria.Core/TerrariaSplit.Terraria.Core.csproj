@@ -1,0 +1,31 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../TerrariaSplit.Application/TerrariaSplit.Application.csproj" />
+    <ProjectReference Include="../TerrariaSplit.Compatibility/TerrariaSplit.Compatibility.csproj" />
+    <ProjectReference Include="../TerrariaSplit.Configuration/TerrariaSplit.Configuration.csproj" />
+    <ProjectReference Include="../TerrariaSplit.Domain/TerrariaSplit.Domain.csproj" />
+    <ProjectReference Include="../TerrariaSplit.Infrastructure/TerrariaSplit.Infrastructure.csproj" />
+    <ProjectReference Include="../TerrariaSplit.Race.InGame/TerrariaSplit.Race.InGame.csproj" />
+    <ProjectReference Include="../TerrariaSplit.Race.Determinism/TerrariaSplit.Race.Determinism.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="TerrariaSplit" />
+    <InternalsVisibleTo Include="TerrariaSplit.Terraria" />
+    <InternalsVisibleTo Include="TerrariaSplit.Linux" />
+    <InternalsVisibleTo Include="TerrariaSplit.Desktop" />
+    <InternalsVisibleTo Include="TerrariaSplit.Client" />
+    <InternalsVisibleTo Include="TerrariaSplit.Tests" />
+    <InternalsVisibleTo Include="TerrariaSplit.Diagnostics" />
+    <InternalsVisibleTo Include="TerrariaSplit.Linux.Foreground.Smoke" />
+    <InternalsVisibleTo Include="TerrariaSplit.Linux.Observation.Smoke" />
+    <InternalsVisibleTo Include="TerrariaSplit.Linux.Automation.Smoke" />
+    <InternalsVisibleTo Include="TerrariaSplit.Linux.Zenith.Smoke" />
+    <InternalsVisibleTo Include="TerrariaSplit.Linux.PoolPipeline.Smoke" />
+    <InternalsVisibleTo Include="TerrariaSplit.Linux.Race.Smoke" />
+    <InternalsVisibleTo Include="TerrariaSplit.LinuxWorldFilter.Smoke" />
+    <InternalsVisibleTo Include="TerrariaSplit.Linux.RaceImport.Smoke" />
+  </ItemGroup>
+</Project>

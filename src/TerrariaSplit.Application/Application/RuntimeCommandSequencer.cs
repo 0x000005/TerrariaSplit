@@ -19,11 +19,22 @@ internal sealed class RuntimeCommandSequencer
         this.timestampProvider = timestampProvider ?? Stopwatch.GetTimestamp;
     }
 
-    public long Queue(RuntimeCommand command)
+    public long Queue(
+        RuntimeCommand command,
+        TaskCompletionSource<bool>? penaltyReceipt = null,
+        CancellationToken cancellationToken = default)
     {
         long sequence = Interlocked.Increment(ref issuedSequence);
-        pendingCommands.Enqueue(new RuntimeProcessorCommand(sequence, command));
+        pendingCommands.Enqueue(new RuntimeProcessorCommand(sequence, command, penaltyReceipt, cancellationToken));
         return sequence;
+    }
+
+    public void RejectPending()
+    {
+        while (pendingCommands.TryDequeue(out RuntimeProcessorCommand command))
+        {
+            command.PenaltyReceipt?.TrySetResult(false);
+        }
     }
 
     public RuntimeCommandDrainResult Drain()
@@ -32,16 +43,22 @@ internal sealed class RuntimeCommandSequencer
         List<RunEvent>? events = null;
         while (pendingCommands.TryDequeue(out RuntimeProcessorCommand command))
         {
+            latestAppliedSequence = command.Sequence;
+            if (command.CancellationToken.IsCancellationRequested)
+            {
+                command.PenaltyReceipt?.TrySetResult(false);
+                continue;
+            }
+
             IReadOnlyList<RunEvent> commandEvents = runtimeProcessor.ApplyCommand(
                 command.Command,
-                timestampProvider());
+                timestampProvider(),
+                command.PenaltyReceipt);
             if (commandEvents.Count > 0)
             {
                 events ??= new List<RunEvent>();
                 events.AddRange(commandEvents);
             }
-
-            latestAppliedSequence = command.Sequence;
         }
 
         Volatile.Write(ref appliedSequence, latestAppliedSequence);
@@ -50,5 +67,7 @@ internal sealed class RuntimeCommandSequencer
 
     private readonly record struct RuntimeProcessorCommand(
         long Sequence,
-        RuntimeCommand Command);
+        RuntimeCommand Command,
+        TaskCompletionSource<bool>? PenaltyReceipt,
+        CancellationToken CancellationToken);
 }

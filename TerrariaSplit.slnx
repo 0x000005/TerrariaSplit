@@ -14,7 +14,13 @@
   <Project Path="src/TerrariaSplit.Statistics/TerrariaSplit.Statistics.csproj" />
   <Project Path="src/TerrariaSplit.Terraria/TerrariaSplit.Terraria.csproj" />
   <Project Path="src/TerrariaSplit.Application/TerrariaSplit.Application.csproj" />
+  <Project Path="src/TerrariaSplit.Client/TerrariaSplit.Client.csproj" />
+  <Project Path="src/TerrariaSplit.Presentation/TerrariaSplit.Presentation.csproj" />
+  <Project Path="src/TerrariaSplit.Terraria.Core/TerrariaSplit.Terraria.Core.csproj" />
   <Project Path="src/TerrariaSplit.WinForms/TerrariaSplit.WinForms.csproj" />
+  <Project Path="src/TerrariaSplit.Desktop/TerrariaSplit.Desktop.csproj" />
+  <Project Path="src/TerrariaSplit.Linux/TerrariaSplit.Linux.csproj" />
+  <Project Path="src/TerrariaSplit.Linux.RaceHost/TerrariaSplit.Linux.RaceHost.csproj" />
   <Project Path="src/TerrariaSplit.MemoryBridge/TerrariaSplit.MemoryBridge.csproj" />
   <Project Path="test/TerrariaSplit.Tests.csproj" />
 </Solution>

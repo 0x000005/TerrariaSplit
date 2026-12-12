@@ -89,6 +89,7 @@ public sealed class AppLogProvider : ILoggerProvider, ISupportExternalScope
     public void SetScopeProvider(IExternalScopeProvider scopeProvider) => scopes = scopeProvider;
     public void SetDependency(string name, object value)
     {
+        if (MinimumLevel == LogLevel.None) return;
         JsonElement? snapshot = Freeze(value);
         lock (sync)
         {
@@ -103,13 +104,13 @@ public sealed class AppLogProvider : ILoggerProvider, ISupportExternalScope
         try
         {
             JsonElement value = JsonSerializer.SerializeToElement(data, JsonOptions);
-            string json = value.GetRawText();
-            return Encoding.UTF8.GetByteCount(json) <= 64 * 1024
+            var json = System.Runtime.InteropServices.JsonMarshal.GetRawUtf8Value(value);
+            return json.Length <= 64 * 1024
                 ? value
                 : JsonSerializer.SerializeToElement(new
                 {
-                    truncated = true, originalBytes = Encoding.UTF8.GetByteCount(json),
-                    preview = json[..Math.Min(json.Length, 16 * 1024)]
+                    truncated = true, originalBytes = json.Length,
+                    preview = Encoding.UTF8.GetString(json[..(16 * 1024)])
                 }, JsonOptions);
         }
         catch (Exception exception)

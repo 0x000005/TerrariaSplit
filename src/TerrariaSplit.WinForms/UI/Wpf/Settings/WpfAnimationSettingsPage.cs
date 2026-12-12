@@ -6,6 +6,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Threading;
+using TerrariaSplit.Presentation.Theme;
 using WpfCheckBox = System.Windows.Controls.CheckBox;
 using WpfColor = System.Windows.Media.Color;
 using WpfComboBox = System.Windows.Controls.ComboBox;
@@ -23,6 +24,9 @@ internal sealed class WpfAnimationSettingsPage : WpfSettingsPageBase
     private const double DefaultPreviewWidth = 680;
     private const double TextPreviewHeight = 58;
     internal static readonly System.Drawing.Color PreviewBackgroundColor = System.Drawing.Color.FromArgb(28, 28, 28);
+    private static readonly TextRenderStyle DisabledPreview = new(
+        ColorTranslator.FromHtml(ManagementDesign.DisabledTextRgb), System.Drawing.Color.Transparent,
+        System.Drawing.Color.Transparent, 0, 0);
 
     private WpfCheckBox enableDefeatedBossIconLightingBox = null!;
     private WpfTextBox undefeatedIconGrayscaleBox = null!;
@@ -353,7 +357,7 @@ internal sealed class WpfAnimationSettingsPage : WpfSettingsPageBase
     private void PopulateAnimationOutlineGrid()
     {
         List<RouteGroup> groups = SplitRouteGroups.Build(Draft).ToList();
-        string signature = string.Join('\u001F', groups.Select(group => $"{group.Key}\u001E{SplitRouteGroups.GetGroupDisplayName(group, Draft)}"));
+        string signature = string.Join('\u001F', groups.Select(group => $"{group.Key}\u001E{group.DisplayName}"));
         if (animationGridSignature == signature && animationOutlineControls.Count > 0)
         {
             foreach (RouteGroup group in groups)
@@ -383,7 +387,7 @@ internal sealed class WpfAnimationSettingsPage : WpfSettingsPageBase
         {
             RouteGroup group = groups[i];
             bool isLast = i == groups.Count - 1;
-            string groupName = SplitRouteGroups.GetGroupDisplayName(group, Draft);
+            string groupName = group.DisplayName;
 
             WpfCheckBox splitComp = WpfSettingsUi.CreateCheckBox(
                 GetAnimationOutlineSetting(Draft.Overlay.SplitCompletionSplitComparisons, group.Key),
@@ -447,7 +451,7 @@ internal sealed class WpfAnimationSettingsPage : WpfSettingsPageBase
             segmentBestDeltaHighlightControls[group.Key] = new SegmentBestDeltaHighlightControls(styleBox);
 
             Grid row = WpfSettingsUi.CreateColumnGrid(new GridLength(1, GridUnitType.Star), new GridLength(160));
-            TextBlock label = WpfSettingsUi.CreateRowLabel(SplitRouteGroups.GetGroupDisplayName(group, Draft));
+            TextBlock label = WpfSettingsUi.CreateRowLabel(group.DisplayName);
             Grid.SetColumn(label, 0);
             Grid.SetColumn(styleBox, 1);
             row.Children.Add(label);
@@ -675,7 +679,8 @@ internal sealed class WpfAnimationSettingsPage : WpfSettingsPageBase
             LineAlignment = StringAlignment.Near
         };
         UiPalette palette = UiPalette.From(Draft.Overlay.Colors);
-        var style = new TextRenderStyle(
+        bool enabled = showSplitCompletionAnimationBox.IsChecked == true;
+        var style = !enabled ? DisabledPreview : new TextRenderStyle(
             palette.SplitCompletionTimeText,
             palette.SplitCompletionTimeTextOutline,
             palette.SplitCompletionTimeTextShadow,
@@ -692,8 +697,8 @@ internal sealed class WpfAnimationSettingsPage : WpfSettingsPageBase
             bounds.Top + (bounds.Height - textSize.Height) / 2f,
             format,
             TimeSpan.FromMilliseconds(Environment.TickCount64),
-            previewOutlineStyle,
-            appearance.OpacityPercent / 100f);
+            enabled ? previewOutlineStyle : SplitCompletionOutlineStyles.None,
+            enabled ? appearance.OpacityPercent / 100f : 1f);
     }
 
     internal void PaintSegmentBestDeltaHighlightPreview(Graphics graphics, Rectangle bounds)
@@ -709,7 +714,8 @@ internal sealed class WpfAnimationSettingsPage : WpfSettingsPageBase
             (appearance.Bold ? System.Drawing.FontStyle.Bold : System.Drawing.FontStyle.Regular) |
             (appearance.Italic ? System.Drawing.FontStyle.Italic : System.Drawing.FontStyle.Regular));
         UiPalette palette = UiPalette.From(Draft.Overlay.Colors);
-        float opacity = OverlayTextStyles.GetDeltaTextOpacity(Draft);
+        bool enabled = showSegmentBestDeltaHighlightBox.IsChecked == true;
+        float opacity = enabled ? OverlayTextStyles.GetDeltaTextOpacity(Draft) : 1f;
 
         double seconds = Environment.TickCount64 / 1000.0;
         string[] texts = ["-0:01.23", "+0:01.23"];
@@ -718,14 +724,15 @@ internal sealed class WpfAnimationSettingsPage : WpfSettingsPageBase
             var rect = new Rectangle(bounds.Left + i * bounds.Width / texts.Length, bounds.Top, bounds.Width / texts.Length, bounds.Height);
             var comparison = new SplitComparison(TimeSpan.FromSeconds(i == 0 ? -1.23 : 1.23), ShowDelta: true);
             TextRenderStyle style = OverlayTextStyles.GetDeltaTextStyle(Draft, comparison, palette);
-            style = style with { Fill = SegmentBestDeltaHighlightColorMath.Apply(style.Fill, previewSegmentBestDeltaHighlightStyle, seconds) };
+            style = !enabled ? DisabledPreview : style with { Fill = SegmentBestDeltaHighlightColorMath.Apply(style.Fill, previewSegmentBestDeltaHighlightStyle, seconds) };
             TextEffectRenderer.DrawStyledText(graphics, texts[i], font, style, rect, ContentAlignment.MiddleCenter, opacity, supersampleEffects: false);
         }
     }
 
-    private System.Windows.Media.LinearGradientBrush BuildDeltaGradientBrush(
+    private System.Windows.Media.Brush BuildDeltaGradientBrush(
         (System.Drawing.Color Ahead, System.Drawing.Color Base, System.Drawing.Color Behind, bool Enabled) palette)
     {
+        if (!palette.Enabled) return new SolidColorBrush((WpfColor)System.Windows.Media.ColorConverter.ConvertFromString(ManagementDesign.DisabledSelectedRgb));
         string curve = GetSelectedDeltaGradientCurve(deltaGradientCurveBox);
         const int steps = 32;
         var stops = new GradientStopCollection(steps + 1);
@@ -737,11 +744,6 @@ internal sealed class WpfAnimationSettingsPage : WpfSettingsPageBase
             System.Drawing.Color color = signed < 0f
                 ? BlendPreviewColor(palette.Base, palette.Ahead, amount)
                 : BlendPreviewColor(palette.Base, palette.Behind, amount);
-            if (!palette.Enabled)
-            {
-                color = BlendPreviewColor(color, PreviewBackgroundColor, 0.55f);
-            }
-
             stops.Add(new GradientStop(WpfColor.FromRgb(color.R, color.G, color.B), offset));
         }
 
@@ -798,10 +800,6 @@ internal sealed class WpfAnimationSettingsPage : WpfSettingsPageBase
             enableTimerGradientColorBox.IsChecked == true;
         deltaGradientThresholdBox.IsEnabled = deltaGrad;
         deltaGradientCurveBox.IsEnabled = deltaGrad;
-        if (deltaGradientPreviewHost is not null)
-        {
-            deltaGradientPreviewHost.Opacity = deltaGrad ? 1d : 0.45d;
-        }
 
         UpdateSplitCompletionAvailability();
         UpdateSegmentBestDeltaHighlightAvailability();
@@ -813,10 +811,6 @@ internal sealed class WpfAnimationSettingsPage : WpfSettingsPageBase
         completionTextPanel.IsEnabled = enabled;
         splitCompletionAnimationDurationBox.IsEnabled = enabled;
         splitCompletionAnimationHorizontalPositionBox.IsEnabled = enabled;
-        if (outlineStylePreviewHost is not null)
-        {
-            outlineStylePreviewHost.Opacity = enabled ? 1d : 0.45d;
-        }
 
         foreach (AnimationOutlineControls controls in animationOutlineControls.Values)
         {
@@ -830,10 +824,6 @@ internal sealed class WpfAnimationSettingsPage : WpfSettingsPageBase
     private void UpdateSegmentBestDeltaHighlightAvailability()
     {
         bool enabled = showSegmentBestDeltaHighlightBox.IsChecked == true;
-        if (segmentBestDeltaHighlightPreviewHost is not null)
-        {
-            segmentBestDeltaHighlightPreviewHost.Opacity = enabled ? 1d : 0.45d;
-        }
 
         foreach (SegmentBestDeltaHighlightControls controls in segmentBestDeltaHighlightControls.Values)
         {

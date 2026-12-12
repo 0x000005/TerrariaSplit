@@ -5,8 +5,8 @@
     <OutputType>Exe</OutputType>
     <TargetFramework>net10.0-windows</TargetFramework>
     <Version>$(TerrariaSplitProductVersion)</Version>
-    <FileVersion>$(TerrariaSplitProductVersion)</FileVersion>
-    <AssemblyVersion>$(TerrariaSplitProductVersion)</AssemblyVersion>
+    <FileVersion>$(TerrariaSplitNumericVersion)</FileVersion>
+    <AssemblyVersion>$(TerrariaSplitNumericVersion)</AssemblyVersion>
     <AssemblyName>TerrariaSplit.MemoryBridge</AssemblyName>
     <RootNamespace>TerrariaSplit.MemoryBridge</RootNamespace>
     <ImplicitUsings>enable</ImplicitUsings>

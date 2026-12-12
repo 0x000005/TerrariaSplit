@@ -1,7 +1,6 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Text;
-using System.Text.RegularExpressions;
 using TerrariaSplit.Compatibility;
 using TerrariaSplit.Terraria.WorldGeneration;
 using Process = System.Diagnostics.Process;
@@ -15,19 +14,13 @@ namespace TerrariaSplit.Terraria.Automation;
 // folder is never touched.
 internal sealed class HeadlessWorldGenerator : IDisposable
 {
-    private const string GenerationMutexName = @"Local\TerrariaSplit.WorldPool.HeadlessWorldGenerator";
     private const string WorldFileStem = "tspool";
     private static readonly TimeSpan GenerationTimeout = TimeSpan.FromMinutes(3);
     private static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(150);
     private static readonly TimeSpan StableFileDuration = TimeSpan.FromMilliseconds(500);
-    private static readonly Regex ServerProgressPattern = new(
-        @"^\s*(\d{1,3}(?:\.\d+)?)\s*%\s+-\s+.+\s+-\s+\d{1,3}(?:\.\d+)?\s*%\s*$",
-        RegexOptions.Compiled | RegexOptions.CultureInvariant);
-
-    private readonly TerrariaWorldFilePyramidScanner scanner = new();
     private readonly WorldSeedFilterEvaluator seedFilterEvaluator;
     private readonly object currentProcessSync = new();
-    private readonly string scratchDirectory;
+    private readonly string scratchRoot;
     private readonly string serverPidPath;
     private Process? currentProcess;
     private bool disposed;
@@ -35,8 +28,8 @@ internal sealed class HeadlessWorldGenerator : IDisposable
     public HeadlessWorldGenerator(IRuntimeDataPaths? paths = null, bool parallelCandidates = false)
     {
         paths ??= AppContextRuntimeDataPaths.Default;
-        scratchDirectory = paths.WorldPoolScratchDirectory;
-        serverPidPath = Path.Combine(scratchDirectory, "server.pid");
+        scratchRoot = paths.WorldPoolScratchDirectory;
+        serverPidPath = Path.Combine(scratchRoot, "server.pid");
         seedFilterEvaluator = new WorldSeedFilterEvaluator(parallelCandidates: parallelCandidates);
     }
 
@@ -72,17 +65,29 @@ internal sealed class HeadlessWorldGenerator : IDisposable
         if (!skipSeedFilter && WorldSeedFilterEvaluator.IsEnabledFor(settings) && !serverTarget.FilteringCapability.CanAttempt)
             return HeadlessWorldGenResult.Unavailable(serverTarget.FilteringCapability.Diagnostic);
         settings = TerrariaWorldSeedOptions.ResolveRandomEvil(settings, () => TerrariaSeedRandom.NextShared(2) + 1);
-        using HeadlessGenerationLease? lease = HeadlessGenerationLease.TryAcquire(GenerationMutexName);
-        if (lease is null)
+        GenerationWorkspace workspace = await GenerationWorkspace.AcquireAsync(scratchRoot, cancellationToken).ConfigureAwait(false);
+        bool transferred = false;
+        try
         {
-            AppLog.ForSource().LogInformation("World pool headless generation skipped because another generator is already running.");
-            return HeadlessWorldGenResult.Skipped;
+            ObjectDisposedException.ThrowIf(disposed, this);
+            HeadlessWorldGenResult result = await GenerateCoreAsync(workspace.DirectoryPath, serverTarget,
+                appLanguage, settings, seedOverride, worldNameOverride, cancellationToken, progress, skipSeedFilter).ConfigureAwait(false);
+            if (!result.Keep) return result;
+            transferred = true;
+            return result with { Workspace = workspace };
         }
+        finally { if (!transferred) workspace.Dispose(); }
+    }
 
+    private async Task<HeadlessWorldGenResult> GenerateCoreAsync(
+        string scratchDirectory, TerrariaServerTarget serverTarget, string? appLanguage, AutoCreateWorldSettings settings,
+        string? seedOverride, string? worldNameOverride, CancellationToken cancellationToken,
+        IProgress<int>? progress, bool skipSeedFilter)
+    {
         StopRecordedServer(serverTarget.ExePath);
-        using TemporaryDirectoryScope scratch = TemporaryDirectoryScope.Prepare(scratchDirectory);
 
         if (!TryBuildGenerationRequest(
+                scratchDirectory,
                 serverTarget,
                 appLanguage,
                 settings,
@@ -92,8 +97,7 @@ internal sealed class HeadlessWorldGenerator : IDisposable
                 out string requestDetail))
         {
             AppLog.ForSource().LogInformation($"World pool headless generation skipped: {requestDetail}");
-            scratch.Clean();
-            return HeadlessWorldGenResult.Skipped;
+            return HeadlessWorldGenResult.Unavailable(requestDetail);
         }
 
         if (!skipSeedFilter && WorldSeedFilterEvaluator.IsEnabledFor(settings))
@@ -106,18 +110,16 @@ internal sealed class HeadlessWorldGenerator : IDisposable
                     cancellationToken);
             if (!prediction.CanUsePrediction)
             {
-                AppLog.ForSource().LogInformation(
+                AppLog.ForSource().LogDebug(
                     $"World pool seed filter failed closed for seed " +
                     $"{request.ExpectedMetadata.SeedText}: {prediction.Detail}");
-                scratch.Clean();
                 return HeadlessWorldGenResult.Unavailable(prediction.Detail);
             }
             if (prediction.CanUsePrediction && !prediction.AcceptSeed)
             {
-                AppLog.ForSource().LogInformation(
+                AppLog.ForSource().LogDebug(
                     $"World pool seed filter rejected seed " +
                     $"{request.ExpectedMetadata.SeedText}: {prediction.Detail}");
-                scratch.Clean();
                 return HeadlessWorldGenResult.Rejected(prediction.Detail);
             }
 
@@ -137,20 +139,18 @@ internal sealed class HeadlessWorldGenerator : IDisposable
         IProgress<int>? serverProgress = CreateMonotonicProgress(progress);
         using (StartTrackedServer(serverTarget.ExePath, serverArguments, request.StandardInputLines, serverProgress))
         {
-            worldPath = await WaitForStableWorldFileAsync(cancellationToken);
+            worldPath = await WaitForStableWorldFileAsync(scratchDirectory, cancellationToken).ConfigureAwait(false);
         }
 
         if (worldPath is null)
         {
-            AppLog.ForSource().LogError("World pool headless generation produced no world file.");
-            scratch.Clean();
             return HeadlessWorldGenResult.Miss;
         }
 
         bool keep = false;
         TerrariaWorldSeedMetadata metadata = default;
         string metadataDetail = "<unread>";
-        if (scanner.TryReadWorldSeedMetadata(worldPath, out metadata, out string detail))
+        if (TerrariaWorldFileMetadataReader.TryRead(worldPath, out metadata, out string detail))
         {
             metadataDetail = metadata.FormatWorldOptions();
             keep = MetadataMatchesRequest(request, metadata, settings);
@@ -166,14 +166,14 @@ internal sealed class HeadlessWorldGenerator : IDisposable
             $"mode={request.ModeDetail}, keep={keep}.");
         if (!keep)
         {
-            scratch.Clean();
-            return new HeadlessWorldGenResult(false, string.Empty, default, Generated: true);
+            return HeadlessWorldGenResult.Miss;
         }
 
         return new HeadlessWorldGenResult(true, worldPath, metadata, Generated: true);
     }
 
-    private bool TryBuildGenerationRequest(
+    private static bool TryBuildGenerationRequest(
+        string scratchDirectory,
         TerrariaServerTarget serverTarget,
         string? appLanguage,
         AutoCreateWorldSettings settings,
@@ -185,9 +185,9 @@ internal sealed class HeadlessWorldGenerator : IDisposable
         switch (serverTarget.GenerationCapability.Implementation)
         {
             case TerrariaImplementation.LegacyServer:
-                return TryBuildLegacy1449GenerationRequest(appLanguage, settings, seedOverride, worldNameOverride, out request, out detail);
+                return TryBuildLegacy1449GenerationRequest(scratchDirectory, appLanguage, settings, seedOverride, worldNameOverride, out request, out detail);
             case TerrariaImplementation.ModernServer:
-                return TryBuildModernGenerationRequest(appLanguage, settings, seedOverride, worldNameOverride, out request, out detail);
+                return TryBuildModernGenerationRequest(scratchDirectory, appLanguage, settings, seedOverride, worldNameOverride, out request, out detail);
             default:
                 request = default;
                 detail = serverTarget.GenerationCapability.Diagnostic;
@@ -195,7 +195,8 @@ internal sealed class HeadlessWorldGenerator : IDisposable
         }
     }
 
-    private bool TryBuildModernGenerationRequest(
+    private static bool TryBuildModernGenerationRequest(
+        string scratchDirectory,
         string? appLanguage,
         AutoCreateWorldSettings settings,
         string? seedOverride,
@@ -203,19 +204,11 @@ internal sealed class HeadlessWorldGenerator : IDisposable
         out HeadlessWorldGenerationRequest request,
         out string detail)
     {
-        TerrariaCopiedSeed copiedSeed = string.IsNullOrWhiteSpace(seedOverride)
-            ? TerrariaCopiedSeedBuilder.Create(settings)
-            : TerrariaCopiedSeedBuilder.Create(
-                settings,
-                seedOverride.Trim(),
-                TerrariaWorldSeedOptions.EvilCode(settings.WorldEvil, () => TerrariaSeedRandom.NextShared(2) + 1));
-        string worldName = string.IsNullOrWhiteSpace(worldNameOverride)
-            ? TerrariaWorldNameGenerator.Create(appLanguage)
-            : worldNameOverride.Trim();
-        string serverLanguage = TerrariaLanguageCodes.FromAppLanguage(appLanguage);
+        TerrariaCopiedSeed copiedSeed = TerrariaCopiedSeedBuilder.Create(settings, seedOverride);
 
         request = new HeadlessWorldGenerationRequest(
-            BuildModernServerConfig(settings, copiedSeed.Text, worldName, serverLanguage),
+            TerrariaServerGeneration.BuildConfig(Path.Combine(scratchDirectory, WorldFileStem + ".wld"),
+                settings, copiedSeed.Text, worldNameOverride, appLanguage, Random.Shared.Next(7801, 7999)),
             Array.Empty<string>(),
             copiedSeed.Metadata,
             Array.Empty<string>(),
@@ -226,7 +219,8 @@ internal sealed class HeadlessWorldGenerator : IDisposable
         return true;
     }
 
-    private bool TryBuildLegacy1449GenerationRequest(
+    private static bool TryBuildLegacy1449GenerationRequest(
+        string scratchDirectory,
         string? appLanguage,
         AutoCreateWorldSettings settings,
         string? seedOverride,
@@ -257,13 +251,10 @@ internal sealed class HeadlessWorldGenerator : IDisposable
         int sizeCode = TerrariaWorldSeedOptions.SizeCode(settings.WorldSize);
         int difficultyCode = TerrariaWorldSeedOptions.CopiedDifficultyCode(settings.WorldDifficulty);
         int specialSeedMask = TerrariaWorldSeedOptions.SpecialSeedMask(settings.SpecialSeeds);
-        string worldName = string.IsNullOrWhiteSpace(worldNameOverride)
-            ? TerrariaWorldNameGenerator.Create(appLanguage)
-            : worldNameOverride.Trim();
-        string serverLanguage = TerrariaLanguageCodes.FromAppLanguage(appLanguage);
 
         request = new HeadlessWorldGenerationRequest(
-            BuildLegacy1449ServerConfig(settings, seedText, worldName, serverLanguage),
+            TerrariaServerGeneration.BuildConfig(Path.Combine(scratchDirectory, WorldFileStem + ".wld"),
+                settings, seedText, worldNameOverride, appLanguage, Random.Shared.Next(7801, 7999)),
             Array.Empty<string>(),
             new TerrariaWorldSeedMetadata(
                 seedText,
@@ -301,7 +292,7 @@ internal sealed class HeadlessWorldGenerator : IDisposable
         var startInfo = new ProcessStartInfo
         {
             FileName = serverExePath,
-            WorkingDirectory = Path.GetDirectoryName(serverExePath) ?? scratchDirectory,
+            WorkingDirectory = Path.GetDirectoryName(serverExePath) ?? scratchRoot,
             UseShellExecute = false,
             CreateNoWindow = true,
             RedirectStandardOutput = true,
@@ -368,24 +359,10 @@ internal sealed class HeadlessWorldGenerator : IDisposable
             return;
         }
 
-        if (TryParseServerProgressPercent(line, out int percent))
+        if (TerrariaServerGeneration.TryParseServerProgressPercent(line, out int percent))
         {
             progress.Report(percent);
         }
-    }
-
-    internal static bool TryParseServerProgressPercent(string line, out int percent)
-    {
-        percent = 0;
-        Match match = ServerProgressPattern.Match(line);
-        if (!match.Success ||
-            !double.TryParse(match.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out double rawPercent))
-        {
-            return false;
-        }
-
-        percent = Math.Clamp((int)Math.Round(rawPercent, MidpointRounding.AwayFromZero), 0, 100);
-        return true;
     }
 
     private static IProgress<int>? CreateMonotonicProgress(IProgress<int>? progress)
@@ -442,7 +419,7 @@ internal sealed class HeadlessWorldGenerator : IDisposable
             }
         }
 
-        TemporaryDirectoryScope.TryDeleteFile(serverPidPath);
+        DeleteServerMarker();
     }
 
     private void StopRecordedServer(string serverExePath)
@@ -471,22 +448,16 @@ internal sealed class HeadlessWorldGenerator : IDisposable
         }
         finally
         {
-            TemporaryDirectoryScope.TryDeleteFile(serverPidPath);
+            DeleteServerMarker();
         }
     }
 
     private static bool IsMarkedServerProcess(Process process, ServerProcessMarker marker, string serverExePath)
     {
-        if (marker.StartTimeUtcTicks > 0 &&
-            (!ProcessLifecycleGuard.TryGetProcessStartTimeUtcTicks(process, out long currentTicks) || currentTicks != marker.StartTimeUtcTicks))
-        {
-            return false;
-        }
-
-        string expectedPath = string.IsNullOrWhiteSpace(marker.ServerExePath)
-            ? serverExePath
-            : marker.ServerExePath;
-        return !ProcessLifecycleGuard.TryGetProcessPath(process, out string? processPath) || SamePath(processPath, expectedPath);
+        return marker.StartTimeUtcTicks > 0 &&
+            ProcessLifecycleGuard.TryGetProcessStartTimeUtcTicks(process, out long currentTicks) &&
+            currentTicks == marker.StartTimeUtcTicks && SamePath(marker.ServerExePath, serverExePath) &&
+            ProcessLifecycleGuard.TryGetProcessPath(process, out string? processPath) && SamePath(processPath, serverExePath);
     }
 
     private static bool SamePath(string? left, string? right)
@@ -506,7 +477,7 @@ internal sealed class HeadlessWorldGenerator : IDisposable
         }
     }
 
-    private async Task<string?> WaitForStableWorldFileAsync(CancellationToken cancellationToken)
+    private static async Task<string?> WaitForStableWorldFileAsync(string scratchDirectory, CancellationToken cancellationToken)
     {
         DateTime deadline = DateTime.UtcNow + GenerationTimeout;
         string? stablePath = null;
@@ -517,7 +488,7 @@ internal sealed class HeadlessWorldGenerator : IDisposable
         while (DateTime.UtcNow <= deadline)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (TryFindNewestWorldFile(out string? candidatePath, out long length, out DateTime writeTime) &&
+            if (TryFindNewestWorldFile(scratchDirectory, out string? candidatePath, out long length, out DateTime writeTime) &&
                 candidatePath is not null)
             {
                 if (string.Equals(stablePath, candidatePath, StringComparison.OrdinalIgnoreCase) &&
@@ -530,7 +501,7 @@ internal sealed class HeadlessWorldGenerator : IDisposable
                         stableSince = DateTime.UtcNow;
                     }
                     else if (DateTime.UtcNow - stableSince >= StableFileDuration &&
-                        scanner.TryReadWorldSeedMetadata(candidatePath, out _, out _, logErrors: false))
+                        TerrariaWorldFileMetadataReader.TryRead(candidatePath, out _, out _))
                     {
                         return candidatePath;
                     }
@@ -544,13 +515,13 @@ internal sealed class HeadlessWorldGenerator : IDisposable
                 }
             }
 
-            await Task.Delay(PollInterval, cancellationToken);
+            await Task.Delay(PollInterval, cancellationToken).ConfigureAwait(false);
         }
 
         return null;
     }
 
-    private bool TryFindNewestWorldFile(out string? path, out long length, out DateTime writeTimeUtc)
+    private static bool TryFindNewestWorldFile(string scratchDirectory, out string? path, out long length, out DateTime writeTimeUtc)
     {
         path = null;
         length = -1;
@@ -585,57 +556,13 @@ internal sealed class HeadlessWorldGenerator : IDisposable
         return path is not null;
     }
 
-    private string BuildModernServerConfig(
-        AutoCreateWorldSettings settings,
-        string copiedSeed,
-        string worldName,
-        string serverLanguage)
+    private void DeleteServerMarker()
     {
-        var builder = new StringBuilder();
-        // autocreate only fires when the world named by `world=` is absent, so point it at the
-        // scratch .wld we want generated. Without this line the dedicated server ignores
-        // autocreate, drops into its interactive "Choose World" menu, and hangs on stdin until
-        // the generation timeout, producing no world file.
-        builder.AppendLine("world=" + Path.Combine(scratchDirectory, WorldFileStem + ".wld"));
-        builder.AppendLine("autocreate=" + TerrariaWorldSeedOptions.SizeCode(settings.WorldSize).ToString(CultureInfo.InvariantCulture));
-        builder.AppendLine("worldname=" + worldName);
-        builder.AppendLine("worldpath=" + scratchDirectory + Path.DirectorySeparatorChar);
-        builder.AppendLine("difficulty=" + TerrariaWorldSeedOptions.ServerDifficultyCode(settings.WorldDifficulty).ToString(CultureInfo.InvariantCulture));
-        builder.AppendLine("seed=" + copiedSeed);
-        builder.AppendLine("maxplayers=1");
-        builder.AppendLine("port=" + Random.Shared.Next(7801, 7999).ToString(CultureInfo.InvariantCulture));
-        builder.AppendLine("language=" + serverLanguage);
-        builder.AppendLine("secure=0");
-        builder.AppendLine("upnp=0");
-
-        return builder.ToString();
-    }
-
-    private string BuildLegacy1449ServerConfig(
-        AutoCreateWorldSettings settings,
-        string seedText,
-        string worldName,
-        string serverLanguage)
-    {
-        var builder = new StringBuilder();
-        builder.AppendLine("world=" + Path.Combine(scratchDirectory, WorldFileStem + ".wld"));
-        builder.AppendLine("autocreate=" + TerrariaWorldSeedOptions.SizeCode(settings.WorldSize).ToString(CultureInfo.InvariantCulture));
-        builder.AppendLine("worldname=" + worldName);
-        builder.AppendLine("worldpath=" + scratchDirectory + Path.DirectorySeparatorChar);
-        builder.AppendLine("difficulty=" + TerrariaWorldSeedOptions.ServerDifficultyCode(settings.WorldDifficulty).ToString(CultureInfo.InvariantCulture));
-        builder.AppendLine("seed=" + seedText);
-        builder.AppendLine("maxplayers=1");
-        builder.AppendLine("port=" + Random.Shared.Next(7801, 7999).ToString(CultureInfo.InvariantCulture));
-        builder.AppendLine("language=" + serverLanguage);
-        builder.AppendLine("secure=0");
-        builder.AppendLine("upnp=0");
-
-        return builder.ToString();
-    }
-
-    public void ClearScratch()
-    {
-        TemporaryDirectoryScope.CleanDirectory(scratchDirectory);
+        try { File.Delete(serverPidPath); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            AppLog.ForSource().LogWarning(ex, "Could not remove the world generation process marker.");
+        }
     }
 
     public void Dispose()
@@ -655,8 +582,6 @@ internal sealed class HeadlessWorldGenerator : IDisposable
 
         ProcessLifecycleGuard.TryKill(processToKill, "World pool failed to stop headless Terraria server.");
         seedFilterEvaluator.Dispose();
-        TemporaryDirectoryScope.TryDeleteFile(serverPidPath);
-        ClearScratch();
     }
 
     private sealed class ServerProcessMarker
@@ -668,62 +593,6 @@ internal sealed class HeadlessWorldGenerator : IDisposable
         public string? ServerExePath { get; set; }
     }
 
-    private sealed class HeadlessGenerationLease : IDisposable
-    {
-        private readonly Mutex mutex;
-        private bool ownsMutex;
-
-        private HeadlessGenerationLease(Mutex mutex)
-        {
-            this.mutex = mutex;
-            ownsMutex = true;
-        }
-
-        public static HeadlessGenerationLease? TryAcquire(string name)
-        {
-            Mutex? mutex = null;
-            try
-            {
-                mutex = new Mutex(initiallyOwned: false, name);
-                try
-                {
-                    if (!mutex.WaitOne(0))
-                    {
-                        mutex.Dispose();
-                        return null;
-                    }
-                }
-                catch (AbandonedMutexException)
-                {
-                }
-
-                return new HeadlessGenerationLease(mutex);
-            }
-            catch (Exception ex) when (ex is UnauthorizedAccessException or IOException or System.ComponentModel.Win32Exception)
-            {
-                mutex?.Dispose();
-                AppLog.ForSource().LogError(ex, "World pool failed to acquire headless generation mutex.");
-                return null;
-            }
-        }
-
-        public void Dispose()
-        {
-            if (ownsMutex)
-            {
-                ownsMutex = false;
-                try
-                {
-                    mutex.ReleaseMutex();
-                }
-                catch (ApplicationException)
-                {
-                }
-            }
-
-            mutex.Dispose();
-        }
-    }
 }
 
 internal enum HeadlessWorldGenerationMetadataPolicy
@@ -747,8 +616,10 @@ internal readonly record struct HeadlessWorldGenResult(
     TerrariaWorldSeedMetadata Metadata,
     bool Generated,
     bool Retryable = false,
-    string FailureDetail = "")
+    string FailureDetail = "") : IDisposable
 {
+    internal GenerationWorkspace? Workspace { get; init; }
+    public void Dispose() => Workspace?.Dispose();
     public static HeadlessWorldGenResult Miss =>
         new(
             false,
@@ -757,8 +628,6 @@ internal readonly record struct HeadlessWorldGenResult(
             Generated: true,
             Retryable: true,
             FailureDetail: "TerrariaServer.exe did not produce a matching world file.");
-
-    public static HeadlessWorldGenResult Skipped => new(false, string.Empty, default, Generated: false);
 
     public static HeadlessWorldGenResult Rejected(string detail) =>
         new(false, string.Empty, default, Generated: true, Retryable: true, detail);

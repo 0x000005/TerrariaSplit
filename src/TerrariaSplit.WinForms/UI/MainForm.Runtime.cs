@@ -271,7 +271,6 @@ internal sealed partial class MainForm : Form
     {
         int previousSplit = currentSplitIndex;
         SplitTimerPhase previousPhase = timerPhase;
-        AcceptAppliedRuntimeCommandSequence(notification.RuntimeCommandSequence);
         runtimeShell.ApplyWatcherNotification(notification);
         UpdateConfiguredRefreshIntervals();
         ApplicationUpdate update = applicationController.HandleSystemEvent(new RuntimeWatcherSystemEvent(notification));
@@ -451,92 +450,16 @@ internal sealed partial class MainForm : Form
     private void SubmitRuntimeCommand(RuntimeCommand command)
     {
         long sequence = runtimeShell.MonitorCoordinator.SubmitRuntimeCommand(command);
-        Volatile.Write(ref lastSubmittedRuntimeCommandSequence, sequence);
-        AcceptRuntimeCommandSequence(sequence);
+        applicationController.AcceptRuntimeCommandSequence(sequence, command.Kind);
     }
 
-    private async Task<bool> ApplyRacePenaltyBeforeBossDefeatAsync(
+    private Task<bool> ApplyRacePenaltyBeforeBossDefeatAsync(
         TimeSpan penalty,
         CancellationToken cancellationToken)
     {
-        if (penalty <= TimeSpan.Zero || !CanDispatchToUiThread())
-        {
-            return false;
-        }
-
-        long sequence;
-        if (InvokeRequired)
-        {
-            var queued = new TaskCompletionSource<long>(TaskCreationOptions.RunContinuationsAsynchronously);
-            try
-            {
-                BeginInvoke(new Action(() =>
-                {
-                    try
-                    {
-                        queued.TrySetResult(QueueRacePenaltyOnUiThread(penalty));
-                    }
-                    catch (Exception ex)
-                    {
-                        queued.TrySetException(ex);
-                    }
-                }));
-            }
-            catch (InvalidOperationException)
-            {
-                return false;
-            }
-
-            sequence = await queued.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
-        }
-        else
-        {
-            sequence = QueueRacePenaltyOnUiThread(penalty);
-        }
-
-        if (sequence <= 0L)
-        {
-            return false;
-        }
-
-        while (Volatile.Read(ref lastAppliedRuntimeCommandSequence) < sequence)
-        {
-            await Task.Delay(TimeSpan.FromMilliseconds(5), cancellationToken).ConfigureAwait(false);
-        }
-
-        return true;
-    }
-
-    private long QueueRacePenaltyOnUiThread(TimeSpan penalty)
-    {
-        long previousSequence = Volatile.Read(ref lastSubmittedRuntimeCommandSequence);
-        ApplyApplicationUpdate(applicationController.HandleSystemEvent(
-            new RaceTimePenaltySystemEvent(penalty)));
-        long sequence = Volatile.Read(ref lastSubmittedRuntimeCommandSequence);
-        return sequence > previousSequence ? sequence : 0L;
-    }
-
-    private void AcceptAppliedRuntimeCommandSequence(long sequence)
-    {
-        long current = Volatile.Read(ref lastAppliedRuntimeCommandSequence);
-        while (sequence > current)
-        {
-            long observed = Interlocked.CompareExchange(
-                ref lastAppliedRuntimeCommandSequence,
-                sequence,
-                current);
-            if (observed == current)
-            {
-                return;
-            }
-
-            current = observed;
-        }
-    }
-
-    private void AcceptRuntimeCommandSequence(long sequence)
-    {
-        applicationController.AcceptRuntimeCommandSequence(sequence);
+        return CanDispatchToUiThread()
+            ? runtimeShell.MonitorCoordinator.SubmitRacePenalty(applicationController, penalty, cancellationToken)
+            : Task.FromResult(false);
     }
 
     private void InvalidateRuntimeRenderRegion()
@@ -569,8 +492,11 @@ internal sealed partial class MainForm : Form
         windowShell.SyncTitle(this, SegmentTimerWindowTitle);
     }
 
-    private void OpenStatistics()
+    private CancellationTokenSource? openingStatistics;
+
+    private async void OpenStatistics()
     {
+        if (openingStatistics is not null) return;
         if (statisticsWindow is not null)
         {
             if (statisticsWindow.WindowState == System.Windows.WindowState.Minimized)
@@ -589,18 +515,32 @@ internal sealed partial class MainForm : Form
             return;
         }
 
-        statisticsWindow = new TerrariaSplit.UI.Wpf.Windows.StatisticsWindow(settings);
-        statisticsWindow.Closed += (_, _) => statisticsWindow = null;
-        TerrariaSplit.UI.Wpf.Interop.WpfWindowInterop.ShowModeless(statisticsWindow);
-        IntPtr createdHandle = statisticsWindow.Handle;
-        if (createdHandle != IntPtr.Zero)
+        using var cancellation = new CancellationTokenSource();
+        openingStatistics = cancellation;
+        try
         {
-            WindowTopMostSync.Apply(false, createdHandle);
+            var snapshot = AppSettingsCloner.Clone(settings);
+            var repository = new SplitTimeSetRepository(startupCore.RuntimeDataPaths);
+            var history = await TerrariaSplit.Client.StatisticsHistoryIndex.LoadAsync(snapshot, repository, cancellation.Token);
+            if (cancellation.IsCancellationRequested || !CanDispatchToUiThread()) return;
+            statisticsWindow = new TerrariaSplit.UI.Wpf.Windows.StatisticsWindow(snapshot, splitTimeSets: repository, history: history);
+            statisticsWindow.Closed += (_, _) => statisticsWindow = null;
+            TerrariaSplit.UI.Wpf.Interop.WpfWindowInterop.ShowModeless(statisticsWindow);
+            IntPtr createdHandle = statisticsWindow.Handle;
+            if (createdHandle != IntPtr.Zero) WindowTopMostSync.Apply(false, createdHandle);
         }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
+        catch (Exception error)
+        {
+            statisticsWindow = null;
+            if (CanDispatchToUiThread()) ShowSettingsSaveFailure(OperationResult.Failure("Failed to open statistics.", error));
+        }
+        finally { openingStatistics = null; }
     }
 
     private void FinalizeRunBeforeExit()
     {
+        openingStatistics?.Cancel();
         ExecuteAppCommand(AppCommand.ResetRun(
             recordStats: true,
             playResetSound: false,

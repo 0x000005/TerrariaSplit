@@ -47,6 +47,7 @@ raceWorldFiles.DeleteAllRooms();
 builder.Services.AddSingleton(raceWorldFiles);
 builder.Services.AddSingleton<RaceRoomManager>();
 builder.Services.AddSingleton<RaceWorldUploadCoordinator>();
+builder.Services.AddSingleton<RaceRoomLifetime>();
 builder.Services.AddHostedService<RaceRoomCleanupService>();
 
 WebApplication app = builder.Build();
@@ -79,6 +80,10 @@ app.MapPost(
             {
                 return Results.Json(authorization, statusCode: StatusCodes.Status403Forbidden);
             }
+
+            if (request.Query.TryGetValue("instanceId", out var uploadRoom) && uploadRoom != authorization.Value!.InstanceId)
+                return Results.Json(RaceOperationResult<RaceRoomState>.Failure(RaceErrors.RoomClosed,
+                    "The original room was closed."), statusCode: StatusCodes.Status404NotFound);
 
             if (!request.HasFormContentType)
             {
@@ -137,7 +142,8 @@ app.MapPost(
                     file.FileName,
                     route,
                     worldSettings,
-                    seed),
+                    seed,
+                    authorization.Value!.InstanceId),
                 stream,
                 cancellationToken);
             RaceOperationResult<RaceRoomState> result = upload.Result;
@@ -170,15 +176,19 @@ app.MapPost(
     });
 app.MapGet(
     "/api/race/rooms/{roomCode}/world",
-    (string roomCode, string nickname, RaceRoomManager rooms, RaceWorldFileStore worldFiles) =>
+    (string roomCode, string nickname, HttpRequest request, RaceRoomManager rooms, RaceWorldFileStore worldFiles) =>
     {
-        RaceOperationResult<RaceWorldFileInfo> authorization = rooms.AuthorizeWorldDownload(roomCode, nickname);
+        RaceOperationResult<RaceWorldFileInfo> authorization = rooms.AuthorizeWorldDownload(roomCode, nickname, out string instanceId);
         if (!authorization.Succeeded || authorization.Value is null)
         {
             return Results.Json(authorization, statusCode: StatusCodes.Status404NotFound);
         }
 
-        if (!worldFiles.TryGetPath(roomCode, authorization.Value, out string path))
+        if (request.Query.TryGetValue("instanceId", out var downloadRoom) && downloadRoom != instanceId)
+            return Results.Json(RaceOperationResult<RaceWorldFileInfo>.Failure(RaceErrors.RoomClosed,
+                "The original room was closed."), statusCode: StatusCodes.Status404NotFound);
+
+        if (!worldFiles.TryGetPath(instanceId, authorization.Value, out string path))
         {
             return Results.Json(
                 RaceOperationResult<RaceWorldFileInfo>.Failure(RaceErrors.WorldRequired, "The uploaded world file is missing from the server."),
@@ -215,7 +225,7 @@ static async Task BroadcastPackageChangedBestEffortAsync(
     try
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-        await hubContext.Clients.Group(state.RoomCode).SendAsync(
+        await hubContext.Clients.Group(state.InstanceId).SendAsync(
             "RacePackageChanged",
             new RacePackageChanged(
                 state,

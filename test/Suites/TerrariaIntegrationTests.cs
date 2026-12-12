@@ -22,7 +22,7 @@ internal static class TerrariaIntegrationTests
         yield return TestCase.Sync("pyramid coin piles require valid support and world-file frames count only their left half", TestSuite.Core, PyramidCoinPileMeasurement);
         yield return TestCase.Sync("pyramid pre-screen ignores depth and counts only gold coin piles", TestSuite.Core, PyramidRequirementThresholds);
         yield return TestCase.Sync("diagnostic world scanner measures the opening-side surface distance", TestSuite.Core, PyramidWorldScannerDepth);
-        yield return TestCase.Async("native jungle seed judge preserves protocol and returns seed-only analysis", TestSuite.Native, JungleSeedJudgeNativeJourney, timeoutSeconds: 90);
+        yield return TestCase.Async("native jungle seed judge preserves protocol and returns seed-only analysis", TestSuite.Native, ResourceJudgeNativeJourney, timeoutSeconds: 90);
         yield return TestCase.Async("native pyramid filters distinguish sandstorm bottle from flying carpet", TestSuite.Native, PyramidItemIdentity, timeoutSeconds: 90);
         yield return TestCase.Sync("resource judge ABI8 rejects legacy and incomplete protocol payloads", TestSuite.Core, ResourceJudgeProtocolV2);
         yield return TestCase.Sync("resource judge scales world-size thresholds and disables Crimson in Corruption", TestSuite.Core, ResourceJudgeWorldSizes);
@@ -36,7 +36,7 @@ internal static class TerrariaIntegrationTests
         yield return TestCase.Async("resource judge selects requested prefixes and freezes pyramid measurements", TestSuite.Native, ResourceJudgePrefixes, timeoutSeconds: 90);
         yield return TestCase.Async("resource judge model decisions do not count as candidate failures", TestSuite.Core, ResourceJudgeDecisionPolicy);
         yield return TestCase.Async("world seed filter skips a seed when the native call times out", TestSuite.Native, WorldSeedFilterTimeoutJourney, timeoutSeconds: 10);
-        yield return TestCase.Async("native jungle seed judge applies its timeout while waiting for a call slot", TestSuite.Core, JungleSeedJudgeGateTimeoutJourney, timeoutSeconds: 10);
+        yield return TestCase.Async("native jungle seed judge applies its timeout while waiting for a call slot", TestSuite.Core, ResourceJudgeGateTimeoutJourney, timeoutSeconds: 10);
         yield return TestCase.Sync("world seed filter skips candidate-local native failures", TestSuite.Core, WorldSeedFilterCandidateFailureClassification);
         yield return TestCase.Async("world seed filter classifies native generation failures as candidate failures", TestSuite.Core, WorldSeedFilterGenerationFailureJourney);
         yield return TestCase.Async("UI seed filtering skips candidate failures and stops after three consecutive failures", TestSuite.Core, UiSeedCandidateFailureJourney, timeoutSeconds: 10);
@@ -48,11 +48,11 @@ internal static class TerrariaIntegrationTests
         yield return TestCase.Sync("world pool consumption never removes the installed world copy", TestSuite.Flow, WorldPoolCopyLifecycle);
         yield return TestCase.Sync("race seed filtering skips isolated candidate failures and preserves the failure circuit", TestSuite.Core, RaceSeedCandidateFailureBatch);
         yield return TestCase.Async("race seed filter evaluates candidate seeds as one parallel batch", TestSuite.Native, RaceSeedFilterBatchJourney, timeoutSeconds: 15);
-        yield return TestCase.Async("UI seed pre-screen restarts after an empty batch or RNG drift without seed writeback", TestSuite.Flow, UiSeedBatchReplanJourney, timeoutSeconds: 30);
+        yield return TestCase.Async("legacy UI filters only changed visible seeds and stops after three unchanged reads", TestSuite.Flow, VisibleSeedJourney);
         yield return TestCase.Async("race world upload validates, hashes, deduplicates, locates and deletes a Terraria world", TestSuite.Flow, WorldFileTransferJourney);
         yield return TestCase.Sync("world automation settings normalize incompatible options and secret seed lists", TestSuite.Core, WorldSettingsNormalization);
-        yield return TestCase.Sync("Terraria 1.4.5.8 created-player selection follows favorite and LastPlayed ordering", TestSuite.Core, CreatedPlayerSelectionOrdering);
-        yield return TestCase.Sync("Terraria 1.4.5.8 menu geometry mirrors source layout at multiple client sizes", TestSuite.Core, Terraria1458MenuGeometry);
+        yield return TestCase.Sync("legacy player selection respects favorites and alphabetical order", TestSuite.Core, CreatedPlayerSelectionOrdering);
+        yield return TestCase.Sync("legacy menu geometry preserves the 1.4.4 layout at multiple client sizes", TestSuite.Core, LegacyMenuGeometry);
         yield return TestCase.Sync("Terraria 1.4.5.8 seed inputs separate secret bootstrap text from fixed seed", TestSuite.Core, Terraria1458SeedInputs);
         yield return TestCase.Sync("biome facts read all required zone bytes in one memory operation", TestSuite.Core, BiomeZoneBatchRead);
         yield return TestCase.Async("window coordinate transform round-trips logical and physical client centers", TestSuite.Windows, WindowCoordinateTransform);
@@ -136,34 +136,28 @@ internal static class TerrariaIntegrationTests
 
     private static void CreatedPlayerSelectionOrdering()
     {
-        DateTime now = DateTime.UtcNow;
         TerrariaPlayerSelectionEntry[] players =
         [
-            new("favorite-old.plr", "Favorite Old", true, now.AddDays(-10)),
-            new("existing-newer-file.plr", "Existing", false, now.AddMinutes(1)),
-            new("created.plr", "Created", false, now),
-            new("favorite-new.plr", "Favorite New", true, now)
+            new("favorite-old.plr", "Favorite Old", true),
+            new("existing.plr", "Before", false),
+            new("created.plr", "Created", false),
+            new("favorite-new.plr", "Favorite New", true)
         ];
-
-        int index = TerrariaPlayerSelectionIndexResolver.ResolveCreatedPlayerIndex(
-            TerrariaMenuProfile.Modern1458,
-            players,
-            "created.plr",
-            fallbackIndex: 0);
-
-        Check.Equal(2, index);
+        Check.Equal(3, TerrariaPlayerSelectionIndexResolver.ResolveCreatedPlayerIndex(players, "created.plr", 0));
+        Check.Equal(2, TerrariaPlayerSelectionIndexResolver.ResolveCreatedPlayerIndex(players, null, 2));
     }
 
-    private static void Terraria1458MenuGeometry()
+    private static void LegacyMenuGeometry()
     {
         TerrariaMenuGeometry compact = TerrariaMenuGeometry.From(
             new Size(800, 626),
-            TerrariaMenuProfile.Modern1458,
+            TerrariaMenuProfile.Legacy1449,
             mainMenuUpscaleDisabled: false);
 
         Check.Equal(1f, compact.Scale);
         Check.Equal(new Point(182, 296), compact.CharacterInfoCategoryButton());
-        Check.Equal(new Point(230, 296), compact.CharacterClothingCategoryButton());
+        Check.Equal(new Point(230, 294), compact.CharacterTemplateCategoryButton());
+        Check.Equal(new Point(400, 461), compact.CharacterTemplatePasteButton());
         Check.Equal(new Point(254, 392), compact.PlayerDifficultyButton(AutoCreatePlayerDifficulty.Journey));
         Check.Equal(new Point(254, 419), compact.PlayerDifficultyButton(AutoCreatePlayerDifficulty.Softcore));
         Check.Equal(new Point(254, 446), compact.PlayerDifficultyButton(AutoCreatePlayerDifficulty.Mediumcore));
@@ -181,22 +175,12 @@ internal static class TerrariaIntegrationTests
         Check.Equal(new Point(564, 417), compact.WorldEvilButton(AutoCreateWorldEvil.Crimson));
 
         Check.Equal(new Point(378, 274), compact.WorldSeedFieldButton());
-        Check.Equal(new Point(422, 230), compact.AdvancedSeedTextButton());
-        Check.Equal(new Point(586, 287), compact.AdvancedSpecialSeedButton(AutoCreateSpecialWorldSeed.ForTheWorthy));
-        Check.Equal(new Point(214, 354), compact.AdvancedSpecialSeedButton(AutoCreateSpecialWorldSeed.NoTraps));
         Check.Equal(new Point(113, 311), compact.PlayerPlayButton(0));
         Check.Equal(new Point(530, 534), compact.CreatePlayerButton());
-        Check.Equal(new Point(400, 534), compact.WorldAdvancedApplyButton());
-
-        TerrariaMenuGeometry shortWindow = TerrariaMenuGeometry.From(
-            new Size(800, 500),
-            TerrariaMenuProfile.Modern1458,
-            mainMenuUpscaleDisabled: false);
-        Check.Equal(new Point(400, 434), shortWindow.WorldAdvancedApplyButton());
 
         TerrariaMenuGeometry highResolution = TerrariaMenuGeometry.From(
             new Size(1920, 1080),
-            TerrariaMenuProfile.Modern1458,
+            TerrariaMenuProfile.Legacy1449,
             mainMenuUpscaleDisabled: false);
         Check.Equal(1.2f, highResolution.Scale);
         Check.Equal(new Point(960, 294), highResolution.MainMenuSinglePlayer());
@@ -206,7 +190,7 @@ internal static class TerrariaIntegrationTests
 
         TerrariaMenuGeometry unscaledHighResolution = TerrariaMenuGeometry.From(
             new Size(1920, 1080),
-            TerrariaMenuProfile.Modern1458,
+            TerrariaMenuProfile.Legacy1449,
             mainMenuUpscaleDisabled: true);
         Check.Equal(1f, unscaledHighResolution.Scale);
         Check.Equal(new Point(1090, 534), unscaledHighResolution.CreatePlayerButton());
@@ -372,7 +356,7 @@ internal static class TerrariaIntegrationTests
             WorldSize = AutoCreateWorldSize.Small,
             WorldEvil = AutoCreateWorldEvil.Crimson,
             SpecialSeeds = AutoCreateSpecialWorldSeed.NotTheBees,
-            EnableCheats = true,
+            EnableSeedFiltering = true,
             EnablePyramidFilter = true
         };
         Check.True(WorldSeedFilterEvaluator.IsEnabledFor(specialSeed));
@@ -386,7 +370,7 @@ internal static class TerrariaIntegrationTests
             WorldSize = AutoCreateWorldSize.Small,
             WorldEvil = AutoCreateWorldEvil.Crimson,
             FixedSeed = "123456789",
-            EnableCheats = true,
+            EnableSeedFiltering = true,
             EnablePyramidFilter = true,
             RequireCrimsonBetweenDungeonAndSpawn = true
         };
@@ -472,7 +456,6 @@ internal static class TerrariaIntegrationTests
     [DllImport("user32.dll")]
     private static extern bool SetWindowPos(IntPtr handle, IntPtr insertAfter, int x, int y, int width, int height, uint flags);
 
-
     private static void RaceUiRuntimeSafety()
     {
         var element = new DerivedRaceUiElement();
@@ -514,7 +497,7 @@ internal static class TerrariaIntegrationTests
         foreach (string evil in new[] { AutoCreateWorldEvil.Crimson, AutoCreateWorldEvil.Corruption })
         for (int tier=0; tier<3; tier++)
         {
-            var settings = new AutoCreateWorldSettings { WorldSize=size, WorldEvil=evil, EnableCheats=true,
+            var settings = new AutoCreateWorldSettings { WorldSize=size, WorldEvil=evil, EnableSeedFiltering=true,
                 EnablePyramidFilter=true, PyramidFilterItemMask=3, PyramidFilterCoinPileMinimum=2, PyramidMaximumDepth=15, HookGemMask=0,
                 RequireCrimsonBetweenDungeonAndSpawn=true, CrimsonDistance=AutoCreateCrimsonDistance.All[tier],
                 JungleRouteDepth=AutoCreateJungleRouteDepth.All[tier],
@@ -537,23 +520,23 @@ internal static class TerrariaIntegrationTests
 
     private static async Task ResourceJudgeNativeWorldSizes(CancellationToken cancellationToken)
     {
-        var client=new JungleSeedJudgeNativeClient(JungleSeedJudgeNativeLibraryLocator.ResolvePath(),TimeSpan.FromSeconds(60));
+        var client=new ResourceJudgeNativeClient(ResourceJudgeNativeLibraryLocator.ResolvePath(),TimeSpan.FromSeconds(60));
         for(int size=1;size<=3;size++)for(int evil=1;evil<=2;evil++)
         {
             string seed=size==2 && evil==2?"492550619":"540278984";
             var q=new ResourceJudgeRequirements(PyramidItemMask:7,WorldSize:size,Evil:evil, TerrariaVersion: TerrariaResourceJudgeVersion.Version1458);
-            var r=await client.AnalyzeAsync(seed,JungleSeedJudgeGameMode.Classic,cancellationToken,q,threads:1);
+            var r=await client.AnalyzeAsync(seed,ResourceJudgeGameMode.Classic,cancellationToken,q,threads:1);
             Check.True(r.Complete);Check.Equal(40,r.PlannedEndPass);Check.Equal("PyramidFast",r.ExecutionPath);
-            if((size==2 && evil==2) || (size==3 && evil==1))Check.Equal(JungleSeedJudgeDecision.Accepted,r.Decision!.Value);
+            if((size==2 && evil==2) || (size==3 && evil==1))Check.Equal(ResourceJudgeDecision.Accepted,r.Decision!.Value);
         }
     }
 
     private static void ResourceJudgeProtocolV2()
     {
-        var expected = CreateFilterJudgeResult("1", "protocol", JungleSeedJudgeStatus.Complete);
+        var expected = CreateFilterJudgeResult("1", "protocol", ResourceJudgeStatus.Complete);
         string json = System.Text.Json.JsonSerializer.Serialize(expected,
             new System.Text.Json.JsonSerializerOptions { PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase });
-        Check.True(JungleSeedJudgeProtocolSerializer.DeserializeResponse(json, "protocol").Complete);
+        Check.True(ResourceJudgeProtocolSerializer.DeserializeResponse(json, "protocol").Complete);
         foreach (string invalid in new[]
         {
             json.Replace("\"protocolVersion\":8", "\"protocolVersion\":7", StringComparison.Ordinal),
@@ -563,7 +546,7 @@ internal static class TerrariaIntegrationTests
         })
         {
             bool rejected = false;
-            try { _ = JungleSeedJudgeProtocolSerializer.DeserializeResponse(invalid, "protocol"); }
+            try { _ = ResourceJudgeProtocolSerializer.DeserializeResponse(invalid, "protocol"); }
             catch (InvalidDataException) { rejected = true; }
             Check.True(rejected);
         }
@@ -571,31 +554,31 @@ internal static class TerrariaIntegrationTests
 
     private static void ResourceJudgeSkyProtocol()
     {
-        var expected = CreateFilterJudgeResult("1", "decision", JungleSeedJudgeStatus.Complete) with
+        var expected = CreateFilterJudgeResult("1", "decision", ResourceJudgeStatus.Complete) with
         {
-            Decision = JungleSeedJudgeDecision.Rejected, Reason = "FinchStaffDistance",
+            Decision = ResourceJudgeDecision.Rejected, Reason = "FinchStaffDistance",
             PlannedEndPass = 97, CheckpointPassIndex = 42, EarlyRejected = true
         };
-        string Serialize(JungleSeedJudgeResult value) => System.Text.Json.JsonSerializer.Serialize(value,
+        string Serialize(ResourceJudgeResult value) => System.Text.Json.JsonSerializer.Serialize(value,
             new System.Text.Json.JsonSerializerOptions { PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase });
-        Check.True(JungleSeedJudgeProtocolSerializer.DeserializeResponse(Serialize(expected), "decision").Complete);
+        Check.True(ResourceJudgeProtocolSerializer.DeserializeResponse(Serialize(expected), "decision").Complete);
         foreach (int checkpoint in new[] { 2, 29, 32 })
-            Check.True(JungleSeedJudgeProtocolSerializer.DeserializeResponse(
+            Check.True(ResourceJudgeProtocolSerializer.DeserializeResponse(
                 Serialize(expected with { CheckpointPassIndex = checkpoint }), "decision").Complete);
-        Check.True(JungleSeedJudgeProtocolSerializer.DeserializeResponse(Serialize(expected with {
-            Decision = JungleSeedJudgeDecision.Accepted, Reason = "RequirementsSatisfied",
+        Check.True(ResourceJudgeProtocolSerializer.DeserializeResponse(Serialize(expected with {
+            Decision = ResourceJudgeDecision.Accepted, Reason = "RequirementsSatisfied",
             PlannedEndPass = 29, CheckpointPassIndex = 29, EarlyRejected = false }), "decision").Complete);
         foreach (var invalid in new[]
         {
             expected with { Decision = null },
-            expected with { Decision = JungleSeedJudgeDecision.Accepted },
+            expected with { Decision = ResourceJudgeDecision.Accepted },
             expected with { CheckpointPassIndex = 98 },
             expected with { CheckpointPassIndex = 41 },
             expected with { EarlyRejected = false }
         })
         {
             bool rejected = false;
-            try { _ = JungleSeedJudgeProtocolSerializer.DeserializeResponse(Serialize(invalid), "decision"); }
+            try { _ = ResourceJudgeProtocolSerializer.DeserializeResponse(Serialize(invalid), "decision"); }
             catch (InvalidDataException) { rejected = true; }
             Check.True(rejected);
         }
@@ -628,13 +611,13 @@ internal static class TerrariaIntegrationTests
     {
         using var gate = new SemaphoreSlim(2, 2);
         int actualThreads = 0;
-        var client = new JungleSeedJudgeNativeClient((seed, _, id, _, threads) =>
+        var client = new ResourceJudgeNativeClient((seed, _, id, _, threads) =>
         {
             actualThreads = threads;
             Check.Equal(0, gate.CurrentCount);
-            return CreateFilterJudgeResult(seed, id, JungleSeedJudgeStatus.Complete);
+            return CreateFilterJudgeResult(seed, id, ResourceJudgeStatus.Complete);
         }, TimeSpan.FromSeconds(1), gate, maximumLeaseThreads: 2);
-        await client.AnalyzeAsync("1", JungleSeedJudgeGameMode.Classic, cancellationToken,
+        await client.AnalyzeAsync("1", ResourceJudgeGameMode.Classic, cancellationToken,
             new ResourceJudgeRequirements(PyramidItemMask: 7));
         Check.Equal(2, actualThreads);
         Check.Equal(2, gate.CurrentCount);
@@ -644,18 +627,18 @@ internal static class TerrariaIntegrationTests
     {
         var gate = new SemaphoreSlim(2, 4); // Two slots already belong to another call.
         int calls = 0;
-        var client = new JungleSeedJudgeNativeClient((seed, _, id, _, _) =>
+        var client = new ResourceJudgeNativeClient((seed, _, id, _, _) =>
         {
             calls++;
             Check.Equal(3, gate.CurrentCount); // Explicit single threading reserves one.
-            return CreateFilterJudgeResult(seed, id, JungleSeedJudgeStatus.Complete);
+            return CreateFilterJudgeResult(seed, id, ResourceJudgeStatus.Complete);
         }, TimeSpan.FromMilliseconds(100), gate, maximumLeaseThreads: 4);
-        await Check.ThrowsAsync<TimeoutException>(() => client.AnalyzeAsync("1", JungleSeedJudgeGameMode.Classic, cancellationToken,
+        await Check.ThrowsAsync<TimeoutException>(() => client.AnalyzeAsync("1", ResourceJudgeGameMode.Classic, cancellationToken,
             new ResourceJudgeRequirements(PyramidItemMask: 7), threads: 4));
         Check.Equal(0, calls);
         Check.Equal(2, gate.CurrentCount); // A cancelled partial reservation leaks no slots.
         gate.Release(2);
-        await client.AnalyzeAsync("1", JungleSeedJudgeGameMode.Classic, cancellationToken,
+        await client.AnalyzeAsync("1", ResourceJudgeGameMode.Classic, cancellationToken,
             new ResourceJudgeRequirements(PyramidItemMask: 7), threads: 1);
         Check.Equal(1, calls);
         Check.Equal(4, gate.CurrentCount);
@@ -666,16 +649,16 @@ internal static class TerrariaIntegrationTests
         int calls = 0, requestedThreads = -1;
         ResourceJudgeRequirements? requested = null;
         string? analyzedSeed = null;
-        JungleSeedJudgeDecision decision = JungleSeedJudgeDecision.Accepted;
-        var client = new JungleSeedJudgeNativeClient((seed, _, id, requirements, threads) =>
+        ResourceJudgeDecision decision = ResourceJudgeDecision.Accepted;
+        var client = new ResourceJudgeNativeClient((seed, _, id, requirements, threads) =>
         {
             calls++; requested = requirements; requestedThreads = threads; analyzedSeed = seed;
-            return CreateFilterJudgeResult(seed, id, JungleSeedJudgeStatus.Complete) with { Decision = decision };
+            return CreateFilterJudgeResult(seed, id, ResourceJudgeStatus.Complete) with { Decision = decision };
         }, TimeSpan.FromSeconds(1), new SemaphoreSlim(1, 1));
         using var evaluator = new WorldSeedFilterEvaluator(client);
         var settings = new AutoCreateWorldSettings
         {
-            EnableCheats = true, EnablePyramidFilter = true,
+            EnableSeedFiltering = true, EnablePyramidFilter = true,
             WorldSize = AutoCreateWorldSize.Small, WorldEvil = AutoCreateWorldEvil.Crimson,
             RequireCrimsonBetweenDungeonAndSpawn = true, PyramidFilterItemMask = 1,
             PyramidFilterCoinPileMinimum = 2, PyramidMaximumDepth = 30,
@@ -692,10 +675,10 @@ internal static class TerrariaIntegrationTests
         Check.True(accepted.AcceptSeed);
         Check.True(accepted.Judge is not null);
         Check.Equal(2, calls);
-        decision = JungleSeedJudgeDecision.Rejected;
+        decision = ResourceJudgeDecision.Rejected;
         Check.False((await evaluator.EvaluateAsync(settings, "540278984", TerrariaResourceJudgeVersion.Version1458, cancellationToken)).AcceptSeed);
         Check.Equal(3, calls);
-        decision = JungleSeedJudgeDecision.Accepted;
+        decision = ResourceJudgeDecision.Accepted;
         using var race = new WorldSeedFilterEvaluator(client, parallelCandidates: true);
         int beforeRaceEvaluation = calls;
         Check.True((await race.EvaluateAsync(settings, "702683177", TerrariaResourceJudgeVersion.Version1458, cancellationToken)).AcceptSeed);
@@ -727,7 +710,7 @@ internal static class TerrariaIntegrationTests
             Check.Equal(workers, WorldPoolSeedFilter.CalculateConcurrency(cpu));
         int active = 0, maximumActive = 0, sequence = 0;
         using var started = new CountdownEvent(2);
-        var client = new JungleSeedJudgeNativeClient((seed, _, id, requirements, threads) =>
+        var client = new ResourceJudgeNativeClient((seed, _, id, requirements, threads) =>
         {
             Check.Equal(1, threads);
             Check.Equal(7, requirements.PyramidItemMask);
@@ -736,9 +719,9 @@ internal static class TerrariaIntegrationTests
             started.Signal();
             Check.True(started.Wait(TimeSpan.FromSeconds(5)));
             Interlocked.Decrement(ref active);
-            return CreateFilterJudgeResult(seed, id, JungleSeedJudgeStatus.Complete) with
+            return CreateFilterJudgeResult(seed, id, ResourceJudgeStatus.Complete) with
             {
-                Decision = seed == "2" ? JungleSeedJudgeDecision.Accepted : JungleSeedJudgeDecision.Rejected
+                Decision = seed == "2" ? ResourceJudgeDecision.Accepted : ResourceJudgeDecision.Rejected
             };
         }, TimeSpan.FromSeconds(10), new SemaphoreSlim(2, 2));
         var settings = new AutoCreateWorldSettings { PyramidFilterItemMask = 7 };
@@ -753,8 +736,8 @@ internal static class TerrariaIntegrationTests
             TerrariaResourceJudgeVersion.Version1458, cancelled.Token));
         Check.Equal(2, sequence);
 
-        var failingClient = new JungleSeedJudgeNativeClient((seed, _, id, _, _) =>
-            CreateFilterJudgeResult(seed, id, JungleSeedJudgeStatus.GenerationFailed),
+        var failingClient = new ResourceJudgeNativeClient((seed, _, id, _, _) =>
+            CreateFilterJudgeResult(seed, id, ResourceJudgeStatus.GenerationFailed),
             TimeSpan.FromSeconds(1), new SemaphoreSlim(2, 2));
         using var failingFilter = new WorldPoolSeedFilter(8, failingClient, () => "1");
         Check.True((await failingFilter.FilterBatchAsync(settings, TerrariaResourceJudgeVersion.Version1458, cancellationToken)).Failure is null);
@@ -767,7 +750,7 @@ internal static class TerrariaIntegrationTests
     {
         var settings = new AutoCreateWorldSettings
         {
-            WorldEvil = AutoCreateWorldEvil.Random, EnableCheats = true, EnablePyramidFilter = true,
+            WorldEvil = AutoCreateWorldEvil.Random, EnableSeedFiltering = true, EnablePyramidFilter = true,
             PyramidFilterItemMask = 7, PyramidMaximumDepth = 15, PyramidFilterCoinPileMinimum = 2, HookGemMask = 0,
             RequireCrimsonBetweenDungeonAndSpawn = true, ResourceFilterLifeCrystalMinimum = 3,
             StarfuryMaximumDistance = 200, FinchStaffMaximumDistance = 500
@@ -797,11 +780,11 @@ internal static class TerrariaIntegrationTests
         Check.Throws<InvalidOperationException>(() => WorldSeedFilterEvaluator.RequestedRequirements(settings));
 
         var requests = new System.Collections.Concurrent.ConcurrentDictionary<string, int>();
-        var client = new JungleSeedJudgeNativeClient((seed, _, id, requirements, threads) =>
+        var client = new ResourceJudgeNativeClient((seed, _, id, requirements, threads) =>
         {
             Check.Equal(1, threads); Check.Equal(0, requirements.CrimsonMaximumDistance);
             requests[seed] = requirements.Evil;
-            return CreateFilterJudgeResult(seed, id, JungleSeedJudgeStatus.Complete) with { Decision = JungleSeedJudgeDecision.Accepted };
+            return CreateFilterJudgeResult(seed, id, ResourceJudgeStatus.Complete) with { Decision = ResourceJudgeDecision.Accepted };
         }, TimeSpan.FromSeconds(5), new SemaphoreSlim(2, 2));
         int sequence = 0, evilDraws = 0;
         using var filter = new WorldPoolSeedFilter(8, client, () => (++sequence).ToString(), () => ++evilDraws);
@@ -837,7 +820,11 @@ internal static class TerrariaIntegrationTests
         Check.True(store.TryAdd(signature, scratch, default, out var item));
         File.Delete(scratch);
         File.Delete(scratch + ".bak");
-        Check.True(store.TryInstallWorld(item, Path.Combine(directory.Path, "Worlds"), out string installed, out _));
+        Check.True(store.TryGetWorldPath(item, out string source));
+        var files = new GameSaveFiles(directory.Combine("saves"), () => { });
+        var result = files.Install(new PracticeWorldSlot { Name = "Pool", WorldFilePath = source }, default);
+        Check.True(result.Succeeded);
+        string installed = result.InstalledWorldPath!;
         store.RemoveFirst(signature, item);
         Check.Equal("test-world", File.ReadAllText(installed));
         Check.Equal("test-backup", File.ReadAllText(installed + ".bak"));
@@ -873,19 +860,18 @@ internal static class TerrariaIntegrationTests
         int calls = 0;
         foreach (bool race in new[] { false, true })
         {
-            var client = new JungleSeedJudgeNativeClient((seed, _, id, requirements, threads) =>
+            var client = new ResourceJudgeNativeClient((seed, _, id, requirements, threads) =>
             {
                 calls++;
                 Check.Equal(200, requirements.StarfuryMaximumDistance);
                 Check.Equal(500, requirements.FinchStaffMaximumDistance);
                 Check.Equal(1, threads);
-                return CreateFilterJudgeResult(seed, id, JungleSeedJudgeStatus.Complete);
+                return CreateFilterJudgeResult(seed, id, ResourceJudgeStatus.Complete);
             }, TimeSpan.FromSeconds(1), new SemaphoreSlim(1, 1));
             using var evaluator = new WorldSeedFilterEvaluator(client, parallelCandidates: race);
             Check.True((await evaluator.EvaluateAsync(settings, "123", TerrariaResourceJudgeVersion.Version1458, cancellationToken)).AcceptSeed);
         }
         Check.Equal(2, calls);
-
 
         var app = AppSettingsDefaults.Create();
         app.Automation.AutoCreate = settings;
@@ -917,7 +903,7 @@ internal static class TerrariaIntegrationTests
         settings.StarfuryMaximumDistance = 200;
         settings.FinchStaffMaximumDistance = 800;
         Check.False(signature == WorldPoolSignature.From(settings));
-        settings.EnableCheats = false;
+        settings.EnableSeedFiltering = false;
         signature = WorldPoolSignature.From(settings);
         settings.StarfuryMaximumDistance = 300;
         Check.Equal(signature, WorldPoolSignature.From(settings));
@@ -939,25 +925,25 @@ internal static class TerrariaIntegrationTests
 
     private static async Task PyramidItemIdentity(CancellationToken cancellationToken)
     {
-        var client = new JungleSeedJudgeNativeClient(JungleSeedJudgeNativeLibraryLocator.ResolvePath(), TimeSpan.FromSeconds(15));
+        var client = new ResourceJudgeNativeClient(ResourceJudgeNativeLibraryLocator.ResolvePath(), TimeSpan.FromSeconds(15));
         // Full-prefix reference generation: 540278984 has item 857; seed 8 has item 934.
         foreach ((string seed, int expectedMask) in new[] { ("540278984", 1), ("8", 2) })
         foreach (int selectedMask in new[] { 1, 2 })
         foreach (int depth in new[] { 0, 1200 })
         {
-            var result = await client.AnalyzeAsync(seed, JungleSeedJudgeGameMode.Classic, cancellationToken,
+            var result = await client.AnalyzeAsync(seed, ResourceJudgeGameMode.Classic, cancellationToken,
                 new ResourceJudgeRequirements(PyramidItemMask: selectedMask, PyramidMaximumDepth: depth,
                     TerrariaVersion: TerrariaResourceJudgeVersion.Version1458), threads: 1);
             Check.True(result.Complete);
             Check.Equal(depth == 0 ? "PyramidFast" : "FullPrefix", result.ExecutionPath);
-            Check.Equal(selectedMask == expectedMask ? JungleSeedJudgeDecision.Accepted : JungleSeedJudgeDecision.Rejected,
+            Check.Equal(selectedMask == expectedMask ? ResourceJudgeDecision.Accepted : ResourceJudgeDecision.Rejected,
                 result.Decision!.Value);
         }
     }
 
     private static async Task ResourceJudgePrefixes(CancellationToken cancellationToken)
     {
-        var client = new JungleSeedJudgeNativeClient(JungleSeedJudgeNativeLibraryLocator.ResolvePath(), TimeSpan.FromSeconds(15));
+        var client = new ResourceJudgeNativeClient(ResourceJudgeNativeLibraryLocator.ResolvePath(), TimeSpan.FromSeconds(15));
         ResourceJudgeRequirements[] requests =
         [
             new(PyramidItemMask: 7), new(PyramidGoldMinimum: 1), new(PyramidItemMask: 7, PyramidGoldMinimum: 1), new(PyramidItemMask: 7, PyramidMaximumDepth: 35),
@@ -969,21 +955,21 @@ internal static class TerrariaIntegrationTests
         ];
         foreach (var requirements in requests)
         {
-            var result = await client.AnalyzeAsync("492550619", JungleSeedJudgeGameMode.Classic, cancellationToken, requirements);
+            var result = await client.AnalyzeAsync("492550619", ResourceJudgeGameMode.Classic, cancellationToken, requirements);
             Check.True(result.Complete);
             Check.Equal(requirements.EndPass, result.PlannedEndPass);
             Check.True(result.CheckpointPassIndex <= result.PlannedEndPass);
             Check.Equal(requirements.PyramidFastEligible ? "PyramidFast" : "FullPrefix", result.ExecutionPath);
             if (requirements.CrimsonMaximumDistance == 1)
             {
-                Check.Equal(JungleSeedJudgeDecision.Rejected, result.Decision!.Value);
+                Check.Equal(ResourceJudgeDecision.Rejected, result.Decision!.Value);
                 Check.Equal("CrimsonDistance", result.Reason);
                 Check.Equal(29, result.CheckpointPassIndex);
                 Check.True(result.EarlyRejected);
             }
             if (requirements.PyramidGoldMinimum == 9999)
             {
-                Check.Equal(JungleSeedJudgeDecision.Rejected, result.Decision!.Value);
+                Check.Equal(ResourceJudgeDecision.Rejected, result.Decision!.Value);
                 Check.True(result.CheckpointPassIndex is 2 or 32 or 40); Check.True(result.EarlyRejected);
             }
             if (requirements == new ResourceJudgeRequirements(LifeCrystalMinimum: 1))
@@ -993,46 +979,46 @@ internal static class TerrariaIntegrationTests
 
     private static async Task ResourceJudgeDecisionPolicy(CancellationToken cancellationToken)
     {
-        foreach (var decision in Enum.GetValues<JungleSeedJudgeDecision>())
+        foreach (var decision in Enum.GetValues<ResourceJudgeDecision>())
         {
-            var client = new JungleSeedJudgeNativeClient((seed, _, id, _, _) =>
-                CreateFilterJudgeResult(seed, id, JungleSeedJudgeStatus.Complete) with { Decision = decision },
+            var client = new ResourceJudgeNativeClient((seed, _, id, _, _) =>
+                CreateFilterJudgeResult(seed, id, ResourceJudgeStatus.Complete) with { Decision = decision },
                 TimeSpan.FromSeconds(1), new SemaphoreSlim(1, 1));
             using var evaluator = new WorldSeedFilterEvaluator(client);
             var result = await evaluator.EvaluateAsync(CandidateFailureSettings(), "1",
                 TerrariaResourceJudgeVersion.Version1458, cancellationToken);
-            Check.Equal(decision == JungleSeedJudgeDecision.Accepted, result.AcceptSeed);
+            Check.Equal(decision == ResourceJudgeDecision.Accepted, result.AcceptSeed);
             Check.False(result.IsCandidateFailure);
             Check.Equal(0, WorldSeedFilterFailurePolicy.Advance(2, result));
         }
     }
 
-    private static async Task JungleSeedJudgeNativeJourney(CancellationToken cancellationToken)
+    private static async Task ResourceJudgeNativeJourney(CancellationToken cancellationToken)
     {
-        var client = new JungleSeedJudgeNativeClient(JungleSeedJudgeNativeLibraryLocator.ResolvePath(), TimeSpan.FromSeconds(15));
+        var client = new ResourceJudgeNativeClient(ResourceJudgeNativeLibraryLocator.ResolvePath(), TimeSpan.FromSeconds(15));
         var requirements = new ResourceJudgeRequirements(LifeCrystalMinimum: 1);
         foreach (string seed in new[] { "1527488", "1083872473", "1160429121", "1261980980" })
         {
-            var result = await client.AnalyzeAsync(seed, JungleSeedJudgeGameMode.Classic, cancellationToken, requirements);
+            var result = await client.AnalyzeAsync(seed, ResourceJudgeGameMode.Classic, cancellationToken, requirements);
             Check.True(result.Complete); Check.Equal(seed, result.SeedText); Check.Equal(97, result.CheckpointPassIndex);
             Check.True(!string.IsNullOrEmpty(result.Reason));
         }
-        var rejected = await client.AnalyzeAsync("5162020", JungleSeedJudgeGameMode.Classic, cancellationToken, requirements);
-        Check.Equal(JungleSeedJudgeStatus.SpecialSeedUnsupported, rejected.Status); Check.False(rejected.Complete);
+        var rejected = await client.AnalyzeAsync("5162020", ResourceJudgeGameMode.Classic, cancellationToken, requirements);
+        Check.Equal(ResourceJudgeStatus.SpecialSeedUnsupported, rejected.Status); Check.False(rejected.Complete);
     }
 
     private static async Task WorldSeedFilterTimeoutJourney(CancellationToken cancellationToken)
     {
-        string workerPath = JungleSeedJudgeNativeLibraryLocator.ResolvePath();
+        string workerPath = ResourceJudgeNativeLibraryLocator.ResolvePath();
 
-        var nativeClient = new JungleSeedJudgeNativeClient(
+        var nativeClient = new ResourceJudgeNativeClient(
             workerPath,
             TimeSpan.FromMilliseconds(1));
         using var evaluator = new WorldSeedFilterEvaluator(
             nativeClient: nativeClient);
         var settings = new AutoCreateWorldSettings
         {
-            EnableCheats = true,
+            EnableSeedFiltering = true,
             EnablePyramidFilter = false,
             WorldSize = AutoCreateWorldSize.Small,
             WorldDifficulty = AutoCreateWorldDifficulty.Classic,
@@ -1056,55 +1042,51 @@ internal static class TerrariaIntegrationTests
     private static void WorldSeedFilterCandidateFailureClassification()
     {
         Check.True(WorldSeedFilterEvaluator.IsCandidateRejection(
-            JungleSeedJudgeStatus.InvalidSeed));
+            ResourceJudgeStatus.InvalidSeed));
         Check.True(WorldSeedFilterEvaluator.IsCandidateRejection(
-            JungleSeedJudgeStatus.SpecialSeedUnsupported));
+            ResourceJudgeStatus.SpecialSeedUnsupported));
         Check.False(WorldSeedFilterEvaluator.IsCandidateRejection(
-            JungleSeedJudgeStatus.GenerationFailed));
+            ResourceJudgeStatus.GenerationFailed));
         Check.True(WorldSeedFilterEvaluator.IsCandidateFailure(
-            JungleSeedJudgeStatus.GenerationFailed));
+            ResourceJudgeStatus.GenerationFailed));
         Check.False(WorldSeedFilterEvaluator.IsCandidateFailure(
-            JungleSeedJudgeStatus.InvalidRequest));
+            ResourceJudgeStatus.InvalidRequest));
         Check.False(WorldSeedFilterEvaluator.IsCandidateRejection(
-            JungleSeedJudgeStatus.InvalidRequest));
+            ResourceJudgeStatus.InvalidRequest));
         Check.False(WorldSeedFilterEvaluator.IsCandidateRejection(
-            JungleSeedJudgeStatus.Complete));
+            ResourceJudgeStatus.Complete));
     }
 
-    private static async Task JungleSeedJudgeGateTimeoutJourney(
-        CancellationToken cancellationToken)
+    private static async Task ResourceJudgeGateTimeoutJourney(CancellationToken cancellationToken)
     {
-        var nativeCallStarted = new TaskCompletionSource(
-            TaskCreationOptions.RunContinuationsAsynchronously);
-        using var releaseNativeCall = new ManualResetEventSlim(false);
-        var gate = new SemaphoreSlim(1, 1);
-        var client = new JungleSeedJudgeNativeClient(
-            (_, _, _, _, _) =>
-            {
-                nativeCallStarted.TrySetResult();
-                releaseNativeCall.Wait();
-                return null!;
-            },
-            TimeSpan.FromMilliseconds(50),
-            gate);
-
-        Task<JungleSeedJudgeResult> firstCall = client.AnalyzeAsync(
-            "first",
-            JungleSeedJudgeGameMode.Classic,
-            cancellationToken, new ResourceJudgeRequirements(PyramidItemMask: 7));
-        await nativeCallStarted.Task.WaitAsync(cancellationToken);
-        await Check.ThrowsAsync<TimeoutException>(() => firstCall);
-
+        using var gate = new SemaphoreSlim(1, 1);
+        using var firstLifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        using var releaseNativeCall = new ManualResetEventSlim();
+        var requirements = new ResourceJudgeRequirements(PyramidItemMask: 7);
+        int calls = 0;
+        var active = new ResourceJudgeNativeClient((seed, _, id, _, _) =>
+        {
+            Interlocked.Increment(ref calls);
+            // Cancel only after the worker actually owns the slot, independent of thread-pool startup time.
+            firstLifetime.Cancel();
+            releaseNativeCall.Wait(cancellationToken);
+            return CreateFilterJudgeResult(seed, id, ResourceJudgeStatus.Complete);
+        }, TimeSpan.FromSeconds(5), gate);
+        var waiting = new ResourceJudgeNativeClient((_, _, _, _, _) =>
+            throw new InvalidOperationException("A busy native slot was reused."), TimeSpan.FromMilliseconds(50), gate);
         try
         {
-            await Check.ThrowsAsync<TimeoutException>(() => client.AnalyzeAsync(
-                "second",
-                JungleSeedJudgeGameMode.Classic,
-                cancellationToken, new ResourceJudgeRequirements(PyramidItemMask: 7)));
+            await Check.ThrowsAsync<OperationCanceledException>(() => active.AnalyzeAsync(
+                "first", ResourceJudgeGameMode.Classic, firstLifetime.Token, requirements, threads: 1));
+            Check.Equal(1, calls);
+            Check.Equal(0, gate.CurrentCount);
+            await Check.ThrowsAsync<TimeoutException>(() => waiting.AnalyzeAsync(
+                "second", ResourceJudgeGameMode.Classic, cancellationToken, requirements, threads: 1));
         }
         finally
         {
             releaseNativeCall.Set();
+            await gate.WaitAsync(cancellationToken);
         }
     }
 
@@ -1112,8 +1094,8 @@ internal static class TerrariaIntegrationTests
         CancellationToken cancellationToken)
     {
         var gate = new SemaphoreSlim(1, 1);
-        var nativeClient = new JungleSeedJudgeNativeClient(
-            (seedText, _, requestId, _, _) => CreateFilterJudgeResult(seedText, requestId, JungleSeedJudgeStatus.GenerationFailed)
+        var nativeClient = new ResourceJudgeNativeClient(
+            (seedText, _, requestId, _, _) => CreateFilterJudgeResult(seedText, requestId, ResourceJudgeStatus.GenerationFailed)
                 with { Detail = "native generation failed" },
             TimeSpan.FromSeconds(1),
             gate);
@@ -1121,7 +1103,7 @@ internal static class TerrariaIntegrationTests
             nativeClient: nativeClient);
         var settings = new AutoCreateWorldSettings
         {
-            EnableCheats = true,
+            EnableSeedFiltering = true,
             EnablePyramidFilter = false,
             WorldSize = AutoCreateWorldSize.Small,
             WorldDifficulty = AutoCreateWorldDifficulty.Classic,
@@ -1143,7 +1125,7 @@ internal static class TerrariaIntegrationTests
             WorldSeedFilterPredictionKind.CandidateFailure,
             prediction.Kind);
         Check.True(prediction.Detail.Contains(
-            nameof(JungleSeedJudgeStatus.GenerationFailed),
+            nameof(ResourceJudgeStatus.GenerationFailed),
             StringComparison.Ordinal));
         Check.True(prediction.Detail.Contains(
             "seed=12345, mode=Classic",
@@ -1154,7 +1136,7 @@ internal static class TerrariaIntegrationTests
     {
         var settings = new AutoCreateWorldSettings
         {
-            EnableCheats = true,
+            EnableSeedFiltering = true,
             EnablePyramidFilter = true,
             WorldSize = AutoCreateWorldSize.Small,
             WorldEvil = AutoCreateWorldEvil.Crimson,
@@ -1163,11 +1145,11 @@ internal static class TerrariaIntegrationTests
             PyramidFilterItemMask = 1
         };
         int nativeCalls = 0;
-        var failureClient = new JungleSeedJudgeNativeClient(
+        var failureClient = new ResourceJudgeNativeClient(
             (seed, _, id, _, _) =>
             {
                 nativeCalls++;
-                return CreateFilterJudgeResult(seed, id, JungleSeedJudgeStatus.GenerationFailed)
+                return CreateFilterJudgeResult(seed, id, ResourceJudgeStatus.GenerationFailed)
                     with { Detail = "Pass40: injected generation failure" };
             },
             TimeSpan.FromSeconds(1), new SemaphoreSlim(1, 1));
@@ -1201,27 +1183,26 @@ internal static class TerrariaIntegrationTests
         CancellationToken cancellationToken)
     {
         var gate = new SemaphoreSlim(1, 1);
-        var nativeClient = new JungleSeedJudgeNativeClient(
+        var nativeClient = new ResourceJudgeNativeClient(
             (seedText, _, requestId, _, _) => CreateFilterJudgeResult(
                 seedText,
                 requestId,
                 string.Equals(seedText, "300", StringComparison.Ordinal)
-                    ? JungleSeedJudgeStatus.Complete
-                    : JungleSeedJudgeStatus.GenerationFailed),
+                    ? ResourceJudgeStatus.Complete
+                    : ResourceJudgeStatus.GenerationFailed),
             TimeSpan.FromSeconds(1),
             gate);
         using var evaluator = new WorldSeedFilterEvaluator(
             nativeClient: nativeClient);
         var settings = CandidateFailureSettings();
-        var continuingUi = new FakePredictedSeedUi(
-            [new FakeSeedPlan(Array.Empty<string>(), ["100", "200", "300"])]);
-        var continuingLoop = new PyramidSeedPreScreenLoop(
+        var continuingUi = new VisibleSeeds("100", "200", "300");
+        var continuingLoop = new VisibleSeedLoop(
             evaluator,
             _ => { });
 
-        PyramidSeedPreScreenLoopResult accepted = await continuingLoop.RunAsync(
+        VisibleSeedLoopResult accepted = await continuingLoop.RunAsync(
             settings,
-            TerrariaMenuProfile.Modern1458,
+            TerrariaMenuProfile.Legacy1449,
             continuingUi,
             continuingUi,
             cancellationToken);
@@ -1230,30 +1211,29 @@ internal static class TerrariaIntegrationTests
         Check.Equal("300", accepted.AcceptedSeed);
         Check.Equal(3, accepted.Attempts);
 
-        var failingClient = new JungleSeedJudgeNativeClient(
+        var failingClient = new ResourceJudgeNativeClient(
             (seedText, _, requestId, _, _) => CreateFilterJudgeResult(
                 seedText,
                 requestId,
-                JungleSeedJudgeStatus.GenerationFailed),
+                ResourceJudgeStatus.GenerationFailed),
             TimeSpan.FromSeconds(1),
             new SemaphoreSlim(1, 1));
         using var failingEvaluator = new WorldSeedFilterEvaluator(
             nativeClient: failingClient);
-        var failingUi = new FakePredictedSeedUi(
-            [new FakeSeedPlan(Array.Empty<string>(), ["400", "500", "600"])]);
-        var failingLoop = new PyramidSeedPreScreenLoop(
+        var failingUi = new VisibleSeeds("400", "500", "600");
+        var failingLoop = new VisibleSeedLoop(
             failingEvaluator,
             _ => { });
 
-        PyramidSeedPreScreenLoopResult failed = await failingLoop.RunAsync(
+        VisibleSeedLoopResult failed = await failingLoop.RunAsync(
             settings,
-            TerrariaMenuProfile.Modern1458,
+            TerrariaMenuProfile.Legacy1449,
             failingUi,
             failingUi,
             cancellationToken);
 
         Check.Equal(
-            PyramidSeedPreScreenLoopStatus.CandidateFailuresExceeded,
+            VisibleSeedLoopStatus.CandidateFailuresExceeded,
             failed.Status);
         Check.Equal(3, failed.Attempts);
         Check.True(failed.Detail.Contains(
@@ -1266,16 +1246,16 @@ internal static class TerrariaIntegrationTests
 
     private static async Task WorldSeedFilterPartialRouteJourney(CancellationToken cancellationToken)
     {
-        string workerPath = JungleSeedJudgeNativeLibraryLocator.ResolvePath();
+        string workerPath = ResourceJudgeNativeLibraryLocator.ResolvePath();
 
-        var nativeClient = new JungleSeedJudgeNativeClient(
+        var nativeClient = new ResourceJudgeNativeClient(
             workerPath,
             TimeSpan.FromSeconds(15));
         using var evaluator = new WorldSeedFilterEvaluator(
             nativeClient: nativeClient);
         var settings = new AutoCreateWorldSettings
         {
-            EnableCheats = true,
+            EnableSeedFiltering = true,
             EnablePyramidFilter = false,
             WorldSize = AutoCreateWorldSize.Small,
             WorldDifficulty = AutoCreateWorldDifficulty.Classic,
@@ -1292,7 +1272,7 @@ internal static class TerrariaIntegrationTests
         Check.True(prediction.CanUsePrediction);
         Check.False(prediction.IsCandidateFailure);
         Check.True(prediction.Judge?.Complete == true);
-        Check.Equal(prediction.Judge!.Decision == JungleSeedJudgeDecision.Accepted, prediction.AcceptSeed);
+        Check.Equal(prediction.Judge!.Decision == ResourceJudgeDecision.Accepted, prediction.AcceptSeed);
     }
 
     private static void RaceSeedFilterConcurrency()
@@ -1306,11 +1286,11 @@ internal static class TerrariaIntegrationTests
 
     private static async Task RaceSeedFilterBatchJourney(CancellationToken cancellationToken)
     {
-        _ = JungleSeedJudgeNativeLibraryLocator.ResolvePath();
+        _ = ResourceJudgeNativeLibraryLocator.ResolvePath();
 
         var settings = new AutoCreateWorldSettings
         {
-            EnableCheats = true,
+            EnableSeedFiltering = true,
             EnablePyramidFilter = false,
             WorldSize = AutoCreateWorldSize.Small,
             WorldDifficulty = AutoCreateWorldDifficulty.Classic,
@@ -1333,26 +1313,12 @@ internal static class TerrariaIntegrationTests
             candidate.BatchIndex == 1));
     }
 
-    private static async Task UiSeedBatchReplanJourney(
-        CancellationToken cancellationToken)
+    private static async Task VisibleSeedJourney(CancellationToken cancellationToken)
     {
-        const int batchSize = 1;
-        string[] emptyPrediction = Enumerable.Repeat("702683177", batchSize).ToArray();
-        string[] driftedPrediction = Enumerable.Repeat("702683177", batchSize).ToArray();
-        driftedPrediction[0] = "540278984";
-        string[] acceptedPrediction = Enumerable.Repeat("702683177", batchSize).ToArray();
-        acceptedPrediction[0] = "540278984";
-        var ui = new FakePredictedSeedUi(
-            [
-                new FakeSeedPlan(
-                    emptyPrediction,
-                    Enumerable.Repeat("702683177", batchSize).ToArray()),
-                new FakeSeedPlan(driftedPrediction, ["999999999"]),
-                new FakeSeedPlan(acceptedPrediction, ["540278984"])
-            ]);
+        var ui = new VisibleSeeds("702683177", "702683177", "540278984");
         var settings = new AutoCreateWorldSettings
         {
-            EnableCheats = true,
+            EnableSeedFiltering = true,
             EnablePyramidFilter = true,
             WorldSize = AutoCreateWorldSize.Small,
             WorldDifficulty = AutoCreateWorldDifficulty.Classic,
@@ -1361,33 +1327,32 @@ internal static class TerrariaIntegrationTests
             RequireCrimsonBetweenDungeonAndSpawn = false,
             JungleRouteDepth = AutoCreateJungleRouteDepth.None
         };
-        var client = new JungleSeedJudgeNativeClient((seed, _, id, _, _) =>
-            CreateFilterJudgeResult(seed, id, JungleSeedJudgeStatus.Complete) with
+        var client = new ResourceJudgeNativeClient((seed, _, id, _, _) =>
+            CreateFilterJudgeResult(seed, id, ResourceJudgeStatus.Complete) with
             {
-                Decision = seed == "540278984" ? JungleSeedJudgeDecision.Accepted : JungleSeedJudgeDecision.Rejected
+                Decision = seed == "540278984" ? ResourceJudgeDecision.Accepted : ResourceJudgeDecision.Rejected
             }, TimeSpan.FromSeconds(1), new SemaphoreSlim(1, 1));
         using var evaluator = new WorldSeedFilterEvaluator(client);
         var messages = new List<string>();
-        var loop = new PyramidSeedPreScreenLoop(evaluator, messages.Add);
+        var loop = new VisibleSeedLoop(evaluator, messages.Add);
 
-        PyramidSeedPreScreenLoopResult result = await loop.RunAsync(
+        VisibleSeedLoopResult result = await loop.RunAsync(
             settings,
-            TerrariaMenuProfile.Modern1458,
+            TerrariaMenuProfile.Legacy1449,
             ui,
             ui,
             cancellationToken);
 
-        if (!result.Accepted)
-        {
-            throw new InvalidOperationException(
-                $"Expected the replanned batch to be accepted, but got {result.Status}: " +
-                $"{result.Detail} Logs: {string.Join(" | ", messages)}");
-        }
+        Check.True(result.Accepted);
         Check.Equal("540278984", result.AcceptedSeed);
         Check.Equal(3, result.Attempts);
         Check.Equal(3, ui.RandomizeClicks);
-        Check.Equal(3, ui.PredictionReads);
         Check.Equal("540278984", ui.ReadCurrentSeed());
+
+        var unchanged = new VisibleSeeds("0", "0", "0");
+        var failed = await loop.RunAsync(settings, TerrariaMenuProfile.Legacy1449, unchanged, unchanged, cancellationToken);
+        Check.Equal(VisibleSeedLoopStatus.SeedReadFailed, failed.Status);
+        Check.Equal(3, failed.Attempts);
     }
 
     private static void PyramidCoinPileMeasurement()
@@ -1720,7 +1685,7 @@ internal static class TerrariaIntegrationTests
     {
         return new AutoCreateWorldSettings
         {
-            EnableCheats = true,
+            EnableSeedFiltering = true,
             EnablePyramidFilter = false,
             PyramidMaximumDepth = 0,
             WorldSize = AutoCreateWorldSize.Small,
@@ -1730,91 +1695,37 @@ internal static class TerrariaIntegrationTests
         };
     }
 
-    private static JungleSeedJudgeResult CreateFilterJudgeResult(string seedText, string requestId, JungleSeedJudgeStatus status)
+    private static ResourceJudgeResult CreateFilterJudgeResult(string seedText, string requestId, ResourceJudgeStatus status)
     {
         TerrariaResourceJudgeBuild build = TerrariaResourceJudgeBuilds.Version1461;
-        return new JungleSeedJudgeResult(JungleSeedJudgeProtocol.Version, requestId, build.CompatibilityId,
-            status, seedText, status == JungleSeedJudgeStatus.Complete ? JungleSeedJudgeDecision.Accepted : null,
-            status == JungleSeedJudgeStatus.Complete ? "RequirementsSatisfied" : null,
+        return new ResourceJudgeResult(ResourceJudgeProtocol.Version, requestId, build.CompatibilityId,
+            status, seedText, status == ResourceJudgeStatus.Complete ? ResourceJudgeDecision.Accepted : null,
+            status == ResourceJudgeStatus.Complete ? "RequirementsSatisfied" : null,
             97, 97, "FullPrefix", false, 0, 1, 1, 1, 1,
-            status == JungleSeedJudgeStatus.Complete ? null : "pass 34 (Beaches): candidate generation failed",
+            status == ResourceJudgeStatus.Complete ? null : "pass 34 (Beaches): candidate generation failed",
             build.TerrariaVersion, build.GenerationCompatibilityId);
     }
 
-    private sealed record FakeSeedPlan(
-        IReadOnlyList<string> PredictedSeeds,
-        IReadOnlyList<string> VisibleSeedsAfterClicks);
-
-    private sealed class FakePredictedSeedUi :
-        IPyramidSeedRandomizer,
-        IPyramidVisibleSeedReader
+    private sealed class VisibleSeeds(params string[] seeds) : IVisibleSeedRandomizer, IVisibleSeedReader
     {
-        private readonly IReadOnlyList<FakeSeedPlan> plans;
-        private int nextPlanIndex;
-        private FakeSeedPlan? activePlan;
-        private int activeClickIndex;
-        private string currentSeed = "0";
-
-        public FakePredictedSeedUi(IReadOnlyList<FakeSeedPlan> plans)
-        {
-            this.plans = plans;
-        }
-
         public int RandomizeClicks { get; private set; }
+        public string ReadCurrentSeed() => RandomizeClicks == 0 ? "0" : seeds[RandomizeClicks - 1];
 
-        public int PredictionReads { get; private set; }
-
-        public string? ReadCurrentSeed() => currentSeed;
-
-        public bool TryPredictNextSeedBatch(
-            int count,
-            out IReadOnlyList<string> seedTexts,
-            out string detail)
+        public Task<bool> RandomizeVisibleSeedAsync(int attempt, CancellationToken token)
         {
-            PredictionReads++;
-            if (nextPlanIndex >= plans.Count)
-            {
-                seedTexts = Array.Empty<string>();
-                detail = "No fake plan remains.";
-                return false;
-            }
-
-            activePlan = plans[nextPlanIndex++];
-            activeClickIndex = 0;
-            seedTexts = activePlan.PredictedSeeds;
-            detail = "fake Terraria Main.rand";
-            return seedTexts.Count == count;
-        }
-
-        public Task<bool> RandomizeVisibleSeedAsync(
-            int attempt,
-            CancellationToken cancellationToken)
-        {
-            _ = attempt;
-            cancellationToken.ThrowIfCancellationRequested();
-            if (activePlan is null ||
-                activeClickIndex >= activePlan.VisibleSeedsAfterClicks.Count)
-            {
-                return Task.FromResult(false);
-            }
-
-            currentSeed = activePlan.VisibleSeedsAfterClicks[activeClickIndex++];
+            token.ThrowIfCancellationRequested();
+            if (RandomizeClicks >= seeds.Length) return Task.FromResult(false);
             RandomizeClicks++;
             return Task.FromResult(true);
         }
 
-        public Task<PyramidVisibleSeedReadResult> WaitForSeedAfterRandomizeAsync(
-            string? previousSeedText,
-            CancellationToken cancellationToken)
+        public Task<VisibleSeedReadResult> WaitForSeedAfterRandomizeAsync(string? previous, CancellationToken token)
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            return Task.FromResult(
-                string.Equals(currentSeed, previousSeedText, StringComparison.Ordinal)
-                    ? PyramidVisibleSeedReadResult.Failed(
-                        TerrariaWorldCreationSeedStatus.Seed,
-                        1,
-                        currentSeed)
-                    : PyramidVisibleSeedReadResult.FromSeed(currentSeed, 1));
+            token.ThrowIfCancellationRequested();
+            string current = ReadCurrentSeed();
+            return Task.FromResult(current == previous
+                ? VisibleSeedReadResult.Failed(TerrariaWorldCreationSeedStatus.Seed, 1, current)
+                : VisibleSeedReadResult.FromSeed(current, 1));
         }
     }
 
@@ -1829,32 +1740,21 @@ internal static class TerrariaIntegrationTests
                 "accepted",
                 judge: null);
         TerrariaRaceSeedFilterBatchResult mixed =
-            TerrariaRaceWorldGenerationService.ClassifySeedFilterBatch(
-                [
-                    new TerrariaRaceWorldGenerationService.SeedFilterEvaluation(
-                        "100",
-                        0,
-                        failed),
-                    new TerrariaRaceWorldGenerationService.SeedFilterEvaluation(
-                        "200",
-                        1,
-                        accepted)
-                ]);
+            TerrariaRaceSeedFilterBatchResult.Classify(["100", "200"], [failed, accepted]);
 
         Check.False(mixed.HasFatalError);
         Check.Equal(1, mixed.AcceptedCandidates.Count);
         Check.Equal("200", mixed.AcceptedCandidates[0].SeedText);
+        Check.Equal(1, mixed.AcceptedCandidates[0].BatchIndex);
         Check.Equal(0, mixed.ConsecutiveCandidateFailures);
+        var fatal = TerrariaRaceSeedFilterBatchResult.Classify(["100", "200"],
+            [accepted, WorldSeedFilterPrediction.Unavailable("native unavailable")]);
+        Check.True(fatal.HasFatalError);
+        Check.Equal("native unavailable", fatal.FatalError);
+        Check.Equal(0, fatal.AcceptedCandidates.Count);
 
         TerrariaRaceSeedFilterBatchResult threshold =
-            TerrariaRaceWorldGenerationService.ClassifySeedFilterBatch(
-                [
-                    new TerrariaRaceWorldGenerationService.SeedFilterEvaluation(
-                        "300",
-                        0,
-                        failed)
-                ],
-                initialConsecutiveCandidateFailures: 2);
+            TerrariaRaceSeedFilterBatchResult.Classify(["300"], [failed], initialConsecutiveCandidateFailures: 2);
 
         Check.True(threshold.HasFatalError);
         Check.Equal(3, threshold.ConsecutiveCandidateFailures);

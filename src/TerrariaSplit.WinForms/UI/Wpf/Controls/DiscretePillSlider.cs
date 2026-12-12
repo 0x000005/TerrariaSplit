@@ -27,9 +27,6 @@ internal sealed class DiscretePillSlider : FrameworkElement
     private static readonly WpfBrush FallbackHoverBrush = CreateFrozenBrush(0xFF, 0x38, 0x38, 0x38);
     private static readonly WpfBrush FilledRangeBrush = CreateFrozenBrush(0xFF, 0x3A, 0x73, 0x96);
     private static readonly WpfBrush FilledRangeHoverBrush = CreateFrozenBrush(0xFF, 0x4A, 0x83, 0xA6);
-    private static readonly WpfBrush DisabledFillBrush = CreateFrozenBrush(0xFF, 0x46, 0x46, 0x46);
-    private static readonly WpfBrush DisabledThumbBrush = CreateFrozenBrush(0xFF, 0x5E, 0x5E, 0x5E);
-    private static readonly WpfBrush DisabledTextBrush = CreateFrozenBrush(0xD0, 0xFF, 0xFF, 0xFF);
     private static readonly WpfBrush UnfilledTextBrush = CreateFrozenBrush(0xD0, 0xFF, 0xFF, 0xFF);
     private static readonly WpfBrush UnfilledHoverTextBrush = CreateFrozenBrush(0xFF, 0xFF, 0xFF, 0xFF);
     private static readonly WpfPen TrackBorderPen = CreateFrozenPen(0x1A, 0xFF, 0xFF, 0xFF, 1.0);
@@ -48,11 +45,7 @@ internal sealed class DiscretePillSlider : FrameworkElement
         MinWidth = 120;
         Cursor = WpfCursors.Hand;
         SnapsToDevicePixels = false;
-        IsEnabledChanged += (_, _) =>
-        {
-            Opacity = IsEnabled ? 1.0 : 0.42;
-            InvalidateVisual();
-        };
+        IsEnabledChanged += (_, _) => InvalidateVisual();
     }
 
     public event Action<int>? SelectedIndexChanged;
@@ -124,16 +117,16 @@ internal sealed class DiscretePillSlider : FrameworkElement
         double slotWidth = width / count;
 
         // 1. Unfilled outer capsule track (matches ChipToggleStyle SurfaceRaisedBrush)
-        WpfBrush trackBrush = TryFindResource("SurfaceRaisedBrush") as WpfBrush ?? FallbackTrackBrush;
+        WpfBrush trackBrush = TryFindResource(IsEnabled ? "SurfaceRaisedBrush" : "DisabledTrackBrush") as WpfBrush ?? FallbackTrackBrush;
         dc.DrawRoundedRectangle(
             trackBrush,
-            TrackBorderPen,
+            IsEnabled ? TrackBorderPen : null,
             new Rect(0, trackTop, width, TrackHeight),
             TrackRadius,
             TrackRadius);
 
         // 2. Fill the accepted range, or the completed stages through the selected endpoint.
-        WpfBrush fillBrush = IsEnabled ? FilledRangeBrush : DisabledFillBrush;
+        WpfBrush fillBrush = IsEnabled ? FilledRangeBrush : TryFindResource("DisabledFillBrush") as WpfBrush ?? trackBrush;
         double fillX = FillFromStart ? 0 : selectedIndex * slotWidth;
         double fillWidth = Math.Clamp(FillFromStart ? (selectedIndex + 1) * slotWidth : width - fillX, TrackHeight, width);
         dc.DrawRoundedRectangle(
@@ -169,7 +162,7 @@ internal sealed class DiscretePillSlider : FrameworkElement
         WpfBrush accentBrush = TryFindResource("AccentBrush") as WpfBrush ?? FallbackAccentBrush;
         WpfBrush accentHoverBrush = TryFindResource("AccentHoverBrush") as WpfBrush ?? FallbackAccentHoverBrush;
         WpfBrush thumbBrush = !IsEnabled
-            ? DisabledThumbBrush
+            ? TryFindResource("DisabledSelectedBrush") as WpfBrush ?? fillBrush
             : (hoveredIndex == selectedIndex || isDragging)
                 ? accentHoverBrush
                 : accentBrush;
@@ -184,6 +177,7 @@ internal sealed class DiscretePillSlider : FrameworkElement
         // 5. Embedded tier labels centered in each slot
         WpfFontFamily fontFamily = TryFindResource("PrimaryFontFamily") as WpfFontFamily ?? FallbackFontFamily;
         WpfBrush accentTextBrush = TryFindResource("AccentTextBrush") as WpfBrush ?? FallbackAccentTextBrush;
+        WpfBrush disabledText = TryFindResource("DisabledTextBrush") as WpfBrush ?? UnfilledTextBrush;
         double dpi = VisualTreeHelper.GetDpi(this).PixelsPerDip;
         double maxTextWidth = Math.Max(8.0, slotWidth - 10.0);
 
@@ -198,9 +192,9 @@ internal sealed class DiscretePillSlider : FrameworkElement
             bool isSelected = i == selectedIndex;
             bool isFilled = IsInFilledRange(i);
             FontWeight weight = isSelected || isFilled ? FontWeights.SemiBold : FontWeights.Normal;
-            WpfBrush foreground = isSelected || isFilled
-                ? (IsEnabled ? accentTextBrush : DisabledTextBrush)
-                : (IsEnabled && hoveredIndex == i ? UnfilledHoverTextBrush : UnfilledTextBrush);
+            WpfBrush foreground = !IsEnabled ? disabledText :
+                isSelected || isFilled ? accentTextBrush :
+                hoveredIndex == i ? UnfilledHoverTextBrush : UnfilledTextBrush;
 
             var formatted = new FormattedText(
                 text,
