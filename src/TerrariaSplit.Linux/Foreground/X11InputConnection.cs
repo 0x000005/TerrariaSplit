@@ -14,7 +14,8 @@ internal sealed class X11InputConnection : IDisposable
     private readonly byte minimumKeyCode;
     private readonly byte maximumKeyCode;
     private readonly uint defaultRoot;
-    private readonly int serverPidOffset;
+    private readonly bool wslg;
+    private (int GamePid, int ServerPid)? verifiedOwner;
     private uint watchedWindow;
     private (byte Mode, byte Detail)? focusLoss;
     private bool disposed;
@@ -48,7 +49,7 @@ internal sealed class X11InputConnection : IDisposable
                     throw new InvalidOperationException("The X11 server cannot verify local window PIDs; X-Resource 1.2 is required.");
             }
             finally { Native.free(reply); }
-            serverPidOffset = GetWslgPidOffset(U32(setup, 12)); // XCB setup.resource_id_base
+            wslg = IsWslgConnection();
             // XTEST GetVersion 2.2. No global state is changed by capability probing.
             version = new byte[8];
             version[4] = 2;
@@ -63,7 +64,13 @@ internal sealed class X11InputConnection : IDisposable
         catch { Dispose(); throw; }
     }
 
-    public void GrabServer() => Check(Native.xcb_grab_server_checked(connection));
+    public void GrabServer(int processId)
+    {
+        // Never wait for WSL interop while the X server is grabbed. The caller
+        // rechecks focus, X-Resource and process lifetime inside the grab.
+        if (wslg && verifiedOwner is null) FindProcessWindow(processId);
+        Check(Native.xcb_grab_server_checked(connection));
+    }
     public void UngrabServer()
     {
         Native.xcb_ungrab_server(connection);
@@ -361,30 +368,32 @@ internal sealed class X11InputConnection : IDisposable
         return reply;
     }
 
-    private int GetWslgPidOffset(uint localClient)
+    private bool IsWslgConnection()
     {
-        // WSLg runs Xwayland outside the distribution's PID namespace. A zero
-        // peer PID identifies an invisible peer, unlike a local Xvfb server.
-        // The offset is a per-connection estimate, not a namespace invariant.
-        // Any disagreement with the target's independently queried owner stops input.
-        if (!File.Exists("/mnt/wslg/versions.txt")) return 0;
+        // WSLg's Xwayland peer is outside the distro PID namespace. Local Xvfb
+        // in the same distro still has a visible peer and uses direct PID checks.
+        if (!File.Exists("/mnt/wslg/versions.txt")) return false;
         const int solSocket = 1, soPeerCred = 17;
         int fd = Native.xcb_get_file_descriptor(connection);
         uint size = (uint)Marshal.SizeOf<PeerCredentials>();
         uint length = size;
-        if (fd < 0 || Native.getsockopt(fd, solSocket, soPeerCred, out var peer, ref length) != 0 ||
-            length != size || peer.Pid != 0 || peer.Uid != Native.geteuid()) return 0;
-        int ownServerPid = ServerOwnerPid(localClient);
-        return ownServerPid - Environment.ProcessId;
+        return fd >= 0 && Native.getsockopt(fd, solSocket, soPeerCred, out var peer, ref length) == 0 &&
+            length == size && peer.Pid == 0 && peer.Uid == Native.geteuid();
     }
 
-    private void RequireOwner(uint window, int expectedProcessId)
+    internal void RequireOwner(uint window, int expectedProcessId)
     {
         int owner = ServerOwnerPid(window);
-        if ((long)expectedProcessId + serverPidOffset != owner)
-            throw new InvalidOperationException(
-                $"The X11 window owner could not be verified (window=0x{window:x}, gamePid={expectedProcessId}, " +
-                $"xResourcePid={owner}, clientPidOffset={serverPidOffset}).");
+        if (!wslg && owner == expectedProcessId) return;
+        if (wslg)
+        {
+            if (verifiedOwner is null && WslgWindowOwner.Matches(expectedProcessId, owner))
+                verifiedOwner = (expectedProcessId, owner);
+            if (verifiedOwner == (expectedProcessId, owner)) return;
+        }
+        throw new InvalidOperationException(
+            $"The X11 window owner could not be verified (window=0x{window:x}, gamePid={expectedProcessId}, " +
+            $"xResourcePid={owner}, wslg={wslg}).");
     }
 
     private int ServerOwnerPid(uint window)

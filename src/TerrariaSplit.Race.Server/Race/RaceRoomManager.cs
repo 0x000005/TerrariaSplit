@@ -22,6 +22,7 @@ public sealed class RaceRoomManager
     private readonly IRaceRecordStore recordStore;
     private readonly ILogger<RaceRoomManager>? logger;
     private readonly TimeProvider timeProvider;
+    internal DateTimeOffset ServerUtcNow => timeProvider.GetUtcNow();
 
     public RaceRoomManager(
         IRaceRecordStore recordStore,
@@ -1306,7 +1307,9 @@ public sealed class RaceRoomManager
 
         public void Touch()
         {
-            LastUpdatedAtUtc = getUtcNow();
+            // Clients order roster and progress snapshots by this timestamp.
+            DateTimeOffset now = getUtcNow();
+            LastUpdatedAtUtc = now > LastUpdatedAtUtc ? now : LastUpdatedAtUtc.AddTicks(1);
         }
 
         public long NextCompletionSequence()
@@ -1568,10 +1571,9 @@ public sealed class RaceRoomManager
                 return null;
             }
 
+            int lastCompleted = CompletedSplitIndexes.Count == 0 ? -1 : CompletedSplitIndexes.Max();
             return GetLatestProgress(ProgressReports.Values.Where(report =>
-                report.SplitIndex >= 0 &&
-                report.SplitIndex < route.Splits.Count &&
-                !CompletedSplitIndexes.Contains(report.SplitIndex)));
+                report.SplitIndex > lastCompleted && report.SplitIndex < route.Splits.Count));
         }
 
         private static RaceSplitReport? GetLatestProgress(IEnumerable<RaceSplitReport> reports)

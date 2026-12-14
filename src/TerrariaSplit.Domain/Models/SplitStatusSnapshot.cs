@@ -10,6 +10,31 @@ public sealed record SplitStatusSnapshot(
 {
     public bool IsCompleted => Time.HasValue;
 
+    public bool TryGetConditionTime(SplitCondition leaf, out TimeSpan time)
+    {
+        string key = Definition.TimingKey(leaf);
+        if (TryGetFactCompletionTime(key, out time)) return true;
+        if (Time is not TimeSpan total || key != leaf.FactKey ||
+            !CompletedFactKeys.Contains(key, StringComparer.OrdinalIgnoreCase)) return false;
+        time = total;
+        return true;
+    }
+
+    public bool TryGetEarliestFactTime(string factKey, out TimeSpan time)
+    {
+        if (TryGetFactCompletionTime(factKey, out time)) return true;
+        if (FactCompletionTimes is not { Count: > 0 }) return false;
+        bool found = false;
+        foreach (var (key, value) in FactCompletionTimes)
+        {
+            if (key.Length <= factKey.Length || key[factKey.Length] != '\u001f' ||
+                !key.StartsWith(factKey, StringComparison.OrdinalIgnoreCase)) continue;
+            if (!found || value < time) time = value;
+            found = true;
+        }
+        return found;
+    }
+
     public bool TryGetFactCompletionTime(string factKey, out TimeSpan time)
     {
         time = TimeSpan.Zero;

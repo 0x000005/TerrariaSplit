@@ -28,9 +28,6 @@ internal class WorldSeedFilterEngine : IDisposable
 
     public static bool IsJudgeFilterEnabled(AutoCreateWorldSettings settings) => WorldFilterRequest.IsEnabled(settings);
 
-    public static int CalculateParallelism(int logicalProcessorCount) =>
-        WorldFilterThreadPolicy.RaceCandidates(logicalProcessorCount);
-
     public async Task<IReadOnlyList<WorldSeedFilterPrediction>> EvaluateBatchAsync(
         AutoCreateWorldSettings settings,
         IReadOnlyList<string> seedTexts,
@@ -131,7 +128,7 @@ internal class WorldSeedFilterEngine : IDisposable
                 ex is IOException and not FileNotFoundException)
         {
             AppLog.ForSource().LogWarning(ex, "A candidate was skipped after a transient resource judge failure. Seed={Seed}", seedText);
-            return WorldSeedFilterPrediction.Rejected(
+            return WorldSeedFilterPrediction.CandidateFailure(
                 $"seed judge transient failure; skip seed; seed={seedText}, " +
                 $"mode={gameMode}: {ex.Message}",
                 judge: null);
@@ -196,13 +193,13 @@ internal class WorldSeedFilterEngine : IDisposable
         return null;
     }
 
-    internal static bool IsCandidateRejection(ResourceJudgeStatus status)
+    private static bool IsCandidateRejection(ResourceJudgeStatus status)
     {
         return status is ResourceJudgeStatus.InvalidSeed or
             ResourceJudgeStatus.SpecialSeedUnsupported;
     }
 
-    internal static bool IsCandidateFailure(ResourceJudgeStatus status)
+    private static bool IsCandidateFailure(ResourceJudgeStatus status)
     {
         return status == ResourceJudgeStatus.GenerationFailed;
     }
@@ -265,9 +262,31 @@ internal readonly record struct WorldSeedFilterPrediction(
             judge);
 }
 
+internal sealed record SeedBatch<T>(bool Available, IReadOnlyList<T> Accepted, string Diagnostic,
+    int ConsecutiveCandidateFailures = 0);
+
 internal static class WorldSeedFilterFailurePolicy
 {
     public const int MaximumConsecutiveCandidateFailures = 3;
+
+    // Always count failures in candidate order, regardless of worker completion order.
+    public static SeedBatch<T> Classify<T>(int count, int initialFailures,
+        Func<int, WorldSeedFilterPrediction> resultAt, Func<int, T> accept)
+    {
+        int failures = Math.Max(0, initialFailures);
+        var accepted = new List<T>();
+        string detail = "No seeds were supplied.";
+        for (int i = 0; i < count; i++)
+        {
+            var result = resultAt(i);
+            detail = result.Detail;
+            failures = Advance(failures, result);
+            if (result.IsFatal || ShouldStop(failures))
+                return new(false, [], result.IsFatal ? detail : FormatLimitReached(failures, result), failures);
+            if (result.AcceptSeed) accepted.Add(accept(i));
+        }
+        return new(true, accepted, detail, failures);
+    }
 
     public static int Advance(
         int consecutiveCandidateFailures,

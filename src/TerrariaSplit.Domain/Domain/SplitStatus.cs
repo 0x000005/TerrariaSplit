@@ -7,6 +7,8 @@ public sealed class SplitStatus
     public SplitStatus(SplitDefinition definition)
     {
         Definition = definition;
+        conditions = definition.Condition.GetFactConditions()
+            .Select(leaf => (leaf, definition.TimingKey(leaf))).ToArray();
     }
 
     public SplitDefinition Definition { get; }
@@ -24,6 +26,8 @@ public sealed class SplitStatus
     public bool IsCompleted => Time.HasValue;
 
     private readonly Dictionary<string, TimeSpan> factCompletionTimes = new(StringComparer.OrdinalIgnoreCase);
+    private readonly (SplitCondition Leaf, string Key)[] conditions;
+    private readonly Dictionary<string, TimeSpan> biomeCandidates = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<string> completedFactKeys = [];
     private readonly HashSet<string> completedFactKeySet = new(StringComparer.OrdinalIgnoreCase);
     private TimeSpan? biomeConditionBecameTrueAt;
@@ -58,14 +62,28 @@ public sealed class SplitStatus
         ResetBiomeConfirmation();
     }
 
+    internal void ClampToElapsed(TimeSpan maximumTime)
+    {
+        foreach (var key in factCompletionTimes.Keys.ToArray())
+            if (factCompletionTimes[key] > maximumTime) factCompletionTimes[key] = maximumTime;
+        biomeCandidates.Clear();
+        ResetBiomeConfirmation();
+        if (Time > maximumTime) SetTime(maximumTime);
+    }
+
     public void SetTime(TimeSpan? time)
     {
-        Time = time;
-        IsSkipped = false;
-        IsManuallyCompleted = false;
+        if (time is null)
+        {
+            Reset();
+            return;
+        }
+
+        // An edit must not turn a later observation into the cause of an earlier split.
+        foreach (string key in factCompletionTimes.Keys.Where(key => factCompletionTimes[key] > time).ToArray())
+            factCompletionTimes.Remove(key);
         ClearCompletedFactKeys();
-        factCompletionTimes.Clear();
-        ResetBiomeConfirmation();
+        CompleteManually(time.Value);
     }
 
     public void CompleteManually(TimeSpan time)
@@ -73,7 +91,7 @@ public sealed class SplitStatus
         Time = time < TimeSpan.Zero ? TimeSpan.Zero : time;
         IsSkipped = false;
         IsManuallyCompleted = true;
-        MergeCompletedFactKeys(factCompletionTimes.Keys);
+        MergeObservedFacts();
         ResetBiomeConfirmation();
     }
 
@@ -114,26 +132,12 @@ public sealed class SplitStatus
 
     public void AddSatisfiedFactKeys(TerrariaGameFacts facts, TimeSpan elapsed)
     {
-        if (!IsCompleted && !(IsSkipped && CompletedFactKeys.Count > 0))
+        if (IsManuallyCompleted || (!IsCompleted && !(IsSkipped && CompletedFactKeys.Count > 0)))
         {
             return;
         }
 
-        IReadOnlyList<string> satisfiedFactKeys = Definition.GetSatisfiedFactKeys(facts);
-        if (satisfiedFactKeys.Count == 0)
-        {
-            return;
-        }
-
-        MergeCompletedFactKeys(satisfiedFactKeys);
-
-        foreach (string factKey in satisfiedFactKeys)
-        {
-            if (!string.IsNullOrWhiteSpace(factKey))
-            {
-                factCompletionTimes.TryAdd(factKey, elapsed);
-            }
-        }
+        if (TrackSatisfiedFactTimes(facts, elapsed)) MergeObservedFacts();
     }
 
     public SplitRecord? TryComplete(TerrariaGameFacts facts, TimeSpan elapsed, int index)
@@ -174,15 +178,12 @@ public sealed class SplitStatus
             }
 
             completionTime = firstMatchedAt;
-            foreach (string factKey in matchedBiomeFactKeys)
-            {
-                factCompletionTimes[factKey] = completionTime;
-            }
         }
 
         Time = completionTime;
         IsManuallyCompleted = false;
-        MergeCompletedFactKeys(factCompletionTimes.Keys.Concat(matchedFactKeys));
+        MergeObservedFacts();
+        MergeCompletedFactKeys(matchedFactKeys);
         ResetBiomeConfirmation();
         return new SplitRecord(index, Definition.Id, completionTime);
     }
@@ -205,15 +206,35 @@ public sealed class SplitStatus
         pendingBiomeFactKeys = null;
     }
 
-    private void TrackSatisfiedFactTimes(TerrariaGameFacts facts, TimeSpan elapsed)
+    private void MergeObservedFacts() => MergeCompletedFactKeys(conditions
+        .Where(item => factCompletionTimes.ContainsKey(item.Key)).Select(item => item.Leaf.FactKey));
+
+    private bool TrackSatisfiedFactTimes(TerrariaGameFacts facts, TimeSpan elapsed)
     {
-        foreach (string factKey in Definition.GetSatisfiedFactKeys(facts))
+        bool added = false;
+        foreach (var (leaf, key) in conditions)
         {
-            if (!string.IsNullOrWhiteSpace(factKey))
+            if (factCompletionTimes.ContainsKey(key)) continue;
+            if (leaf.Evaluate(facts) != SplitConditionResult.True)
             {
-                factCompletionTimes.TryAdd(factKey, elapsed);
+                biomeCandidates.Remove(key);
+                continue;
             }
+            TimeSpan first = elapsed;
+            if (IsBiomeFactKey(leaf.FactKey))
+            {
+                if (!biomeCandidates.TryGetValue(key, out first) || elapsed < first)
+                {
+                    biomeCandidates[key] = elapsed;
+                    continue;
+                }
+                if (elapsed - first < BiomeConfirmationDuration) continue;
+                biomeCandidates.Remove(key);
+            }
+            factCompletionTimes.Add(key, first);
+            added = true;
         }
+        return added;
     }
 
     private void MergeCompletedFactKeys(IEnumerable<string> factKeys)
@@ -257,6 +278,7 @@ public sealed class SplitStatus
     {
         completedFactKeys.Clear();
         completedFactKeySet.Clear();
+        biomeCandidates.Clear();
     }
 }
 

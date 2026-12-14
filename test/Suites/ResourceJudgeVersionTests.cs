@@ -134,7 +134,7 @@ internal static class ResourceJudgeVersionTests
         using var evaluator = new WorldSeedFilterEvaluator(client);
         Check.True((await evaluator.EvaluateAsync(settings, "0", TerrariaResourceJudgeVersion.Version1461, token)).AcceptSeed);
         using var background = new WorldPoolSeedFilter(1, client, () => "0");
-        Check.Equal(1, (await background.FilterBatchAsync(settings, TerrariaResourceJudgeVersion.Version1461, token)).AcceptedSeeds.Count);
+        Check.Equal(1, (await background.FilterBatchAsync(settings, TerrariaResourceJudgeVersion.Version1461, token)).Accepted.Count);
         Check.Equal(2, calls);
         var race = Race.Contracts.RaceCheatSettings.Disabled with
         { Enabled = true, DungeonEntranceMask = 6, TreeScoreMinimum = 150, HookGemMask = 56 };
@@ -318,7 +318,7 @@ internal static class ResourceJudgeVersionTests
             // A foreground 1461 process must not choose the backend for a 1449/1458 server.
             var server = new TerrariaServerTarget("TerrariaServer.exe", game);
             using var background = new WorldPoolSeedFilter(1, client, () => "11");
-            Check.Equal(1, (await background.FilterBatchAsync(Settings(), server.FilteringBuild.Version, token)).AcceptedSeeds.Count);
+            Check.Equal(1, (await background.FilterBatchAsync(Settings(), server.FilteringBuild.Version, token)).Accepted.Count);
             Check.Equal(expected, recorded[^1]);
         }
         Check.Equal(Mappings().Count() * 2, recorded.Count);

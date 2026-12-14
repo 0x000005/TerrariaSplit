@@ -16,7 +16,7 @@ public sealed record SplitTimingGroup(string Id, string DisplayName, int RouteIn
     SplitCondition Condition, IReadOnlyList<SplitTimingRow> Rows)
 {
     public bool TryGetTime(IReadOnlyDictionary<string, string> values, out TimeSpan time) =>
-        SplitConditionDataRows.TryGetSplitTime(values, Rows, Condition, IsAttached, out time);
+        SplitConditionDataRows.TryGetSplitTime(values, Id, Rows, Condition, IsAttached, out time);
 
     public IEnumerable<SplitConditionDataRow> DisplayRows(string? language)
     {
@@ -44,12 +44,12 @@ public static class SplitConditionDataRows
     public static IReadOnlyList<SplitConditionDataRow> Build(IEnumerable<SplitRouteEntry> route, string? language = null) =>
         Describe(route).SelectMany(group => group.DisplayRows(language)).ToList();
 
-    public static IEnumerable<SplitTimingGroup> Describe(IEnumerable<SplitRouteEntry> route)
+    public static IEnumerable<SplitTimingGroup> Describe(IEnumerable<SplitRouteEntry> route, bool includeDisabled = false)
     {
         int index = 0;
         foreach (SplitRouteEntry entry in route)
         {
-            if (!entry.Enabled || string.IsNullOrWhiteSpace(entry.Id)) continue;
+            if ((!includeDisabled && !entry.Enabled) || string.IsNullOrWhiteSpace(entry.Id)) continue;
             string id = entry.Id.Trim();
             string name = string.IsNullOrWhiteSpace(entry.DisplayName) ? id : entry.DisplayName.Trim();
             var condition = entry.Condition ?? SplitCondition.All([]);
@@ -66,6 +66,7 @@ public static class SplitConditionDataRows
     {
         return TryGetSplitTime(
             values,
+            definition.Id,
             BuildTimingRows(settings.Route.SplitRoute, definition.Id),
             definition.Condition,
             definition.IsAttached,
@@ -89,6 +90,7 @@ public static class SplitConditionDataRows
 
         return TryGetSplitTime(
             values,
+            entry.Id,
             TimingRows(entry.Id.Trim(), entry.Condition, entry.IsAttached),
             entry.Condition,
             entry.IsAttached,
@@ -111,10 +113,10 @@ public static class SplitConditionDataRows
         return [];
     }
 
-    internal static bool TryGetSplitTime(IReadOnlyDictionary<string, string> values,
+    internal static bool TryGetSplitTime(IReadOnlyDictionary<string, string> values, string splitId,
         IReadOnlyList<SplitTimingRow> rows, SplitCondition condition, bool isAttached, out TimeSpan split)
     {
-        split = TimeSpan.Zero;
+        if (TryGetTime(values, splitId, out split)) return true;
         if (rows.Count == 0) return false;
         if (isAttached) return TryGetTime(values, rows[0].Key, out split);
         var factTimes = new Dictionary<string, TimeSpan>(StringComparer.OrdinalIgnoreCase);
@@ -162,19 +164,16 @@ public static class SplitConditionDataRows
             if (status.IsSkipped || (!includeSplitTotals && status.Time is null)) continue;
             SplitDefinition split = status.Definition;
             string? total = status.Time is TimeSpan time ? TimeText.FormatRecord(time) : null;
-            if (includeSplitTotals && total is not null) values[split.Id] = total;
             var rows = TimingRows(split.Id, split.Condition, split.IsAttached);
+            if (total is not null && (includeSplitTotals || rows.Count > 1)) values[split.Id] = total;
             foreach (var row in rows)
             {
-                if (split.IsAttached)
+                if (split.IsAttached || (rows.Count == 1 && total is not null))
                 {
                     if (total is not null) values[row.Key] = total;
                 }
-                else if (status.TryGetFactCompletionTime(row.Condition.FactKey, out var observed))
+                else if (status.TryGetConditionTime(row.Condition, out var observed))
                     values[row.Key] = TimeText.FormatRecord(observed);
-                else if (total is not null && (rows.Count == 1 ||
-                    status.CompletedFactKeys.Contains(row.Condition.FactKey, StringComparer.OrdinalIgnoreCase)))
-                    values[row.Key] = total;
             }
         }
         return values;

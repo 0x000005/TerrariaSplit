@@ -7,7 +7,7 @@ internal static class CreationWorkflowTests
 {
     public static IEnumerable<TestCase> All()
     {
-        yield return TestCase.Async("shared modern creation requires an exact accepted seed and one matching live save", TestSuite.Flow, Creation);
+        yield return TestCase.Async("shared modern creation releases generation early and only hovers the exact seed when skipping", TestSuite.Flow, Creation);
         yield return TestCase.Async("shared practice installation checks focus and waits for an acknowledged install", TestSuite.Flow, Practice);
         yield return TestCase.Async("automation shutdown awaits cancellation cleanup and refuses new input", TestSuite.Flow, Shutdown);
     }
@@ -57,18 +57,21 @@ internal static class CreationWorkflowTests
         Check.False(runner.IsRunning);
     }
 
-    private enum Change { None, Skip, SeedDuringFilter, SeedAtPress, WrongWorld, AmbiguousPlayer, ChangedText, Installed }
+    private enum Change { None, Skip, SkipUnavailable, SeedDuringFilter, SeedAtPress, WrongWorld, AmbiguousPlayer, ChangedText, Installed, InstalledSkip, Enter }
 
     private static async Task Creation(CancellationToken token)
     {
         using var directory = new TestDirectory();
         foreach (Change change in Enum.GetValues<Change>())
         {
+            bool skip = change is Change.Skip or Change.InstalledSkip;
+            bool installed = change is Change.Installed or Change.InstalledSkip;
+            bool enter = change is Change.Enter or Change.WrongWorld;
             var options = new AutoCreateWorldSettings
             {
-                EnableSeedFiltering = change != Change.Skip,
+                EnableSeedFiltering = !skip,
                 EnablePyramidFilter = true,
-                SkipAdvancedSeedMenu = change == Change.Skip,
+                SkipAdvancedSeedMenu = skip || change == Change.SkipUnavailable,
                 WorldSize = AutoCreateWorldSize.Small,
                 WorldDifficulty = AutoCreateWorldDifficulty.Classic,
                 WorldEvil = AutoCreateWorldEvil.Crimson
@@ -78,20 +81,25 @@ internal static class CreationWorkflowTests
             WorldMetadataFixture.Write(path, new(saved, 1, 1, true, 0));
             var menu = new ScriptedMenu(path, change);
             int checks = 0;
+            int afterCreate = 0;
             try
             {
                 var result = await new ModernCreationWorkflow<TerrariaMenuSnapshot>(menu).RunAsync(options, null,
-                    _ => Task.FromResult(change == Change.Installed ? path : null), (_, seed, _) =>
+                    _ => Task.FromResult(installed ? path : null), (_, seed, _) =>
                     {
                         checks++;
                         if (change == Change.SeedDuringFilter) menu.Drift();
                         return Task.FromResult(seed == "2" ? WorldSeedFilterPrediction.Rejected("fixture", null)
                             : WorldSeedFilterPrediction.Accepted("fixture", null));
-                    }, _ => Task.CompletedTask, token);
-                Check.Equal(path, result.WorldPath);
-                Check.True(change is Change.None or Change.Skip or Change.Installed);
-                Check.Equal(change == Change.None ? 2 : 0, checks);
-                Check.Equal(change == Change.Installed ? 0 : 1, menu.Creates);
+                    }, _ => { afterCreate++; return Task.CompletedTask; }, token, enterWorld: enter);
+                Check.True(change is Change.None or Change.Skip or Change.SkipUnavailable or Change.Installed or Change.InstalledSkip or Change.Enter);
+                Check.Equal(installed || skip || enter ? path : null, result.WorldPath);
+                Check.Equal(skip ? path : null, menu.HoveredWorld);
+                Check.Equal(installed || skip || enter ? TerrariaMenuPage.WorldSelect : TerrariaMenuPage.Generating, menu.CurrentPage);
+                Check.Equal(installed || skip ? 0 : 2, checks);
+                Check.Equal(installed ? 0 : 1, menu.Creates);
+                Check.Equal(menu.Creates, afterCreate);
+                Check.Equal(installed ? 1 : skip || enter ? 2 : 0, menu.WorldListReads);
             }
             catch (InvalidDataException)
             {
@@ -110,6 +118,13 @@ internal static class CreationWorkflowTests
         };
         private bool playerCreated;
         public int Creates { get; private set; }
+        public int WorldListReads { get; private set; }
+        public string? HoveredWorld { get; private set; }
+        public Task HoverWorldSeedAsync(string worldPath, CancellationToken token)
+        {
+            HoveredWorld = worldPath;
+            return Task.CompletedTask;
+        }
         public void Drift() => state = state with { Seed = "17" };
         public bool Focused { get; set; } = true;
         public TerrariaMenuPage CurrentPage => state.Page;
@@ -137,9 +152,10 @@ internal static class CreationWorkflowTests
 
         public Task<IReadOnlyList<string>> ReadFilesAsync(bool players, CancellationToken token)
         {
+            if (!players) WorldListReads++;
             IReadOnlyList<string> result = players
                 ? !playerCreated ? [] : change == Change.AmbiguousPlayer ? ["player.plr", "other.plr"] : ["player.plr"]
-                : Creates > 0 || change == Change.Installed ? [path] : [];
+                : Creates > 0 || change is Change.Installed or Change.InstalledSkip ? [path] : [];
             return Task.FromResult(result);
         }
 

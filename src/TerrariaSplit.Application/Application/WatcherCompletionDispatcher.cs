@@ -11,7 +11,7 @@ internal sealed class WatcherCompletionDispatcher
     private readonly int maxCompletionsPerDispatch;
     private int dispatchPending;
     private int suspended;
-    private bool disposed;
+    private volatile bool disposed;
 
     public WatcherCompletionDispatcher(
         Action<Action> dispatch,
@@ -46,6 +46,7 @@ internal sealed class WatcherCompletionDispatcher
 
     public void Queue(WatcherPollCompletion completion)
     {
+        if (disposed) return;
         pendingCompletions.Enqueue(completion);
         RequestDispatch();
     }
@@ -53,6 +54,7 @@ internal sealed class WatcherCompletionDispatcher
     public void Dispose()
     {
         disposed = true;
+        pendingCompletions.Clear();
     }
 
     private void RequestDispatch()
@@ -76,12 +78,17 @@ internal sealed class WatcherCompletionDispatcher
         {
             Interlocked.Exchange(ref dispatchPending, 0);
         }
+        catch
+        {
+            Interlocked.Exchange(ref dispatchPending, 0);
+            throw;
+        }
     }
 
     private void Drain()
     {
         Interlocked.Exchange(ref dispatchPending, 0);
-        if (IsSuspended)
+        if (disposed || IsSuspended)
         {
             return;
         }

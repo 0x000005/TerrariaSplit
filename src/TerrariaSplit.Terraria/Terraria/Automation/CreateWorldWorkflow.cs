@@ -77,8 +77,7 @@ internal sealed class CreateWorldWorkflow : IDisposable
                 var files = await workflow.RunAsync(autoCreate, template, PrepareAsync,
                     (options, seed, token) => evaluator.EvaluateAsync(options, seed, judge.Version, token),
                     token => zenithStarCatchAutomation.RunAsync(autoCreate, token), cancellationToken);
-                await HoverWorldSeedAsync(files.WorldPath, cancellationToken);
-                return AutomationResult.Success("World creation completed.");
+                return AutomationResult.Success(files.WorldPath is null ? "World generation started." : "World creation completed.");
             }
 
             await PrepareAsync(cancellationToken);
@@ -125,14 +124,13 @@ internal sealed class CreateWorldWorkflow : IDisposable
         TerrariaSaveCleanupResult cleanup = default;
         bool succeeded = await automation.RunStepAsync(
             settings.PreserveExistingSaves ? "save inventory snapshot" : "save cleanup",
-            _ =>
+            async token =>
             {
-                SaveInventory inventory = files.ReadInventory();
-                SaveOperationResult result = files.Prepare(settings.PreserveExistingSaves, cancellationToken);
+                SaveOperationResult result = await files.PrepareAsync(settings.PreserveExistingSaves, token);
                 if (!result.Succeeded) throw new IOException(result.Diagnostic);
                 cleanup = new TerrariaSaveCleanupResult(files.SaveRoot, result.BackupDirectory ?? string.Empty,
-                    inventory.FavoritePlayers, inventory.FavoriteWorlds, result.MovedPlayers, result.MovedWorlds);
-                return Task.FromResult(true);
+                    result.Inventory.FavoritePlayers, result.Inventory.FavoriteWorlds, result.MovedPlayers, result.MovedWorlds);
+                return true;
             },
             cancellationToken);
         return new CreateWorldCleanupStep(succeeded, cleanup);
@@ -147,10 +145,11 @@ internal sealed class CreateWorldWorkflow : IDisposable
         WorldPoolInstallResult installStep = WorldPoolInstallResult.NotInstalled();
         bool succeeded = await automation.RunStepAsync(
             "install pooled world",
-            _ =>
+            async token =>
             {
-                installStep = worldPoolInstallWorkflow.TryInstall(settings, worldGenSignature, files, cancellationToken);
-                return Task.FromResult(installStep.Succeeded);
+                installStep = await files.RunExclusiveAsync(
+                    () => worldPoolInstallWorkflow.TryInstall(settings, worldGenSignature, files, token), token);
+                return installStep.Succeeded;
             },
             cancellationToken);
         return succeeded
@@ -178,20 +177,6 @@ internal sealed class CreateWorldWorkflow : IDisposable
             $"zenith={settings.EnableZenithStarCatch}, cheats={settings.EnableSeedFiltering}.");
         await zenithStarCatchAutomation.RunAsync(settings, cancellationToken);
         return AutomationResult.Success("Create world automation completed.");
-    }
-
-    private async Task HoverWorldSeedAsync(string? worldPath, CancellationToken cancellationToken)
-    {
-        if (automation.ModernMenu is not { } modern) return;
-        try
-        {
-            await modern.HoverWorldSeedAsync(worldPath, cancellationToken);
-        }
-        catch (OperationCanceledException) { throw; }
-        catch (Exception ex)
-        {
-            AppLog.ForSource().LogWarning(ex, "Create world automation could not hover the world seed button; the world was already created or installed.");
-        }
     }
 
     private void ApplyTiming(AutoCreateWorldSettings settings)

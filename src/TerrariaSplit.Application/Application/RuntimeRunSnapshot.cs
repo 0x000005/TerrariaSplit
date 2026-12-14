@@ -113,6 +113,8 @@ public sealed record RuntimeCommand
 
     public TimeSpan? Time { get; private init; }
 
+    internal Task<bool>? PenaltyConfirmation { get; init; }
+
     public static RuntimeCommand SetDefinitions(IReadOnlyList<SplitDefinition> definitions)
     {
         return new RuntimeCommand(RuntimeCommandKind.SetDefinitions)

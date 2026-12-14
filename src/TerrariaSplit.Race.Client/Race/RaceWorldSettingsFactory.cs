@@ -5,6 +5,22 @@ namespace TerrariaSplit.Race.Client;
 
 public static class RaceWorldSettingsFactory
 {
+    public static RaceWorldSettings ResolveFixedSeed(RaceWorldSettings settings, string? seed)
+    {
+        if (!TerrariaWorldSeedMetadata.TryParseCopied(seed, out var copied)) return settings;
+        int separator = copied.SeedText.LastIndexOf('|');
+        return settings with
+        {
+            SizeCode = copied.SizeCode,
+            DifficultyCode = copied.DifficultyCode,
+            HasCrimson = copied.HasCrimson,
+            SpecialSeedMask = copied.SpecialSeedMask,
+            SecretSeeds = separator > 0 ? copied.SeedText[..separator] : string.Empty,
+            PlayerDifficultyCode = RacePlayerDifficultyCodes.ForWorldDifficulty(copied.DifficultyCode),
+            Cheats = RaceCheatSettings.Disabled
+        };
+    }
+
     public static bool HasCompatibleJourneyDifficulties(RaceWorldSettings settings)
     {
         return settings.PlayerDifficultyCode ==

@@ -9,6 +9,7 @@
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Avalonia.Desktop" Version="11.3.9" />
+    <PackageReference Include="Tmds.DBus.Protocol" Version="0.21.3" />
     <InternalsVisibleTo Include="TerrariaSplit.Linux.Race.Smoke" />
     <InternalsVisibleTo Include="TerrariaSplit.Linux.Management.Smoke" />
     <InternalsVisibleTo Include="TerrariaSplit.Linux.RaceImport.Smoke" />

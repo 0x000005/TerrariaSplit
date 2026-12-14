@@ -24,7 +24,7 @@ public sealed class RaceRoomLifetime(
                 ? current.InstanceId : string.Empty;
     }
 
-    public async Task AttachAsync(string connectionId, RaceRoomState state, string nickname)
+    public async Task<RaceRoomState?> AttachAsync(string connectionId, RaceRoomState state, string nickname)
     {
         var attachment = new Attachment(state.InstanceId, state.RoomCode, nickname.Trim());
         string? previousConnection = null;
@@ -49,17 +49,28 @@ public sealed class RaceRoomLifetime(
                 players[PlayerKey(attachment)] = connectionId;
             }
         }
-        if (!attached) return;
+        if (!attached) return null;
         if (previousGroup is not null) await RemoveGroupAsync(connectionId, previousGroup);
         if (previousConnection is not null) await RemoveGroupAsync(previousConnection, state.InstanceId);
         await hub.Groups.AddToGroupAsync(connectionId, state.InstanceId);
         lock (sync)
         {
-            if (connections.TryGetValue(connectionId, out var current) && current.InstanceId == state.InstanceId)
-                return;
+            if (connections.TryGetValue(connectionId, out var current) && ReferenceEquals(current, attachment))
+            {
+                // Subscribe before sampling. A simultaneous join or reconnect may
+                // have been broadcast while SignalR was adding this connection.
+                if (rooms.GetRoomState(state.RoomCode).Value is { } latest &&
+                    latest.InstanceId == state.InstanceId && latest.Status != RaceRoomStatus.Closed &&
+                    latest.Players.Any(player => string.Equals(player.Nickname, attachment.Nickname,
+                        StringComparison.OrdinalIgnoreCase))) return latest;
+                connections.Remove(connectionId);
+                players.Remove(PlayerKey(attachment));
+            }
+            else if (current?.InstanceId == state.InstanceId) return null;
         }
         // A close or reconnect may have completed while SignalR was adding this connection.
         await RemoveGroupAsync(connectionId, state.InstanceId);
+        return null;
     }
 
     public RaceRoomState? Disconnected(string connectionId, out string nickname)

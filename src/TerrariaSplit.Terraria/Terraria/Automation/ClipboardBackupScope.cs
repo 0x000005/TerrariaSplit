@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 using TerrariaSplit.Infrastructure.Windows;
@@ -13,8 +14,12 @@ internal interface IAutomationClipboard
     void Restore(object? saved);
 }
 
-internal sealed class ClipboardBackupScope : IDisposable, IAsyncDisposable
+internal sealed class ClipboardBackupScope : IAsyncDisposable
 {
+    // Menu observations can resume on any thread. Keep the entire clipboard
+    // transaction, including disposal of OLE snapshots, on one short-lived STA.
+    private readonly BlockingCollection<Action> work = new();
+    private readonly TaskCompletionSource stopped = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private const int MaxAttempts = AutomationRetryPolicy.MaxAttempts;
     private static readonly TimeSpan RetryDelay = AutomationRetryPolicy.Delay;
     private readonly IAutomationClipboard clipboard;
@@ -26,7 +31,42 @@ internal sealed class ClipboardBackupScope : IDisposable, IAsyncDisposable
     private bool disposed;
 
     private ClipboardBackupScope(string text, IAutomationClipboard clipboard, Func<TimeSpan, CancellationToken, Task> delay)
-    { this.text = text; this.clipboard = clipboard; this.delay = delay; }
+    {
+        this.text = text;
+        this.clipboard = clipboard;
+        this.delay = delay;
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                foreach (Action action in work.GetConsumingEnumerable()) action();
+            }
+            finally
+            {
+                work.Dispose();
+                stopped.TrySetResult();
+            }
+        }) { IsBackground = true, Name = "TerrariaSplit Clipboard" };
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+    }
+
+    private Task OnClipboardThread(Action action, CancellationToken token = default)
+    {
+        var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        work.Add(() =>
+        {
+            try
+            {
+                token.ThrowIfCancellationRequested();
+                action();
+                completion.SetResult();
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { completion.SetCanceled(token); }
+            catch (Exception error) { completion.SetException(error); }
+        });
+        return completion.Task;
+    }
 
     public static async Task<ClipboardBackupScope> SetTextAsync(string text,
         Func<TimeSpan, CancellationToken, Task> delay, CancellationToken token, IAutomationClipboard? clipboard = null)
@@ -37,7 +77,11 @@ internal sealed class ClipboardBackupScope : IDisposable, IAsyncDisposable
             for (int attempt = 1; ; attempt++)
             {
                 token.ThrowIfCancellationRequested();
-                try { scope.Prepare(recoverMismatch: attempt > 1); return scope; }
+                try
+                {
+                    await scope.OnClipboardThread(() => scope.Prepare(recoverMismatch: attempt > 1), token);
+                    return scope;
+                }
                 catch (ExternalException ex) when (attempt < MaxAttempts)
                 {
                     AppLog.ForSource().LogDebug($"Clipboard prepare attempt {attempt}/{MaxAttempts} failed; retryDelayMs=50; {ex.Message}");
@@ -98,7 +142,10 @@ internal sealed class ClipboardBackupScope : IDisposable, IAsyncDisposable
             token.ThrowIfCancellationRequested();
             try
             {
-                if (attempt == 1) Verify(); else Prepare(recoverMismatch: true);
+                await OnClipboardThread(() =>
+                {
+                    if (attempt == 1) Verify(); else Prepare(recoverMismatch: true);
+                }, token);
                 return;
             }
             catch (ExternalException ex) when (attempt < MaxAttempts)
@@ -116,22 +163,6 @@ internal sealed class ClipboardBackupScope : IDisposable, IAsyncDisposable
         written = false;
     }
 
-    public void Dispose()
-    {
-        if (disposed) return;
-        disposed = true;
-        try
-        {
-            for (int attempt = 1; ; attempt++)
-            {
-                try { Restore(); break; }
-                catch (ExternalException) when (attempt < MaxAttempts) { Thread.Sleep(RetryDelay); }
-            }
-        }
-        catch (Exception ex) { AppLog.ForSource().LogError(ex, "Automation failed to restore clipboard data."); }
-        finally { (previousData as IDisposable)?.Dispose(); }
-    }
-
     public async ValueTask DisposeAsync()
     {
         if (disposed) return;
@@ -140,12 +171,20 @@ internal sealed class ClipboardBackupScope : IDisposable, IAsyncDisposable
         {
             for (int attempt = 1; ; attempt++)
             {
-                try { Restore(); break; }
+                try { await OnClipboardThread(Restore); break; }
                 catch (ExternalException) when (attempt < MaxAttempts) { await Task.Delay(RetryDelay); }
             }
         }
         catch (Exception ex) { AppLog.ForSource().LogError(ex, "Automation failed to restore clipboard data."); }
-        finally { (previousData as IDisposable)?.Dispose(); }
+        finally
+        {
+            try { await OnClipboardThread(() => (previousData as IDisposable)?.Dispose()); }
+            finally
+            {
+                work.CompleteAdding();
+                await stopped.Task;
+            }
+        }
     }
 
     private sealed class ClipboardMismatchException(string message) : ExternalException(message);

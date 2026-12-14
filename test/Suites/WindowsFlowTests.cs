@@ -15,16 +15,20 @@ internal static class WindowsFlowTests
         yield return TestCase.Sync("route insert marker and drop share clipped variable-height rows", TestSuite.Windows, RouteInsertionJourney);
         yield return TestCase.Sync("save install restores both families on session change", TestSuite.Windows, SaveRollback);
         yield return TestCase.Sync("save binding pins the directory only for the lifetime of the transaction", TestSuite.Windows, PinDirectory);
-        if (Environment.GetEnvironmentVariable("TERRARIA_SPLIT_TEST_SOUND_DIRECTORY") is { Length: > 0 } sounds)
-            yield return TestCase.Sync("Windows sound readers decode each supported file type", TestSuite.Windows, () =>
+        yield return TestCase.Sync("Windows sound readers decode the Linux audio fixtures", TestSuite.Audio, () =>
+        {
+            string sounds = Environment.GetEnvironmentVariable("TERRARIA_SPLIT_TEST_SOUND_DIRECTORY") ??
+                throw new InvalidOperationException("Run the cross-platform Audio suite to generate sound fixtures.");
+            foreach (string pattern in TerrariaSplit.UI.Settings.SoundFileTypes.Patterns)
             {
-                foreach (string pattern in TerrariaSplit.UI.Settings.SoundFileTypes.Patterns)
-                {
-                    string file = Directory.EnumerateFiles(sounds, pattern).First(p => Path.GetFileName(p).StartsWith("声音 with spaces"));
-                    using var stream = TerrariaSplit.UI.SoundPlayerService.OpenSound(file);
-                    Check.True(stream.Read(new byte[4096], 0, 4096) > 0);
-                }
-            });
+                string file = Directory.EnumerateFiles(sounds, pattern)
+                    .Single(p => Path.GetFileName(p).StartsWith("声音 with spaces.", StringComparison.Ordinal));
+                using var stream = TerrariaSplit.UI.SoundPlayerService.OpenSound(file);
+                var buffer = new byte[4096];
+                int count = stream.Read(buffer, 0, buffer.Length);
+                Check.True(count > 0 && buffer.AsSpan(0, count).ContainsAnyExcept((byte)0));
+            }
+        });
         yield return TestCase.Async("settings window exposes About last, displays the executable version and owns update cancellation", TestSuite.Windows, AboutPageJourney);
         yield return TestCase.Async("invalid player template is localized and editable even when the automation page was never opened", TestSuite.Windows, TemplateValidationJourney);
         yield return TestCase.Async("settings window opens every page and produces a normalized draft without mutating the source", TestSuite.Windows, SettingsDraftJourney);

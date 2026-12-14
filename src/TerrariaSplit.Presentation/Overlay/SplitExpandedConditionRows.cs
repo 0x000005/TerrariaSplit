@@ -45,7 +45,7 @@ internal static class SplitExpandedConditionRows
             var (key, fact) = facts[i];
             TimeSpan? reference = references.TryGetValue(key, out string? value) && TimeText.TryParse(value, out var parsed)
                 ? parsed : null;
-            TimeSpan? completion = GetCompletionSortTime(status, fact.FactKey);
+            TimeSpan? completion = status.TryGetConditionTime(fact, out var time) ? time : null;
             if (completion.HasValue) completed++;
             rows.Add(new(i, fact, reference, completion));
         }
@@ -61,9 +61,4 @@ internal static class SplitExpandedConditionRows
         settings.Route.CollapseSplitDetailsOnCompletion &&
         (!settings.Route.ShowAllMultiConditionMainGroupsAfterFinalGroup || !SplitDisplayRows.IsFinalGroupComplete(statuses));
 
-    private static TimeSpan? GetCompletionSortTime(SplitStatusSnapshot status, string factKey)
-    {
-        if (status.TryGetFactCompletionTime(factKey, out TimeSpan time)) return time;
-        return status.CompletedFactKeys.Contains(factKey, StringComparer.OrdinalIgnoreCase) ? TimeSpan.Zero : null;
-    }
 }

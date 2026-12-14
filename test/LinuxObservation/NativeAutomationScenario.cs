@@ -91,6 +91,8 @@ internal static class NativeAutomationScenario
             Console.WriteLine("AUTOMATION: live save root, Players and Worlds identities verified before preparation.");
         }
         LinuxForegroundWorldCreationResult result;
+        var worldsDirectory = Path.Combine(saveDirectory, "Worlds");
+        string[] existingWorlds = Directory.Exists(worldsDirectory) ? Directory.GetFiles(worldsDirectory, "*.wld") : [];
         if (installed)
         {
             string existingWorld = Directory.GetFiles(Path.Combine(saveDirectory, "Worlds"), "*.wld").Order(StringComparer.Ordinal).FirstOrDefault()
@@ -152,6 +154,25 @@ internal static class NativeAutomationScenario
             finally { if (held) SetF7(false); }
         }
         if (!result.Succeeded || !prepared) throw new InvalidOperationException("Native creation failed: " + (result.Fault?.ToReport() ?? result.Diagnostic));
+        if (!skip && !installed)
+        {
+            if (result.WorldPath is not null)
+                throw new InvalidOperationException("Ordinary automation waited for a saved world.");
+            // Only the smoke test needs to wait for a save to exercise subsequent entry.
+            while (true)
+            {
+                await Task.Delay(100, timeout.Token);
+                try
+                {
+                    if (observer.Read() is not { Page: TerrariaMenuPage.WorldSelect, Ready: true } list) continue;
+                    var added = observer.ReadFilePaths(list, players: false).Except(existingWorlds, StringComparer.Ordinal).ToArray();
+                    if (added.Length == 0) continue;
+                    result = result with { WorldPath = added.Single() };
+                    break;
+                }
+                catch (InvalidDataException) { }
+            }
+        }
         if (filterProbe is not null)
         {
             if (filterProbe.Calls < 2 || !filterProbe.SawNativeRejection || filterProbe.AcceptedCandidate is not { } accepted ||
@@ -164,17 +185,15 @@ internal static class NativeAutomationScenario
         if (!result.PlayerPath!.StartsWith(Path.GetFullPath(saveDirectory) + "/Players/", StringComparison.Ordinal) ||
             !result.WorldPath!.StartsWith(Path.GetFullPath(saveDirectory) + "/Worlds/", StringComparison.Ordinal))
             throw new InvalidOperationException("Created save paths escaped the isolated fixture.");
-        LinuxMenuSnapshot hovered = observer.Read();
-        LinuxMenuButton seed = observer.Locate(hovered, "DisplayWorldSeed", filePath: result.WorldPath);
-        if (hovered.Page != TerrariaMenuPage.WorldSelect || seed.Element == 0 ||
-            !hovered.Pointer.Matches(seed.Point, seed.Element, () => observer.HoverMatches(hovered, seed.Element)))
-            throw new InvalidOperationException("Created world seed hover was not acknowledged.");
-        Console.WriteLine(installed ? "AUTOMATION: prepared an existing isolated world with a new character; exact-path seed hover verified." :
-            skip ? "AUTOMATION: skipped advanced seeds; exact-path seed hover verified." :
-            zenithStage != null ? "AUTOMATION: Zenith generation and exact-path seed hover verified." :
-            combined ? "AUTOMATION: created Unicode/template character and special-seed world; exact-path seed hover verified." :
-            filtered ? "AUTOMATION: created ordinary character and native-filtered random world; exact-path seed hover verified." :
-            "AUTOMATION: created ordinary character and fixed-seed world; exact-path seed hover verified.");
+        if (skip)
+        {
+            LinuxMenuSnapshot hovered = observer.Read();
+            LinuxMenuButton seed = observer.Locate(hovered, "DisplayWorldSeed", filePath: result.WorldPath);
+            if (hovered.Page != TerrariaMenuPage.WorldSelect || seed.Element == 0 ||
+                !hovered.Pointer.Matches(seed.Point, seed.Element, () => observer.HoverMatches(hovered, seed.Element)))
+                throw new InvalidOperationException("Created world seed hover was not acknowledged.");
+            Console.WriteLine("AUTOMATION: skipped advanced seeds; exact-path seed hover verified.");
+        }
         result = await creator.EnterWorldAsync(process, result.PlayerPath, result.WorldPath, timeout.Token);
         if (!result.Succeeded || !result.EnteredWorld) throw new InvalidOperationException("Native exact-path world entry failed: " + result.Diagnostic);
         Console.WriteLine("AUTOMATION: exact-path player/world entry verified.");

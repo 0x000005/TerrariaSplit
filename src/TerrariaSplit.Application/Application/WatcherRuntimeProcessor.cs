@@ -7,6 +7,7 @@ internal sealed class WatcherRuntimeProcessor
     private readonly PendingMenuActionScheduler pendingMenuActions = new();
     private readonly TimerController timerController;
     private RuntimeRunSnapshot? lastCapturedSnapshot;
+    private readonly List<(TimeSpan Penalty, Task<bool> Confirmation)> reservedPenalties = [];
 
     public WatcherRuntimeProcessor(TimeSpan pendingMenuGraceDuration)
     {
@@ -19,6 +20,7 @@ internal sealed class WatcherRuntimeProcessor
 
     public void SetDefinitions(IReadOnlyList<SplitDefinition> definitions)
     {
+        reservedPenalties.Clear();
         splitTracker.SetDefinitions(definitions);
         timer.Reset();
         pendingMenuActions.Clear();
@@ -26,6 +28,7 @@ internal sealed class WatcherRuntimeProcessor
 
     public void Reset()
     {
+        reservedPenalties.Clear();
         timer.Reset();
         splitTracker.Reset();
         pendingMenuActions.Clear();
@@ -55,7 +58,9 @@ internal sealed class WatcherRuntimeProcessor
                 timerController.QueuePendingMenuAction(command.MenuAction, command.RequestedAtUtc);
                 return [];
             case RuntimeCommandKind.SetPracticeSplitTime:
-                splitTracker.SetPracticeTime(command.SplitIndex, command.Time);
+                if (splitTracker.SetPracticeTime(command.SplitIndex, command.Time) is TimeSpan edited &&
+                    edited > timer.ElapsedAt(observedTimestamp))
+                    timer.SetPracticeElapsed(edited, observedTimestamp);
                 return [new RunEvent(RunEventKind.PracticeSplitTimeEdited, command.SplitIndex)];
             case RuntimeCommandKind.SetPracticeTotalTime:
                 if (command.Time is TimeSpan time)
@@ -69,10 +74,14 @@ internal sealed class WatcherRuntimeProcessor
             case RuntimeCommandKind.CompleteNextSplitManually:
                 return timerController.CompleteNextSplitManually(observedTimestamp);
             case RuntimeCommandKind.AddElapsedPenalty:
-                bool applied = command.Time is TimeSpan penalty &&
-                    penalty <= TimeSpan.MaxValue - timer.ElapsedAt(observedTimestamp) &&
-                    timer.AddElapsedPenalty(penalty);
-                penaltyReceipt?.TrySetResult(applied);
+                var penalty = command.Time.GetValueOrDefault();
+                bool accepted = timer.Phase == SplitTimerPhase.Running && penalty >= TimeSpan.Zero &&
+                    penalty <= TimeSpan.MaxValue - timer.ElapsedAt(observedTimestamp);
+                if (accepted && command.PenaltyConfirmation is { } confirmation)
+                    reservedPenalties.Add((penalty, confirmation));
+                else if (accepted)
+                    accepted = timer.AddElapsedPenalty(penalty);
+                penaltyReceipt?.TrySetResult(accepted);
                 return [];
             case RuntimeCommandKind.ClearPendingMenuActions:
                 ClearPendingMenuActions();
@@ -87,7 +96,18 @@ internal sealed class WatcherRuntimeProcessor
         long observedTimestamp,
         IReadOnlyList<RunEvent> commandEvents)
     {
-        IReadOnlyList<RunEvent> tickEvents = commandEvents.Any(static item => item.Kind == RunEventKind.SplitCompleted)
+        // Commit before observing the defeat, even if it is the last split. The
+        // UI clock and the watcher keep running during the bounded game round trip.
+        for (int i = reservedPenalties.Count - 1; i >= 0; i--)
+        {
+            var reservation = reservedPenalties[i];
+            if (!reservation.Confirmation.IsCompleted) continue;
+            reservedPenalties.RemoveAt(i);
+            if (reservation.Penalty > TimeSpan.Zero && reservation.Confirmation.IsCompletedSuccessfully && reservation.Confirmation.Result)
+                timer.AddElapsedPenalty(reservation.Penalty);
+        }
+        IReadOnlyList<RunEvent> tickEvents = reservedPenalties.Count != 0 ||
+            commandEvents.Any(static item => item.Kind == RunEventKind.SplitCompleted)
             ? []
             : timerController.Tick(snapshot, observedTimestamp);
         IReadOnlyList<RunEvent> events;

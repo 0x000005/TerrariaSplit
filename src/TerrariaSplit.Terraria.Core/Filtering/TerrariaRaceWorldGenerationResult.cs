@@ -31,22 +31,10 @@ public sealed record TerrariaRaceSeedFilterBatchResult(
     {
         if (seedTexts.Count != predictions.Count)
             throw new ArgumentException("Seed texts and filter evaluations must have equal lengths.");
-        var accepted = new List<TerrariaRaceSeedFilterCandidate>();
-        string detail = "No seeds were supplied.";
-        int failures = Math.Max(0, initialConsecutiveCandidateFailures);
-        for (int index = 0; index < predictions.Count; index++)
-        {
-            WorldSeedFilterPrediction prediction = predictions[index];
-            detail = prediction.Detail;
-            failures = WorldSeedFilterFailurePolicy.Advance(failures, prediction);
-            if (prediction.IsFatal)
-                return Fatal(predictions.Count, detail, failures);
-            if (WorldSeedFilterFailurePolicy.ShouldStop(failures))
-                return Fatal(predictions.Count,
-                    WorldSeedFilterFailurePolicy.FormatLimitReached(failures, prediction), failures);
-            if (prediction.AcceptSeed)
-                accepted.Add(new(seedTexts[index], index, detail));
-        }
-        return Complete(accepted, predictions.Count, detail, failures);
+        var batch = WorldSeedFilterFailurePolicy.Classify(predictions.Count, initialConsecutiveCandidateFailures,
+            i => predictions[i], i => new TerrariaRaceSeedFilterCandidate(seedTexts[i], i, predictions[i].Detail));
+        return batch.Available
+            ? Complete(batch.Accepted, predictions.Count, batch.Diagnostic, batch.ConsecutiveCandidateFailures)
+            : Fatal(predictions.Count, batch.Diagnostic, batch.ConsecutiveCandidateFailures);
     }
 }

@@ -6,6 +6,12 @@ internal static class ForegroundLogicChecks
 {
     public static void Run()
     {
+        const string pidNamespace = "pid:[4026532224]";
+        const string identity = "pid:[4026532224]\nNStgid:\t1344\t1280\n";
+        Check(WslgWindowOwner.MatchesIdentity(1280, 1344, pidNamespace, identity), "WSLg uses the game's own PID mapping");
+        Check(!WslgWindowOwner.MatchesIdentity(1280, 1292, pidNamespace, identity), "WSLg rejects the timer's inferred offset");
+        Check(!WslgWindowOwner.MatchesIdentity(1280, 1344, "pid:[1234]", identity), "WSLg rejects a PID in another namespace");
+        Check(!WslgWindowOwner.MatchesIdentity(1280, 1344, pidNamespace, "pid:[4026532224]\nNStgid: 1344"), "WSLg rejects a missing local PID");
         bool Matches(string input, string seed, int width, int mode, int evil, bool[] options, params string[] secrets) =>
             ModernCreationPlan.SeedSubmissionMatches(input, seed, width, mode, evil, options, secrets);
         bool Saved(string seed, bool random, int width, int mode, int evil, bool[] options, string[] secrets, TerrariaWorldSeedMetadata metadata)

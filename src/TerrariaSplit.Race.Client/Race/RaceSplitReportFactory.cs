@@ -62,7 +62,7 @@ public static class RaceSplitReportFactory
         for (int conditionIndex = 0; conditionIndex < facts.Length; conditionIndex++)
         {
             SplitCondition fact = facts[conditionIndex];
-            if (!TryGetConditionCompletionTime(status, fact.FactKey, out TimeSpan completion))
+            if (!status.TryGetConditionTime(fact, out TimeSpan completion))
             {
                 continue;
             }
@@ -107,7 +107,9 @@ public static class RaceSplitReportFactory
             return;
         }
 
-        SplitTargetDefinition? fallbackTarget = ResolveCompletedTarget(status);
+        string? completedFact = ResolveCompletedFactKey(status);
+        SplitTargetDefinition? fallbackTarget = !string.IsNullOrWhiteSpace(completedFact) &&
+            SplitCatalog.TryGetTargetByFactKey(completedFact, out var target) ? target : null;
         reports.Add(new RaceSplitReport(
             roomCode,
             nickname,
@@ -116,7 +118,7 @@ public static class RaceSplitReportFactory
             (long)Math.Round(elapsed.TotalMilliseconds),
             ReportedAtUtc: reportedAtUtc,
             ConditionIndex: 0,
-            FactKey: ResolveCompletedFactKey(status),
+            FactKey: completedFact,
             TargetId: fallbackTarget?.Id,
             IconFileName: ResolveConditionIconFileName(status.Definition, fallbackTarget, 0) ??
                 ResolveFallbackIconFileName(status),
@@ -131,47 +133,21 @@ public static class RaceSplitReportFactory
             definition.IconKeys.Count > 1;
     }
 
-    private static bool TryGetConditionCompletionTime(
-        SplitStatusSnapshot status,
-        string factKey,
-        out TimeSpan completion)
-    {
-        if (status.TryGetFactCompletionTime(factKey, out completion))
-        {
-            return true;
-        }
-
-        if (status.CompletedFactKeys.Contains(factKey, StringComparer.OrdinalIgnoreCase) &&
-            status.Time is TimeSpan splitTime)
-        {
-            completion = splitTime;
-            return true;
-        }
-
-        return false;
-    }
-
     private static string? ResolveCompletedFactKey(SplitStatusSnapshot status)
     {
-        if (status.FactCompletionTimes?.Count is > 0)
+        string? latest = null;
+        TimeSpan latestTime = TimeSpan.MinValue;
+        foreach (var leaf in status.Definition.Condition.GetFactConditions())
         {
-            return status.FactCompletionTimes
-                .OrderBy(static item => item.Value)
-                .ThenBy(static item => item.Key, StringComparer.OrdinalIgnoreCase)
-                .Last()
-                .Key;
+            if (!status.TryGetConditionTime(leaf, out var time) || time > status.Time) continue;
+            if (time > latestTime || (time == latestTime &&
+                StringComparer.OrdinalIgnoreCase.Compare(leaf.FactKey, latest) > 0))
+            {
+                latest = leaf.FactKey;
+                latestTime = time;
+            }
         }
-
-        return status.CompletedFactKeys.LastOrDefault();
-    }
-
-    private static SplitTargetDefinition? ResolveCompletedTarget(SplitStatusSnapshot status)
-    {
-        string? factKey = ResolveCompletedFactKey(status);
-        return !string.IsNullOrWhiteSpace(factKey) &&
-            SplitCatalog.TryGetTargetByFactKey(factKey, out SplitTargetDefinition target)
-                ? target
-                : null;
+        return latest ?? status.CompletedFactKeys.LastOrDefault();
     }
 
     private static string? ResolveFallbackIconFileName(SplitStatusSnapshot status)

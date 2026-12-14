@@ -14,7 +14,8 @@ internal sealed partial class MainForm : Form
             Localizer.Get("The timing route has changed. End the current run and apply these settings?", settings));
     }
 
-    private bool ConfirmPersonalBestUpdate(string prompt) => ConfirmUpdate("TerrariaSplit", prompt);
+    private bool ConfirmPersonalBestUpdate(string prompt) =>
+        ConfirmUpdate(Localizer.Get("Update Personal Data", settings), prompt);
 
     private bool ConfirmUpdate(string title, string prompt)
     {
@@ -59,6 +60,7 @@ internal sealed partial class MainForm : Form
 
     private void ApplyLoadedSettings(AppSettings? previousSettings = null, int splitCount = -1)
     {
+        if (windowShell.IsFinalizing || windowShell.IsClosing) return;
         AppLog.SetMinimumLevel(settings.Advanced.MinimumLogLevel);
         MarkStatusOverlayStaticContentDirty();
         Rectangle? referenceCompositeBounds = overlayShell.WindowsInitialized

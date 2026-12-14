@@ -27,8 +27,8 @@ internal sealed class RaceWorldLockSession(ITerrariaRaceWorldLockService worldLo
     public Task<TerrariaRaceWorldLockResult> ReturnToMenuAsync(CancellationToken token) =>
         ExclusiveAsync(worldLock.ReturnToMainMenuAsync, token);
 
-    public Task<TerrariaRaceWorldLockResult> StartAsync(TimeSpan duration, string format, CancellationToken token) =>
-        ExclusiveAsync(ct => worldLock.StartRaceAsync(duration, format, ct), token);
+    public Task<TerrariaRaceWorldLockResult> StartAsync(Func<TimeSpan> remaining, string format, CancellationToken token) =>
+        ExclusiveAsync(ct => worldLock.StartRaceAsync(remaining(), format, ct), token);
 
     private async Task<TerrariaRaceWorldLockResult> ExclusiveAsync(
         Func<CancellationToken, Task<TerrariaRaceWorldLockResult>> action, CancellationToken token)

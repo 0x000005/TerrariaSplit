@@ -17,20 +17,21 @@ internal sealed class NpcFactProvider
         if (context.Is64Bit ||
             !readPlan.ReadsNpcFacts ||
             context.NpcLayout is null ||
-            !TryReadPresentNpcIds(memory, context.NpcLayout, readPlan, out HashSet<int> presentNpcIds))
+            !TryReadPresentNpcIds(memory, context.NpcLayout, readPlan, out HashSet<int> presentNpcIds, out bool complete))
         {
             return TerrariaGameFacts.Unknown;
         }
 
-        return matcher.Match(presentNpcIds, readPlan);
+        return matcher.Match(presentNpcIds, readPlan, complete);
     }
 
     private static bool TryReadPresentNpcIds(
         IProcessMemoryReader memory,
         TerrariaNpcMemoryLayout layout,
         TerrariaFactReadPlan readPlan,
-        out HashSet<int> presentNpcIds)
+        out HashSet<int> presentNpcIds, out bool complete)
     {
+        complete = true;
         presentNpcIds = new HashSet<int>();
         if (!memory.TryReadPointerValue(layout.NpcArrayStaticFieldAddress, out IntPtr npcArrayAddress) ||
             npcArrayAddress == IntPtr.Zero ||
@@ -41,7 +42,6 @@ internal sealed class NpcFactProvider
             return false;
         }
 
-        bool readAnyNpc = false;
         for (int i = 0; i < length; i++)
         {
             IntPtr elementAddress = IntPtr.Add(
@@ -49,6 +49,7 @@ internal sealed class NpcFactProvider
                 layout.ManagedArrayFirstElementOffset + i * layout.ObjectReferenceSize);
             if (!memory.TryReadPointerValue(elementAddress, out IntPtr npcAddress))
             {
+                complete = false;
                 continue;
             }
 
@@ -59,32 +60,32 @@ internal sealed class NpcFactProvider
 
             if (!memory.TryReadBool(IntPtr.Add(npcAddress, layout.NpcActiveFieldOffset), out bool active))
             {
+                complete = false;
                 continue;
             }
 
             if (!active)
             {
-                readAnyNpc = true;
                 continue;
             }
 
             if (!memory.TryReadBool(IntPtr.Add(npcAddress, layout.NpcTownNpcFieldOffset), out bool townNpc))
             {
+                complete = false;
                 continue;
             }
 
             if (!townNpc)
             {
-                readAnyNpc = true;
                 continue;
             }
 
             if (!memory.TryReadInt32(IntPtr.Add(npcAddress, layout.NpcTypeFieldOffset), out int type))
             {
+                complete = false;
                 continue;
             }
 
-            readAnyNpc = true;
             if ((readPlan.ReadsAll
                     ? TerrariaNpcCatalog.ById.ContainsKey(type)
                     : readPlan.IncludesNpcId(type)))
@@ -97,7 +98,7 @@ internal sealed class NpcFactProvider
             }
         }
 
-        return readAnyNpc;
+        return complete || presentNpcIds.Count != 0;
     }
 
 }

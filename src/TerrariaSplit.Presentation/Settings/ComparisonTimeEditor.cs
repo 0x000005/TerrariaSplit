@@ -39,11 +39,28 @@ internal static class ComparisonTimeEditor
         return true;
     }
 
+    public static void StoreDraft(AppSettings settings, Dictionary<string, string> values,
+        IEnumerable<(string Key, string? Text)> rows, bool segments)
+    {
+        var changed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (key, text) in rows)
+        {
+            string value = NormalizeText(text);
+            if (value != NormalizeText(values.GetValueOrDefault(key))) changed.Add(key);
+            if (value.Length == 0) values.Remove(key);
+            else values[key] = value;
+        }
+        if (segments || changed.Count == 0) return;
+        foreach (var group in SplitConditionDataRows.Describe(settings.Route.SplitRoute))
+            if (group.Rows.Any(row => changed.Contains(row.Key))) values.Remove(group.Id);
+    }
+
     public static bool TryRead(AppSettings settings, IReadOnlyDictionary<string, string>? baseline,
         IEnumerable<(string Key, string Name, string? Text)> rows, bool segments,
         out Dictionary<string, string> values, out string error)
     {
         values = baseline is null ? new(StringComparer.OrdinalIgnoreCase) : new(baseline, StringComparer.OrdinalIgnoreCase);
+        var accepted = new List<(string Key, string? Text)>();
         foreach ((string key, string name, string? text) in rows)
         {
             if (!TryNormalize(text, out string value))
@@ -51,9 +68,9 @@ internal static class ComparisonTimeEditor
                 error = string.Format(Localizer.Get("Invalid time for {0}: {1}", settings), name, value);
                 return false;
             }
-            if (value.Length == 0) values.Remove(key);
-            else values[key] = value;
+            accepted.Add((key, value));
         }
+        StoreDraft(settings, values, accepted, segments);
         if (!segments)
         {
             TimeSpan previous = TimeSpan.Zero;

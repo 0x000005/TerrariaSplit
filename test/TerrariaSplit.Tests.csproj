@@ -16,6 +16,9 @@
     <Using Include="System.IO" />
     <Using Include="System.Net.Http" />
     <Compile Include="Suites\*.cs" />
+    <Compile Include="Support\ClientLifetimeJourney.cs" />
+    <Compile Include="..\src\TerrariaSplit.MemoryBridge.Payload\GameThreadRequest.cs"
+             Link="Support\GameThreadRequest.cs" />
     <Compile Include="Support\WorldGeneration\**\*.cs" />
     <Compile Include="LinuxAutomation\WorldMetadataFixture.cs" />
     <Compile Include="..\src\TerrariaSplit.MemoryBridge.Payload\TerrariaRaceHookContract.cs"

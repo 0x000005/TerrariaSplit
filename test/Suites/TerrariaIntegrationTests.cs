@@ -9,7 +9,6 @@ using TerrariaSplit.Terraria;
 using TerrariaSplit.Terraria.Automation;
 using TerrariaSplit.Terraria.Memory;
 using TerrariaSplit.Terraria.WorldGeneration;
-using TerrariaSplit.Terraria.WorldGeneration.Simulation;
 using TerrariaSplit.MemoryBridge.Payload;
 
 namespace TerrariaSplit.Tests;
@@ -18,10 +17,6 @@ internal static class TerrariaIntegrationTests
 {
     public static IEnumerable<TestCase> All()
     {
-        yield return TestCase.Sync("pyramid seed pre-screen records the opening-side tunnel top", TestSuite.Core, PyramidTunnelTopMeasurement, timeoutSeconds: 30);
-        yield return TestCase.Sync("pyramid coin piles require valid support and world-file frames count only their left half", TestSuite.Core, PyramidCoinPileMeasurement);
-        yield return TestCase.Sync("pyramid pre-screen ignores depth and counts only gold coin piles", TestSuite.Core, PyramidRequirementThresholds);
-        yield return TestCase.Sync("diagnostic world scanner measures the opening-side surface distance", TestSuite.Core, PyramidWorldScannerDepth);
         yield return TestCase.Async("native jungle seed judge preserves protocol and returns seed-only analysis", TestSuite.Native, ResourceJudgeNativeJourney, timeoutSeconds: 90);
         yield return TestCase.Async("native pyramid filters distinguish sandstorm bottle from flying carpet", TestSuite.Native, PyramidItemIdentity, timeoutSeconds: 90);
         yield return TestCase.Sync("resource judge ABI8 rejects legacy and incomplete protocol payloads", TestSuite.Core, ResourceJudgeProtocolV2);
@@ -34,19 +29,15 @@ internal static class TerrariaIntegrationTests
         yield return TestCase.Async("resource judge combines enabled filters into one generation request", TestSuite.Core, ResourceJudgeSingleGeneration);
         yield return TestCase.Async("item distance filters preserve settings and enforce inclusive horizontal limits in ordinary and Race filtering", TestSuite.Core, ItemDistanceFiltering);
         yield return TestCase.Async("resource judge selects requested prefixes and freezes pyramid measurements", TestSuite.Native, ResourceJudgePrefixes, timeoutSeconds: 90);
-        yield return TestCase.Async("resource judge model decisions do not count as candidate failures", TestSuite.Core, ResourceJudgeDecisionPolicy);
+        yield return TestCase.Async("resource judge routes mixed native replies through candidate selection and failure limits", TestSuite.Flow, ResourceJudgeDecisionPolicy);
         yield return TestCase.Async("world seed filter skips a seed when the native call times out", TestSuite.Native, WorldSeedFilterTimeoutJourney, timeoutSeconds: 10);
         yield return TestCase.Async("native jungle seed judge applies its timeout while waiting for a call slot", TestSuite.Core, ResourceJudgeGateTimeoutJourney, timeoutSeconds: 10);
-        yield return TestCase.Sync("world seed filter skips candidate-local native failures", TestSuite.Core, WorldSeedFilterCandidateFailureClassification);
-        yield return TestCase.Async("world seed filter classifies native generation failures as candidate failures", TestSuite.Core, WorldSeedFilterGenerationFailureJourney);
         yield return TestCase.Async("UI seed filtering skips candidate failures and stops after three consecutive failures", TestSuite.Core, UiSeedCandidateFailureJourney, timeoutSeconds: 10);
         yield return TestCase.Async("pyramid generation failure preserves diagnostics and skips candidates", TestSuite.Core, PyramidBoundaryFailureJourney, timeoutSeconds: 30);
         yield return TestCase.Async("world seed filter consumes native route decisions without treating an ordinary miss as generation failure", TestSuite.Native, WorldSeedFilterPartialRouteJourney, timeoutSeconds: 30);
-        yield return TestCase.Sync("race seed filter concurrency uses eighty percent of processors", TestSuite.Core, RaceSeedFilterConcurrency);
         yield return TestCase.Async("background seed filtering uses rounded-up twenty percent concurrency and single-threaded DLL calls", TestSuite.Core, BackgroundSeedFiltering);
         yield return TestCase.Async("random evil filters preserve each candidate evil through generation without enabling dormant Crimson filters", TestSuite.Core, RandomEvilFiltering);
         yield return TestCase.Sync("world pool consumption never removes the installed world copy", TestSuite.Flow, WorldPoolCopyLifecycle);
-        yield return TestCase.Sync("race seed filtering skips isolated candidate failures and preserves the failure circuit", TestSuite.Core, RaceSeedCandidateFailureBatch);
         yield return TestCase.Async("race seed filter evaluates candidate seeds as one parallel batch", TestSuite.Native, RaceSeedFilterBatchJourney, timeoutSeconds: 15);
         yield return TestCase.Async("legacy UI filters only changed visible seeds and stops after three unchanged reads", TestSuite.Flow, VisibleSeedJourney);
         yield return TestCase.Async("race world upload validates, hashes, deduplicates, locates and deletes a Terraria world", TestSuite.Flow, WorldFileTransferJourney);
@@ -375,6 +366,23 @@ internal static class TerrariaIntegrationTests
             RequireCrimsonBetweenDungeonAndSpawn = true
         };
         Check.False(WorldSeedFilterEvaluator.IsEnabledFor(fixedOnly));
+        fixedOnly.WorldEvil = AutoCreateWorldEvil.Corruption;
+        fixedOnly.FixedSeed = "1.1.2.0.123456";
+        fixedOnly.SecretSeeds = "Arachnophobia";
+        var copied = TerrariaCopiedSeedBuilder.Create(fixedOnly);
+        Check.Equal(fixedOnly.FixedSeed, copied.Text);
+        Check.Equal(new TerrariaWorldSeedMetadata("123456", 1, 1, true, 0), copied.Metadata);
+        Check.True(copied.Metadata.MatchesPoolRequest(fixedOnly, "1.4.6.2"));
+        Check.False((copied.Metadata with { SeedText = fixedOnly.FixedSeed }).MatchesPoolRequest(fixedOnly, "1.4.6.2"));
+        string signature = WorldPoolSignature.From(fixedOnly);
+        fixedOnly.FixedSeed = "1.1.2.123456";
+        fixedOnly.WorldSize = AutoCreateWorldSize.Large;
+        Check.Equal(signature, WorldPoolSignature.From(fixedOnly));
+        Check.Equal(copied, TerrariaCopiedSeedBuilder.Create(fixedOnly));
+        fixedOnly.FixedSeed = "2.3.1.0.Arachnophobia|a.b";
+        Check.Equal(new TerrariaWorldSeedMetadata("Arachnophobia|a.b", 2, 3, false, 0),
+            TerrariaCopiedSeedBuilder.Create(fixedOnly).Metadata);
+        Check.False(TerrariaWorldSeedMetadata.TryParseCopied("1.5.1.some.text", out _));
     }
 
     private static void VerifyWindowCoordinateTransform(Rectangle workingArea, IntPtr dpiContext)
@@ -520,7 +528,17 @@ internal static class TerrariaIntegrationTests
 
     private static async Task ResourceJudgeNativeWorldSizes(CancellationToken cancellationToken)
     {
-        var client=new ResourceJudgeNativeClient(ResourceJudgeNativeLibraryLocator.ResolvePath(),TimeSpan.FromSeconds(60));
+        var client = new ResourceJudgeNativeClient(ResourceJudgeNativeLibraryLocator.ResolvePath());
+        using var evaluator = new WorldSeedFilterEvaluator(client, parallelCandidates: true);
+        var accepted = await evaluator.EvaluateAsync(new AutoCreateWorldSettings
+        {
+            WorldSize = AutoCreateWorldSize.Large, WorldDifficulty = AutoCreateWorldDifficulty.Classic,
+            WorldEvil = AutoCreateWorldEvil.Crimson, EnableSeedFiltering = true, EnablePyramidFilter = false,
+            RequireCrimsonBetweenDungeonAndSpawn = false, JungleRouteDepth = AutoCreateJungleRouteDepth.None,
+            HookGemMask = 0, ResourceFilterLifeCrystalMinimum = 1
+        }, "42", TerrariaResourceJudgeVersion.Version1461, cancellationToken);
+        Check.True(accepted.AcceptSeed);
+        Check.Equal(97, accepted.Judge!.PlannedEndPass);
         for(int size=1;size<=3;size++)for(int evil=1;evil<=2;evil++)
         {
             string seed=size==2 && evil==2?"492550619":"540278984";
@@ -728,8 +746,8 @@ internal static class TerrariaIntegrationTests
         using var filter = new WorldPoolSeedFilter(8, client, () => Interlocked.Increment(ref sequence).ToString());
         var batch = await filter.FilterBatchAsync(settings, TerrariaResourceJudgeVersion.Version1458, cancellationToken);
         Check.Equal(2, maximumActive);
-        Check.True(batch.Failure is null);
-        Check.Sequence(["2"], batch.AcceptedSeeds.Select(candidate => candidate.SeedText));
+        Check.True(batch.Available);
+        Check.Sequence(["2"], batch.Accepted.Select(candidate => candidate.SeedText));
         using var cancelled = new CancellationTokenSource();
         cancelled.Cancel();
         await Check.ThrowsAsync<OperationCanceledException>(() => filter.FilterBatchAsync(settings,
@@ -740,10 +758,14 @@ internal static class TerrariaIntegrationTests
             CreateFilterJudgeResult(seed, id, ResourceJudgeStatus.GenerationFailed),
             TimeSpan.FromSeconds(1), new SemaphoreSlim(2, 2));
         using var failingFilter = new WorldPoolSeedFilter(8, failingClient, () => "1");
-        Check.True((await failingFilter.FilterBatchAsync(settings, TerrariaResourceJudgeVersion.Version1458, cancellationToken)).Failure is null);
-        Check.True((await failingFilter.FilterBatchAsync(settings, TerrariaResourceJudgeVersion.Version1458, cancellationToken)).Failure is not null);
-        failingFilter.Reset();
-        Check.True((await failingFilter.FilterBatchAsync(settings, TerrariaResourceJudgeVersion.Version1458, cancellationToken)).Failure is null);
+        var first = await failingFilter.FilterBatchAsync(settings, TerrariaResourceJudgeVersion.Version1458, cancellationToken);
+        Check.True(first.Available);
+        Check.Equal(2, first.ConsecutiveCandidateFailures);
+        var second = await failingFilter.FilterBatchAsync(settings, TerrariaResourceJudgeVersion.Version1458, cancellationToken,
+            first.ConsecutiveCandidateFailures);
+        Check.False(second.Available);
+        Check.Equal(3, second.ConsecutiveCandidateFailures);
+        Check.True((await failingFilter.FilterBatchAsync(settings, TerrariaResourceJudgeVersion.Version1458, cancellationToken)).Available);
     }
 
     private static async Task RandomEvilFiltering(CancellationToken token)
@@ -789,9 +811,9 @@ internal static class TerrariaIntegrationTests
         int sequence = 0, evilDraws = 0;
         using var filter = new WorldPoolSeedFilter(8, client, () => (++sequence).ToString(), () => ++evilDraws);
         var batch = await filter.FilterBatchAsync(settings, TerrariaResourceJudgeVersion.Version1458, token);
-        Check.True(batch.Failure is null); Check.Equal(2, batch.AcceptedSeeds.Count);
+        Check.True(batch.Available); Check.Equal(2, batch.Accepted.Count);
         Check.Equal(2, evilDraws);
-        foreach (WorldPoolSeedCandidate candidate in batch.AcceptedSeeds)
+        foreach (WorldPoolSeedCandidate candidate in batch.Accepted)
         {
             AutoCreateWorldSettings generation = candidate.GenerationSettings(settings);
             ResourceJudgeRequirements requirements = WorldSeedFilterEvaluator.RequestedRequirements(generation);
@@ -979,6 +1001,35 @@ internal static class TerrariaIntegrationTests
 
     private static async Task ResourceJudgeDecisionPolicy(CancellationToken cancellationToken)
     {
+        var native = new ResourceJudgeNativeClient((seed, _, id, _, _) =>
+            CreateFilterJudgeResult(seed, id, seed switch
+            {
+                "1" => ResourceJudgeStatus.InvalidSeed,
+                "2" => ResourceJudgeStatus.SpecialSeedUnsupported,
+                "3" => ResourceJudgeStatus.GenerationFailed,
+                "4" => ResourceJudgeStatus.InvalidRequest,
+                _ => ResourceJudgeStatus.Complete
+            }), TimeSpan.FromSeconds(2), new SemaphoreSlim(2, 2));
+        using var batchEngine = new WorldSeedFilterEvaluator(native, parallelCandidates: true);
+        async Task<TerrariaRaceSeedFilterBatchResult> Screen(int prior, params string[] seeds)
+        {
+            var predictions = await batchEngine.EvaluateBatchAsync(CandidateFailureSettings(), seeds,
+                TerrariaResourceJudgeVersion.Version1461, cancellationToken);
+            return TerrariaRaceSeedFilterBatchResult.Classify(seeds, predictions, prior);
+        }
+        var accepted = await Screen(2, "1", "3", "2", "3", "5");
+        Check.False(accepted.HasFatalError);
+        Check.Equal("5", accepted.AcceptedCandidates.Single().SeedText);
+        Check.Equal(4, accepted.AcceptedCandidates.Single().BatchIndex);
+        var stopped = await Screen(1, "3", "3", "5");
+        Check.True(stopped.HasFatalError);
+        Check.True(stopped.FatalError.Contains("3 consecutive candidate generation failures", StringComparison.Ordinal));
+        Check.Equal(0, stopped.AcceptedCandidates.Count);
+        var invalid = await Screen(0, "5", "4");
+        Check.True(invalid.HasFatalError);
+        Check.True(invalid.FatalError.Contains("InvalidRequest", StringComparison.Ordinal));
+        Check.Equal(0, invalid.AcceptedCandidates.Count);
+
         foreach (var decision in Enum.GetValues<ResourceJudgeDecision>())
         {
             var client = new ResourceJudgeNativeClient((seed, _, id, _, _) =>
@@ -1034,27 +1085,11 @@ internal static class TerrariaIntegrationTests
 
         Check.True(prediction.CanUsePrediction);
         Check.False(prediction.AcceptSeed);
+        Check.True(prediction.IsCandidateFailure);
+        Check.True(WorldSeedFilterFailurePolicy.ShouldStop(WorldSeedFilterFailurePolicy.Advance(2, prediction)));
         Check.True(prediction.Detail.Contains(
             "transient failure; skip seed",
             StringComparison.Ordinal));
-    }
-
-    private static void WorldSeedFilterCandidateFailureClassification()
-    {
-        Check.True(WorldSeedFilterEvaluator.IsCandidateRejection(
-            ResourceJudgeStatus.InvalidSeed));
-        Check.True(WorldSeedFilterEvaluator.IsCandidateRejection(
-            ResourceJudgeStatus.SpecialSeedUnsupported));
-        Check.False(WorldSeedFilterEvaluator.IsCandidateRejection(
-            ResourceJudgeStatus.GenerationFailed));
-        Check.True(WorldSeedFilterEvaluator.IsCandidateFailure(
-            ResourceJudgeStatus.GenerationFailed));
-        Check.False(WorldSeedFilterEvaluator.IsCandidateFailure(
-            ResourceJudgeStatus.InvalidRequest));
-        Check.False(WorldSeedFilterEvaluator.IsCandidateRejection(
-            ResourceJudgeStatus.InvalidRequest));
-        Check.False(WorldSeedFilterEvaluator.IsCandidateRejection(
-            ResourceJudgeStatus.Complete));
     }
 
     private static async Task ResourceJudgeGateTimeoutJourney(CancellationToken cancellationToken)
@@ -1090,48 +1125,6 @@ internal static class TerrariaIntegrationTests
         }
     }
 
-    private static async Task WorldSeedFilterGenerationFailureJourney(
-        CancellationToken cancellationToken)
-    {
-        var gate = new SemaphoreSlim(1, 1);
-        var nativeClient = new ResourceJudgeNativeClient(
-            (seedText, _, requestId, _, _) => CreateFilterJudgeResult(seedText, requestId, ResourceJudgeStatus.GenerationFailed)
-                with { Detail = "native generation failed" },
-            TimeSpan.FromSeconds(1),
-            gate);
-        using var evaluator = new WorldSeedFilterEvaluator(
-            nativeClient: nativeClient);
-        var settings = new AutoCreateWorldSettings
-        {
-            EnableSeedFiltering = true,
-            EnablePyramidFilter = false,
-            WorldSize = AutoCreateWorldSize.Small,
-            WorldDifficulty = AutoCreateWorldDifficulty.Classic,
-            WorldEvil = AutoCreateWorldEvil.Crimson,
-            JungleRouteDepth = AutoCreateJungleRouteDepth.Medium
-        };
-
-        WorldSeedFilterPrediction prediction = await evaluator.EvaluateAsync(
-            settings,
-            "12345",
-            TerrariaResourceJudgeVersion.Version1458,
-            cancellationToken);
-
-        Check.True(prediction.CanUsePrediction);
-        Check.False(prediction.IsFatal);
-        Check.False(prediction.AcceptSeed);
-        Check.True(prediction.IsCandidateFailure);
-        Check.Equal(
-            WorldSeedFilterPredictionKind.CandidateFailure,
-            prediction.Kind);
-        Check.True(prediction.Detail.Contains(
-            nameof(ResourceJudgeStatus.GenerationFailed),
-            StringComparison.Ordinal));
-        Check.True(prediction.Detail.Contains(
-            "seed=12345, mode=Classic",
-            StringComparison.Ordinal));
-    }
-
     private static async Task PyramidBoundaryFailureJourney(CancellationToken cancellationToken)
     {
         var settings = new AutoCreateWorldSettings
@@ -1164,19 +1157,7 @@ internal static class TerrariaIntegrationTests
         Check.True(prediction.Judge is not null);
         Check.Equal(1, nativeCalls);
 
-        int failures = WorldSeedFilterFailurePolicy.Advance(0, prediction);
-        Check.False(WorldSeedFilterFailurePolicy.ShouldStop(failures));
-        failures = WorldSeedFilterFailurePolicy.Advance(failures, prediction);
-        Check.False(WorldSeedFilterFailurePolicy.ShouldStop(failures));
-        failures = WorldSeedFilterFailurePolicy.Advance(failures, prediction);
-        Check.True(WorldSeedFilterFailurePolicy.ShouldStop(failures));
-        Check.True(WorldSeedFilterFailurePolicy.FormatLimitReached(failures, prediction)
-            .Contains(prediction.Detail, StringComparison.Ordinal));
-        WorldSeedFilterPrediction nativeFailure = await evaluator.EvaluateAsync(
-            settings, "540278984", TerrariaResourceJudgeVersion.Version1458, cancellationToken);
-        Check.True(nativeFailure.IsCandidateFailure);
-        Check.True(nativeFailure.Detail.Contains("injected generation failure", StringComparison.Ordinal));
-        Check.Equal(2, nativeCalls);
+        Check.True(prediction.Detail.Contains("mode=Master", StringComparison.Ordinal));
     }
 
     private static async Task UiSeedCandidateFailureJourney(
@@ -1275,15 +1256,6 @@ internal static class TerrariaIntegrationTests
         Check.Equal(prediction.Judge!.Decision == ResourceJudgeDecision.Accepted, prediction.AcceptSeed);
     }
 
-    private static void RaceSeedFilterConcurrency()
-    {
-        Check.Equal(1, TerrariaRaceWorldGenerationService.CalculateSeedFilterConcurrency(1));
-        Check.Equal(1, TerrariaRaceWorldGenerationService.CalculateSeedFilterConcurrency(2));
-        Check.Equal(3, TerrariaRaceWorldGenerationService.CalculateSeedFilterConcurrency(4));
-        Check.Equal(6, TerrariaRaceWorldGenerationService.CalculateSeedFilterConcurrency(8));
-        Check.Equal(12, TerrariaRaceWorldGenerationService.CalculateSeedFilterConcurrency(16));
-    }
-
     private static async Task RaceSeedFilterBatchJourney(CancellationToken cancellationToken)
     {
         _ = ResourceJudgeNativeLibraryLocator.ResolvePath();
@@ -1353,182 +1325,6 @@ internal static class TerrariaIntegrationTests
         var failed = await loop.RunAsync(settings, TerrariaMenuProfile.Legacy1449, unchanged, unchanged, cancellationToken);
         Check.Equal(VisibleSeedLoopStatus.SeedReadFailed, failed.Status);
         Check.Equal(3, failed.Attempts);
-    }
-
-    private static void PyramidCoinPileMeasurement()
-    {
-        var metadata = new WorldSeedMetadata("1", SizeCode: 1, DifficultyCode: 0, HasCrimson: true, SpecialSeedMask: 0);
-        var state = new WorldGenState(WorldOptions.FromMetadata(metadata));
-        const int x = 100;
-        const int y = 100;
-        state.Tiles[x, y + 1].SetType(TerrariaSplit.Terraria.WorldGeneration.Simulation.TileIds.SandstoneBrick);
-        state.Tiles[x + 1, y + 1].SetType(TerrariaSplit.Terraria.WorldGeneration.Simulation.TileIds.SandstoneBrick);
-
-        Check.True(PyramidsPassReplica.TryPlacePyramidCoinPile(state, x, y, pileStyle: 16, out PyramidCoinPile pile));
-        Check.Equal(PyramidCoinPileKind.Copper, pile.Kind);
-        Check.False(PyramidsPassReplica.TryPlacePyramidCoinPile(state, x + 1, y, pileStyle: 18, out _));
-
-        Check.True(PyramidCoinPileFrameClassifier.TryClassify(185, 576, 18, out PyramidCoinPileKind copper));
-        Check.Equal(PyramidCoinPileKind.Copper, copper);
-        Check.True(PyramidCoinPileFrameClassifier.TryClassify(185, 612, 18, out PyramidCoinPileKind silver));
-        Check.Equal(PyramidCoinPileKind.Silver, silver);
-        Check.True(PyramidCoinPileFrameClassifier.TryClassify(185, 648, 18, out PyramidCoinPileKind gold));
-        Check.Equal(PyramidCoinPileKind.Gold, gold);
-        Check.False(PyramidCoinPileFrameClassifier.TryClassify(185, 594, 18, out _));
-        Check.False(PyramidCoinPileFrameClassifier.TryClassify(185, 576, 0, out _));
-        Check.False(PyramidCoinPileFrameClassifier.TryClassify(186, 576, 18, out _));
-    }
-
-    private static void PyramidRequirementThresholds()
-    {
-        foreach (int maximum in new[] { 30, 20, 10 })
-        {
-            Check.True(AutoCreatePyramidFilterDepth.Matches(maximum, maximum));
-            Check.False(AutoCreatePyramidFilterDepth.Matches(maximum + 1, maximum));
-            Check.False(AutoCreatePyramidFilterDepth.Matches(-1, maximum));
-        }
-        Check.True(AutoCreatePyramidFilterDepth.Matches(0, AutoCreatePyramidFilterDepth.OpenAir));
-        Check.False(AutoCreatePyramidFilterDepth.Matches(1, AutoCreatePyramidFilterDepth.OpenAir));
-        Check.False(AutoCreatePyramidFilterDepth.Matches(2, AutoCreatePyramidFilterDepth.OpenAir));
-        Check.False(AutoCreatePyramidFilterDepth.Matches(-1, AutoCreatePyramidFilterDepth.OpenAir));
-        Check.Equal(-1, AutoCreatePyramidFilterDepth.NativeMaximum(AutoCreatePyramidFilterDepth.OpenAir));
-        Check.Equal(0, AutoCreatePyramidFilterDepth.NativeMaximum(0));
-        Check.True(AutoCreatePyramidCoinPileMinimum.Matches(3, 3));
-        Check.False(AutoCreatePyramidCoinPileMinimum.Matches(2, 3));
-        Check.True(AutoCreatePyramidCoinPileMinimum.Matches(4, 4));
-        Check.False(AutoCreatePyramidCoinPileMinimum.Matches(3, 4));
-
-        PyramidChest itemOnly = CreateChest(
-            30,
-            coinPileCount: 1,
-            TerrariaSplit.Terraria.WorldGeneration.PyramidChestItemNames.SandstormInABottle);
-        PyramidChest coinsOnly = CreateChest(
-            30,
-            coinPileCount: 3,
-            TerrariaSplit.Terraria.WorldGeneration.PyramidChestItemNames.FlyingCarpet);
-        Check.False(new[] { itemOnly, coinsOnly }.Any(chest =>
-            PyramidSeedPreScreen.MatchesRequirements(
-                chest,
-                AutoCreatePyramidFilterItem.SandstormInABottleMask,
-                coinPileMinimum: 3)));
-
-        PyramidChest matching = CreateChest(
-            tunnelSurfaceDistance: 6,
-            coinPileCount: 3,
-            TerrariaSplit.Terraria.WorldGeneration.PyramidChestItemNames.SandstormInABottle);
-        Check.True(PyramidSeedPreScreen.MatchesRequirements(
-            matching,
-            AutoCreatePyramidFilterItem.SandstormInABottleMask,
-            coinPileMinimum: 3));
-        Check.False(PyramidSeedPreScreen.MatchesRequirements(
-            matching with
-            {
-                CoinPiles =
-                [
-                    new PyramidCoinPile(0, 0, PyramidCoinPileKind.Copper),
-                    new PyramidCoinPile(1, 0, PyramidCoinPileKind.Silver),
-                    new PyramidCoinPile(2, 0, PyramidCoinPileKind.Copper)
-                ]
-            },
-            AutoCreatePyramidFilterItem.SandstormInABottleMask,
-            coinPileMinimum: 1));
-        Check.True(PyramidSeedPreScreen.MatchesRequirements(
-            matching with { TunnelSurfaceDistance = 36 },
-            AutoCreatePyramidFilterItem.SandstormInABottleMask,
-            coinPileMinimum: 3));
-
-        static PyramidChest CreateChest(
-            int tunnelSurfaceDistance,
-            int coinPileCount,
-            int itemType)
-        {
-            PyramidCoinPile[] coinPiles = Enumerable.Range(0, coinPileCount)
-                .Select(index => new PyramidCoinPile(index, 0, PyramidCoinPileKind.Gold))
-                .ToArray();
-            return new PyramidChest(
-                X: 100,
-                Y: 100,
-                Items: [new TerrariaSplit.Terraria.WorldGeneration.PyramidChestItem(0, itemType, 1, 0)],
-                CoinPiles: coinPiles,
-                TunnelTopX: 100,
-                TunnelTopY: 50,
-                TunnelOpeningSide: 1,
-                TunnelSurfaceDistance: tunnelSurfaceDistance,
-                CandidateIndex: 0,
-                CandidateSourceIndex: 0,
-                CandidateScanY: 40,
-                CandidateSandDepth: 0,
-                CandidateSandSpan: 0,
-                CandidateActiveDepth: 0);
-        }
-    }
-
-    private static void PyramidWorldScannerDepth()
-    {
-        using var directory = new TestDirectory();
-        string leftPath = directory.Combine("left-depth-35.wld");
-        string rightPath = directory.Combine("right-depth-36.wld");
-        File.WriteAllBytes(leftPath, CreatePyramidPostFilterWorld(openingSide: -1, surfaceDistance: 35));
-        File.WriteAllBytes(rightPath, CreatePyramidPostFilterWorld(openingSide: 1, surfaceDistance: 36));
-
-        var scanner = new TerrariaWorldFilePyramidScanner();
-        Check.True(scanner.TryScanCandidateItemChests(
-            leftPath,
-            AutoCreateWorldSize.Small,
-            AutoCreatePyramidFilterItem.SandstormInABottleMask,
-            out PyramidChestScanResult leftScan,
-            out _,
-            out _));
-        Check.Equal(1, leftScan.Chests.Count);
-        Check.Equal(-1, leftScan.Chests[0].TunnelOpeningSide);
-        Check.Equal(35, leftScan.Chests[0].TunnelSurfaceDistance);
-
-        Check.True(scanner.TryScanCandidateItemChests(
-            rightPath,
-            AutoCreateWorldSize.Small,
-            AutoCreatePyramidFilterItem.SandstormInABottleMask,
-            out PyramidChestScanResult rightScan,
-            out _,
-            out _));
-        Check.Equal(1, rightScan.Chests.Count);
-        Check.Equal(1, rightScan.Chests[0].TunnelOpeningSide);
-        Check.Equal(36, rightScan.Chests[0].TunnelSurfaceDistance);
-
-    }
-
-    private static void PyramidTunnelTopMeasurement()
-    {
-        (string Seed, int X, int Y, int OpeningSide, int SurfaceDistance)[] samples =
-        [
-            ("1253175960", 2558, 301, 1, 23),
-            ("1909291907", 1673, 251, -1, 23),
-            ("251460947", 2612, 302, 1, 32),
-            ("732094897", 1665, 286, -1, 1),
-            ("152392711", 1782, 257, -1, 19),
-            ("468249785", 2446, 262, 1, 28),
-            ("2118316111", 1641, 306, 1, 8),
-            ("1165828267", 2606, 299, 1, 19),
-            ("1017563744", 2554, 322, 1, 18),
-            ("1182504360", 2504, 282, 1, 13),
-        ];
-
-        foreach ((string seed, int expectedX, int expectedY, int expectedOpeningSide, int expectedSurfaceDistance) in samples)
-        {
-            var metadata = new WorldSeedMetadata(seed, SizeCode: 1, DifficultyCode: 0, HasCrimson: true, SpecialSeedMask: 0);
-            StageOneReplicaResult result = new StageOneReplicaSimulator().Generate(metadata, TerrariaWorldGenerationVersion.Modern1458);
-            Check.True(result.IsComplete);
-            PyramidChestSet targetChests = result.State.ScanTargetPyramidChests();
-            Check.Equal(1, targetChests.Chests.Count);
-            PyramidChest chest = targetChests.Chests[0];
-            PyramidCandidate candidate = result.State.PyramidCandidates[chest.CandidateIndex];
-
-            Check.Equal(expectedX, chest.TunnelTopX);
-            Check.Equal(expectedY, chest.TunnelTopY);
-            Check.Equal(expectedOpeningSide, chest.TunnelOpeningSide);
-            Check.Equal(expectedSurfaceDistance, chest.TunnelSurfaceDistance);
-            Check.Equal(expectedOpeningSide, Math.Sign(chest.TunnelTopX - candidate.X));
-            Check.False(result.State.Tiles[chest.TunnelTopX, chest.TunnelTopY].Active);
-        }
     }
 
     private static async Task WorldFileTransferJourney(CancellationToken cancellationToken)
@@ -1729,40 +1525,6 @@ internal static class TerrariaIntegrationTests
         }
     }
 
-    private static void RaceSeedCandidateFailureBatch()
-    {
-        WorldSeedFilterPrediction failed =
-            WorldSeedFilterPrediction.CandidateFailure(
-                "seed judge status GenerationFailed; seed=100, mode=Classic: pass 34 (Beaches): failed",
-                judge: null);
-        WorldSeedFilterPrediction accepted =
-            WorldSeedFilterPrediction.Accepted(
-                "accepted",
-                judge: null);
-        TerrariaRaceSeedFilterBatchResult mixed =
-            TerrariaRaceSeedFilterBatchResult.Classify(["100", "200"], [failed, accepted]);
-
-        Check.False(mixed.HasFatalError);
-        Check.Equal(1, mixed.AcceptedCandidates.Count);
-        Check.Equal("200", mixed.AcceptedCandidates[0].SeedText);
-        Check.Equal(1, mixed.AcceptedCandidates[0].BatchIndex);
-        Check.Equal(0, mixed.ConsecutiveCandidateFailures);
-        var fatal = TerrariaRaceSeedFilterBatchResult.Classify(["100", "200"],
-            [accepted, WorldSeedFilterPrediction.Unavailable("native unavailable")]);
-        Check.True(fatal.HasFatalError);
-        Check.Equal("native unavailable", fatal.FatalError);
-        Check.Equal(0, fatal.AcceptedCandidates.Count);
-
-        TerrariaRaceSeedFilterBatchResult threshold =
-            TerrariaRaceSeedFilterBatchResult.Classify(["300"], [failed], initialConsecutiveCandidateFailures: 2);
-
-        Check.True(threshold.HasFatalError);
-        Check.Equal(3, threshold.ConsecutiveCandidateFailures);
-        Check.True(threshold.FatalError.Contains(
-            "3 consecutive candidate generation failures",
-            StringComparison.Ordinal));
-    }
-
     private class RaceUiElement
     {
         public float Left = 0f;
@@ -1871,233 +1633,4 @@ internal static class TerrariaIntegrationTests
         return stream.ToArray();
     }
 
-    private static byte[] CreatePyramidPostFilterWorld(int openingSide, int surfaceDistance)
-    {
-        const int version = 279;
-        const int importanceCount = 753;
-        const int width = 420;
-        const int height = 420;
-        const int centerX = 210;
-        const int chestY = 130;
-        const int surfaceY = 84;
-        int tunnelTopY = surfaceY + surfaceDistance;
-        var active = new bool[width, height];
-        var type = new byte[width, height];
-        var wall = new byte[width, height];
-
-        for (int x = 0; x < width; x++)
-        {
-            for (int y = surfaceY; y < height; y++)
-            {
-                active[x, y] = true;
-                type[x, y] = 53;
-            }
-        }
-
-        for (int y = 70; y <= 210; y++)
-        {
-            int halfWidth = y - 69;
-            for (int x = Math.Max(0, centerX - halfWidth); x <= Math.Min(width - 1, centerX + halfWidth); x++)
-            {
-                active[x, y] = true;
-                type[x, y] = 151;
-                wall[x, y] = 34;
-            }
-        }
-
-        int normalizedSide = openingSide < 0 ? -1 : 1;
-        int outerX = centerX + normalizedSide * 30;
-        int innerX = centerX + normalizedSide * 10;
-        for (int x = Math.Min(outerX, innerX); x <= Math.Max(outerX, innerX); x++)
-        {
-            for (int y = tunnelTopY; y <= tunnelTopY + 5; y++)
-            {
-                ClearWithPyramidWall(x, y);
-            }
-        }
-
-        int pathLength = chestY - tunnelTopY;
-        for (int y = tunnelTopY; y <= chestY + 6; y++)
-        {
-            double progress = Math.Clamp((y - tunnelTopY) / (double)Math.Max(1, pathLength), 0d, 1d);
-            int pathX = (int)Math.Round(innerX + (centerX - innerX) * progress);
-            for (int x = pathX - 3; x <= pathX + 3; x++)
-            {
-                ClearWithPyramidWall(x, y);
-            }
-        }
-
-        for (int x = centerX - 15; x <= centerX + 15; x++)
-        {
-            for (int y = chestY - 10; y <= chestY + 10; y++)
-            {
-                ClearWithPyramidWall(x, y);
-            }
-        }
-
-        using var stream = new MemoryStream();
-        using var writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true);
-        writer.Write(version);
-        writer.Write(0x026369676F6C6572UL);
-        writer.Write((uint)0);
-        writer.Write((ulong)0);
-        writer.Write((short)3);
-        long pointersPosition = stream.Position;
-        writer.Write(0);
-        writer.Write(0);
-        writer.Write(0);
-        writer.Write((ushort)importanceCount);
-        writer.Write(new byte[(importanceCount + 7) / 8]);
-
-        int headerOffset = checked((int)stream.Position);
-        writer.Write("pyramid-post-filter-world");
-        writer.Write("12345");
-        writer.Write((ulong)version);
-        writer.Write(Guid.Empty.ToByteArray());
-        writer.Write(12345);
-        writer.Write(0);
-        writer.Write(width * 16);
-        writer.Write(0);
-        writer.Write(height * 16);
-        writer.Write(height);
-        writer.Write(width);
-        writer.Write(0);
-        for (int index = 0; index < 8; index++) writer.Write(false);
-        writer.Write(DateTime.UnixEpoch.ToBinary());
-        writer.Write((byte)0);
-        for (int index = 0; index < 17; index++) writer.Write(0);
-        writer.Write(centerX);
-        writer.Write(120);
-        writer.Write(120d);
-        writer.Write(250d);
-        writer.Write(0d);
-        writer.Write(true);
-        writer.Write(0);
-        writer.Write(false);
-        writer.Write(false);
-        writer.Write(40);
-        writer.Write(120);
-        writer.Write(true);
-
-        int tileOffset = checked((int)stream.Position);
-        for (int x = 0; x < width; x++)
-        {
-            for (int y = 0; y < height; y++)
-            {
-                byte header = 0;
-                if (active[x, y]) header |= 2;
-                if (wall[x, y] != 0) header |= 4;
-                writer.Write(header);
-                if (active[x, y]) writer.Write(type[x, y]);
-                if (wall[x, y] != 0) writer.Write(wall[x, y]);
-            }
-        }
-
-        int chestOffset = checked((int)stream.Position);
-        writer.Write((short)1);
-        writer.Write((short)40);
-        writer.Write(centerX);
-        writer.Write(chestY);
-        writer.Write(string.Empty);
-        writer.Write((short)1);
-        writer.Write(TerrariaSplit.Terraria.Automation.PyramidChestItemNames.SandstormInABottle);
-        writer.Write((byte)0);
-        for (int slot = 1; slot < 40; slot++) writer.Write((short)0);
-
-        long end = stream.Position;
-        stream.Position = pointersPosition;
-        writer.Write(headerOffset);
-        writer.Write(tileOffset);
-        writer.Write(chestOffset);
-        stream.Position = end;
-        return stream.ToArray();
-
-        void ClearWithPyramidWall(int x, int y)
-        {
-            active[x, y] = false;
-            type[x, y] = 0;
-            wall[x, y] = 34;
-        }
-    }
-
-    private static byte[] CreatePostFilterWorld(
-        int width,
-        int height,
-        int spawnTileX,
-        int dungeonTileX,
-        int crimsonTileX)
-    {
-        const int version = 279;
-        const int importanceCount = 753;
-        using var stream = new MemoryStream();
-        using var writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true);
-        writer.Write(version);
-        writer.Write(0x026369676F6C6572UL);
-        writer.Write((uint)0);
-        writer.Write((ulong)0);
-        writer.Write((short)3);
-        long pointersPosition = stream.Position;
-        writer.Write(0);
-        writer.Write(0);
-        writer.Write(0);
-        writer.Write((ushort)importanceCount);
-        writer.Write(new byte[(importanceCount + 7) / 8]);
-
-        int headerOffset = checked((int)stream.Position);
-        writer.Write("post-filter-world");
-        writer.Write("12345");
-        writer.Write((ulong)version);
-        writer.Write(Guid.Empty.ToByteArray());
-        writer.Write(12345);
-        writer.Write(0);
-        writer.Write(width * 16);
-        writer.Write(0);
-        writer.Write(height * 16);
-        writer.Write(height);
-        writer.Write(width);
-        writer.Write(0); // classic
-        for (int index = 0; index < 8; index++) writer.Write(false);
-        writer.Write(DateTime.UnixEpoch.ToBinary());
-        writer.Write((byte)0);
-        for (int index = 0; index < 17; index++) writer.Write(0);
-        writer.Write(spawnTileX);
-        writer.Write(250);  // spawn y
-        writer.Write(300d);
-        writer.Write(500d);
-        writer.Write(0d);
-        writer.Write(true);
-        writer.Write(0);
-        writer.Write(false);
-        writer.Write(false);
-        writer.Write(dungeonTileX);
-        writer.Write(250); // dungeon y
-        writer.Write(true);
-
-        int tileOffset = checked((int)stream.Position);
-        for (int x = 0; x < width; x++)
-        {
-            if (x == crimsonTileX)
-            {
-                writer.Write((byte)0x82); // active tile, Int16 RLE
-                writer.Write((byte)203);  // Crimstone
-                writer.Write((short)(height - 1));
-            }
-            else
-            {
-                writer.Write((byte)0x80); // empty tile, Int16 RLE
-                writer.Write((short)(height - 1));
-            }
-        }
-
-        int chestOffset = checked((int)stream.Position);
-        writer.Write((short)0);
-        writer.Write((short)40);
-        long end = stream.Position;
-        stream.Position = pointersPosition;
-        writer.Write(headerOffset);
-        writer.Write(tileOffset);
-        writer.Write(chestOffset);
-        stream.Position = end;
-        return stream.ToArray();
-    }
 }

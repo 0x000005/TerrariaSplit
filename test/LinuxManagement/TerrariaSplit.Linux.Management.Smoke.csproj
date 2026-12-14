@@ -4,6 +4,7 @@
     <TargetFramework>net10.0</TargetFramework>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../Support/ClientLifetimeJourney.cs" />
     <ProjectReference Include="../../src/TerrariaSplit.Desktop/TerrariaSplit.Desktop.csproj" />
   </ItemGroup>
 </Project>

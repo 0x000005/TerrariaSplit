@@ -7,20 +7,21 @@ internal sealed class WindowsRaceWorldFileWorkspace(ILogger logger, TimeProvider
 {
     public override StringComparison PathComparison => StringComparison.OrdinalIgnoreCase;
 
-    protected override string CreateWorldPath(string stem) =>
-        GetUniqueWorldPath(GetWorldsDirectory(), SanitizeFileStem(stem));
+    protected override async ValueTask<string> CreateWorldPathAsync(string stem, CancellationToken token) =>
+        GetUniqueWorldPath(await TerrariaSavePaths.GetRaceWorldDirectoryAsync(token).ConfigureAwait(false), SanitizeFileStem(stem));
 
-    protected override string PrepareValidWorldForUpload(string sourcePath, DateTimeOffset timestamp)
+    protected override async ValueTask<string> PrepareValidWorldForUploadAsync(string sourcePath, DateTimeOffset timestamp, CancellationToken token)
     {
-
+        string directory = await TerrariaSavePaths.GetRaceWorldDirectoryAsync(token).ConfigureAwait(false);
+        sourcePath = Path.GetFullPath(sourcePath);
         string sourceStem = Path.GetFileNameWithoutExtension(sourcePath);
-        if (IsRaceWorldStem(sourceStem))
+        if (IsRaceWorldStem(sourceStem) && string.Equals(Path.GetDirectoryName(sourcePath), directory, PathComparison))
         {
             return sourcePath;
         }
 
         string stem = CreateWorldStem(timestamp);
-        string targetPath = GetUniqueWorldPath(GetWorldsDirectory(), stem);
+        string targetPath = GetUniqueWorldPath(directory, stem);
         File.Copy(sourcePath, targetPath, overwrite: false);
         CopyFileIfPresent(sourcePath + ".bak", targetPath + ".bak");
         return targetPath;
@@ -47,13 +48,6 @@ internal sealed class WindowsRaceWorldFileWorkspace(ILogger logger, TimeProvider
     public override bool Exists(string? worldPath)
     {
         return !string.IsNullOrWhiteSpace(worldPath) && File.Exists(worldPath);
-    }
-
-    private static string GetWorldsDirectory()
-    {
-        string worldsDirectory = Path.Combine(TerrariaSavePaths.SaveRoot(), "Worlds");
-        Directory.CreateDirectory(worldsDirectory);
-        return worldsDirectory;
     }
 
     private string GetUniqueWorldPath(string directory, string stem)

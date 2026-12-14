@@ -180,6 +180,7 @@ internal static class UpdateFlowTests
                     else if (mode == "exit") Check.Throws<InvalidOperationException>(Install);
                     else if (mode == "timeout") Check.Throws<TimeoutException>(Install);
                     else Install();
+                    if (owned is not null) Check.Equal(mode == "ready", ProcessLivenessProbe.IsRunning(owned.Id));
                     Check.Equal(mode == "ready", startup.IsCommitted());
                     Check.Equal(mode == "ready" ? "new" : "old", File.ReadAllText(Path.Combine(target, "TerrariaSplit.exe")));
                     Check.Equal(mode == "ready", File.Exists(Path.Combine(target, "Assets", "current.txt")));

@@ -11,6 +11,7 @@ internal static class ModernMenuTests
 {
     public static IEnumerable<TestCase> All()
     {
+        yield return TestCase.Sync("partial NPC reads do not turn pre-existing NPCs into new arrivals", TestSuite.Flow, NpcObservationJourney);
         yield return TestCase.Async("1458 menus acknowledge down and release and wait for target readiness", TestSuite.Core, ClickJourney);
         yield return TestCase.Async("invalid player template stops creation before game discovery and save cleanup", TestSuite.Core, PlayerTemplateJourney);
         yield return TestCase.Async("1458 menus acknowledge moved UI objects and completed mouse-down callbacks without repeating clicks", TestSuite.Core, MovedClickJourney);
@@ -25,7 +26,6 @@ internal static class ModernMenuTests
         yield return TestCase.Async("1458 Unicode input stops on cancellation focus loss and wrong text without retrying", TestSuite.Core, TextFailureJourney);
         yield return TestCase.Async("1458 menu waits diagnose unknown states instead of advancing", TestSuite.Core, UnknownJourney);
         yield return TestCase.Sync("1458 menu reader validates layouts and reads state without injection", TestSuite.Core, MemoryJourney);
-        yield return TestCase.Sync("state-driven menu version boundary keeps 1449 delays", TestSuite.Core, VersionBoundary);
         yield return TestCase.Async("1458 shared runtime cache merges initialization and refreshes safely across process restarts", TestSuite.Core, LayoutCacheJourney);
         yield return TestCase.Async("1458 shared runtime cache retries failed probes without poisoning later runs", TestSuite.Core, FailedLayoutJourney);
         yield return TestCase.Async("1458 cold startup waits without caching partial layouts and refreshes invalid metadata", TestSuite.Core, ColdStartupJourney);
@@ -525,19 +525,6 @@ internal static class ModernMenuTests
         Check.Equal(1, observer.Initializations);
     }
 
-    private static void VersionBoundary()
-    {
-        Check.True(TerrariaMenuObserver.IsSupported("1.4.5.8"));
-        Check.False(TerrariaMenuObserver.IsSupported("1.4.4.9"));
-        Check.True(TerrariaMenuObserver.IsSupported("1.4.5.7"));
-        Check.True(TerrariaMenuObserver.IsSupported("1.4.6"));
-        Check.False(TerrariaMenuObserver.IsSupported(null));
-        var context = new TerrariaAutomationContext("legacy");
-        context.ConfigureTiming(new AutoCreateWorldSettings { ClickFocusDelayMilliseconds = 73, InputPressDurationMilliseconds = 89 });
-        Check.True(context.ModernMenu is null); Check.Equal(73, context.Window.ClickFocusDelayMilliseconds);
-        Check.Equal(89, context.Window.InputPressDurationMilliseconds);
-    }
-
     private static RuntimeLayoutDto LayoutDto(long address, long startTime = 100) => new("1.4.5.8", startTime,
         new(address, 0, address), new(new()), null, null, null, null,
         new(0, 0, 0, -1, -1, -1, -1, -1, -1, -1, -1), 83,
@@ -814,6 +801,40 @@ internal static class ModernMenuTests
         string path = @"D:\Players\created.plr";
         memory.Set(28004, BitConverter.GetBytes(path.Length)); memory.Set(28008, System.Text.Encoding.Unicode.GetBytes(path));
         Check.Equal(path, reader.Read(memory, layout).ActivePlayerPath);
+    }
+
+    private static void NpcObservationJourney()
+    {
+        var memory = new Memory();
+        var reader = new NpcFactProvider();
+        var context = new TerrariaMemoryContext(null, 0, null,
+            new TerrariaNpcMemoryLayout(4, 8, 12, 13, 14, 16, 20, 4, 8, 4), null, false);
+        string merchant = SplitCatalog.CreateNpcPresentFactKey(17);
+        string guide = SplitCatalog.CreateNpcPresentFactKey(22);
+        var plan = TerrariaFactReadPlan.FromObservedFactKeys([merchant, guide]);
+        memory.Set(4, BitConverter.GetBytes(100));
+        memory.Set(104, BitConverter.GetBytes(2));
+        memory.Set(108, BitConverter.GetBytes(200));
+        memory.Set(112, BitConverter.GetBytes(300));
+        memory.Set(212, [1, 1]);
+        memory.Set(312, [1, 1]);
+        memory.Set(308, BitConverter.GetBytes(22));
+        var tracker = new SplitTracker();
+        var condition = SplitCondition.Fact(merchant);
+        tracker.SetDefinitions([new SplitDefinition("merchant", "Merchant", condition, [], [], [])]);
+        var partial = reader.Read(memory, context, plan);
+        Check.Equal(SplitConditionResult.True, SplitCondition.Fact(guide).Evaluate(partial));
+        Check.Equal(SplitConditionResult.Unknown, condition.Evaluate(partial));
+        tracker.OnRunStarted(partial);
+        memory.Set(208, BitConverter.GetBytes(17));
+        Check.True(tracker.Update(reader.Read(memory, context, plan), false, TimeSpan.FromMilliseconds(10)) is null);
+        Check.True(tracker.Statuses[0].IsSkipped);
+        memory.Set(212, [0]);
+        var absent = reader.Read(memory, context, plan);
+        Check.Equal(SplitConditionResult.False, condition.Evaluate(absent));
+        tracker.OnRunStarted(absent);
+        memory.Set(212, [1]);
+        Check.True(tracker.Update(reader.Read(memory, context, plan), false, TimeSpan.FromSeconds(1)) is not null);
     }
 
     private sealed class Memory : IProcessMemoryReader

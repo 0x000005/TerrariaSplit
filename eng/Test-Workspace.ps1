@@ -68,6 +68,7 @@ function Invoke-Smoke([string] $Name, [string[]] $TestArguments = @(), [switch] 
 
 $originalSuite = $env:TERRARIA_SPLIT_TEST_SUITE
 $originalFilter = $env:TERRARIA_SPLIT_TEST_FILTER
+$originalSounds = $env:TERRARIA_SPLIT_TEST_SOUND_DIRECTORY
 Push-Location -LiteralPath $root
 try {
     $env:TERRARIA_SPLIT_TEST_SUITE = $null
@@ -97,6 +98,7 @@ try {
         Invoke-Linux @('sh', 'test/LinuxZenith/run-x11.sh')
         Invoke-Linux @('sh', 'test/LinuxManagement/run-practice.sh')
         Invoke-Linux @('sh', 'test/LinuxManagement/run-practice.sh', '--route-x11')
+        Invoke-Linux @('sh', 'test/LinuxManagement/run-practice.sh', '--exit-x11')
         Invoke-Linux @('sh', 'test/LinuxDesktopIntegration/run-x11.sh')
         foreach ($mode in 'grant', 'subset', 'deny', 'cancel', 'unregister-pending', 'revoke-pending', 'revoke', 'change') {
             Invoke-Linux @('env', "FAKE_PORTAL_MODE=$mode", 'sh', 'test/LinuxDesktopIntegration/run-portal.sh')
@@ -120,6 +122,14 @@ try {
             throw 'Prepare the private PulseAudio test tools with test/LinuxAudio/prepare-debian.sh as described in test/AGENTS.md.'
         }
         Invoke-Smoke Audio
+        if ($windows) {
+            $report = Get-Content -LiteralPath 'test/Results/LinuxAudio/last-run.json' -Raw -Encoding utf8 | ConvertFrom-Json
+            $fixture = [IO.Path]::GetFileName($report.artifactDirectory)
+            if ($report.status -ne 'passed' -or $fixture -notmatch '^[a-f0-9]{32}$') { throw 'Missing Linux audio fixtures.' }
+            $env:TERRARIA_SPLIT_TEST_SOUND_DIRECTORY = Join-Path $root "test/Temp/LinuxAudio/$fixture"
+            $env:TERRARIA_SPLIT_TEST_SUITE = 'Audio'
+            Invoke-HostProject 'test/TerrariaSplit.Tests.csproj'
+        }
     }
     if ($Suite -in 'Native', 'All') {
         if ($windows) {
@@ -139,4 +149,5 @@ try {
     Pop-Location
     $env:TERRARIA_SPLIT_TEST_SUITE = $originalSuite
     $env:TERRARIA_SPLIT_TEST_FILTER = $originalFilter
+    $env:TERRARIA_SPLIT_TEST_SOUND_DIRECTORY = $originalSounds
 }

@@ -12,10 +12,10 @@ internal static class WorldPoolFillPolicy
 
     // Capacity is not part of the signature: it can change while the server is running.
     public static bool TryBank(IWorldPoolStore store, string signature, AutoCreateWorldSettings settings,
-        string path, TerrariaWorldSeedMetadata metadata, out WorldPoolItem item)
+        string path, TerrariaWorldSeedMetadata metadata, out WorldPoolItem item, string? version = null)
     {
         item = default;
-        return settings.EnableWorldPool && metadata.MatchesWorldOptions(settings) &&
+        return settings.EnableWorldPool && metadata.MatchesPoolRequest(settings, version) &&
             store.TryAdd(signature, path, metadata, out item, Target(settings));
     }
 }

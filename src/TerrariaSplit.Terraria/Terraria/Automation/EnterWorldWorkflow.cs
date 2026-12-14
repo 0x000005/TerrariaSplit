@@ -74,7 +74,7 @@ internal sealed class EnterWorldWorkflow : IDisposable
             async _ =>
             {
                 using var session = await WindowsSaveSession.OpenAsync(automation.Session!, cancellationToken);
-                SaveOperationResult installed = session.Files.Install(slot, cancellationToken);
+                SaveOperationResult installed = await session.Files.InstallPracticeAsync(slot, cancellationToken);
                 if (!installed.Succeeded) throw new IOException(installed.Diagnostic);
                 return true;
             },

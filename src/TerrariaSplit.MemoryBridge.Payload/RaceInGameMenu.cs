@@ -2301,6 +2301,7 @@ namespace TerrariaSplit.MemoryBridge.Payload
 
         private static RaceInGameAction[] DrainRaceUiActions()
         {
+            ReplayUnconfirmedBossSettlements();
             lock (RaceUiSync)
             {
                 RaceInGameAction[] actions = RaceUiActions.ToArray();

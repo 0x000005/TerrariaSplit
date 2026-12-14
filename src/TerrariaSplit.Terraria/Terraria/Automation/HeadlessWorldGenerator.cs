@@ -208,7 +208,7 @@ internal sealed class HeadlessWorldGenerator : IDisposable
 
         request = new HeadlessWorldGenerationRequest(
             TerrariaServerGeneration.BuildConfig(Path.Combine(scratchDirectory, WorldFileStem + ".wld"),
-                settings, copiedSeed.Text, worldNameOverride, appLanguage, Random.Shared.Next(7801, 7999)),
+                settings, copiedSeed.Text, worldNameOverride, appLanguage, Random.Shared.Next(7801, 7999), copiedSeed.Metadata),
             Array.Empty<string>(),
             copiedSeed.Metadata,
             Array.Empty<string>(),
@@ -278,7 +278,7 @@ internal sealed class HeadlessWorldGenerator : IDisposable
         {
             HeadlessWorldGenerationMetadataPolicy.MatchWorldOptionsAndSeedText =>
                 string.Equals(metadata.SeedText, request.ExpectedMetadata.SeedText, StringComparison.Ordinal) &&
-                metadata.MatchesWorldOptions(settings),
+                metadata.MatchesWorldOptions(settings, legacy: true),
             _ => metadata.Equals(request.ExpectedMetadata)
         };
     }

@@ -67,24 +67,18 @@ public sealed class SplitTracker
             return null;
         }
 
-        TimeSpan? adjustedTime = time;
-        if (adjustedTime is TimeSpan value)
+        if (time < TimeSpan.Zero) time = TimeSpan.Zero;
+        statuses[index].SetTime(time);
+        if (time is TimeSpan value)
         {
+            TimeSpan maximum = value;
             for (int i = index - 1; i >= 0; i--)
             {
-                if (statuses[i].Time is not TimeSpan previousTime)
-                {
-                    continue;
-                }
-
-                adjustedTime = value < previousTime ? previousTime : value;
-                break;
+                if (statuses[i].Time is not TimeSpan previous) continue;
+                if (previous > maximum) statuses[i].SetTime(maximum);
+                else maximum = previous;
             }
-        }
-
-        statuses[index].SetTime(adjustedTime);
-        if (adjustedTime is TimeSpan minimumTime)
-        {
+            TimeSpan minimumTime = value;
             for (int i = index + 1; i < statuses.Count; i++)
             {
                 if (statuses[i].Time is not TimeSpan laterTime)
@@ -105,7 +99,7 @@ public sealed class SplitTracker
 
         currentIndex = FindNextActiveIndex();
 
-        return adjustedTime;
+        return time;
     }
 
     public SplitRecord? CompleteNextManually(TimeSpan elapsed)
@@ -160,10 +154,7 @@ public sealed class SplitTracker
     {
         foreach (SplitStatus status in statuses)
         {
-            if (status.Time is TimeSpan time && time > maximumTime)
-            {
-                status.SetTime(maximumTime);
-            }
+            status.ClampToElapsed(maximumTime);
         }
 
         currentIndex = FindNextActiveIndex();

@@ -40,6 +40,40 @@ public sealed class RaceClientSession : IAsyncDisposable, IRaceProgressSession
     private string serverUrl = string.Empty;
     private string lastPackageRevision = string.Empty;
     private string roomCompatibilityId = string.Empty;
+    private volatile ClockSample? serverClock;
+
+    private sealed record ClockSample(DateTimeOffset ServerTime, long Timestamp);
+
+    public DateTimeOffset ServerUtcNow => serverClock is { } sample
+        ? sample.ServerTime + TimeProvider.System.GetElapsedTime(sample.Timestamp)
+        : DateTimeOffset.UtcNow;
+
+    private async Task CalibrateClockAsync(HubConnection source)
+    {
+        string? id = source.ConnectionId;
+        using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(4));
+        var clock = TimeProvider.System;
+        TimeSpan best = TimeSpan.MaxValue;
+        try
+        {
+            for (int i = 0; i < 3; i++)
+            {
+                long before = clock.GetTimestamp();
+                var utc = await source.InvokeAsync<DateTimeOffset>("GetServerTime", budget.Token).ConfigureAwait(false);
+                long after = clock.GetTimestamp();
+                if (!ReferenceEquals(source, connection) || id != source.ConnectionId) return;
+                var elapsed = clock.GetElapsedTime(before, after);
+                if (elapsed >= best) continue;
+                best = elapsed;
+                serverClock = new(utc, before + (after - before) / 2);
+            }
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or HttpRequestException or IOException or
+            OperationCanceledException or TimeoutException or HubException or JsonException)
+        {
+            logger.LogDebug(ex, "Race clock synchronization unavailable.");
+        }
+    }
 
     public RaceClientSession(ILoggerFactory? loggerFactory = null)
         : this(
@@ -113,6 +147,7 @@ public sealed class RaceClientSession : IAsyncDisposable, IRaceProgressSession
                 try
                 {
                     await StartConnectionAsync(connection, cancellationToken);
+                    _ = CalibrateClockAsync(connection);
                     SetConnectionStatus(RaceServerConnectionStatus.Connected);
                 }
                 catch
@@ -160,10 +195,12 @@ public sealed class RaceClientSession : IAsyncDisposable, IRaceProgressSession
         nextConnection.Reconnected += connectionId => ResumeRoomAfterReconnectAsync(nextConnection, connectionId);
         nextConnection.Closed += exception => HandleConnectionClosedAsync(nextConnection, exception);
         connection = nextConnection;
+        serverClock = null;
         SetConnectionStatus(RaceServerConnectionStatus.Connecting);
         try
         {
             await StartConnectionAsync(nextConnection, cancellationToken);
+            _ = CalibrateClockAsync(nextConnection);
             SetConnectionStatus(RaceServerConnectionStatus.Connected);
         }
         catch
@@ -1239,8 +1276,8 @@ public sealed class RaceClientSession : IAsyncDisposable, IRaceProgressSession
 
     private async Task ResumeRoomAfterReconnectAsync(HubConnection source, string? connectionId)
     {
-        _ = connectionId;
         if (!ReferenceEquals(connection, source)) return;
+        _ = CalibrateClockAsync(source);
         if (state is not { } original || Nickname is not string nickname)
         {
             SetConnectionStatus(RaceServerConnectionStatus.Connected);
@@ -1253,18 +1290,47 @@ public sealed class RaceClientSession : IAsyncDisposable, IRaceProgressSession
         try
         {
             using var timeout = new CancellationTokenSource(HubInvokeTimeout);
-            result = await InvokeResumeRoomWithIdentityAsync(source, original.RoomCode, nickname,
-                roomCompatibilityId, timeout.Token, original.InstanceId).ConfigureAwait(false);
+            int delayMs = 250;
+            while (true)
+            {
+                if (!StillRecovering()) return;
+                try
+                {
+                    result = await InvokeResumeRoomWithIdentityAsync(source, original.RoomCode, nickname,
+                        roomCompatibilityId, timeout.Token, original.InstanceId).ConfigureAwait(false);
+                    // The previous socket can outlive the first resume request on the server.
+                    if (result.Succeeded || result.ErrorCode != "nickname_taken") break;
+                }
+                catch (Exception ex) when (ex is IOException or HttpRequestException or TimeoutException)
+                {
+                    logger.LogDebug(ex, "Transient failure while resuming the Race room.");
+                }
+                await Task.Delay(delayMs, timeout.Token).ConfigureAwait(false);
+                delayMs = Math.Min(1000, delayMs * 2);
+            }
         }
         catch (Exception ex) when (ex is InvalidOperationException or HttpRequestException or OperationCanceledException or TimeoutException or HubException or IOException)
         {
             result = RaceOperationResult<RaceRoomState>.Failure("resume_failed", ex.Message);
         }
 
-        if (!ReferenceEquals(connection, source) || source.State != HubConnectionState.Connected) return;
+        bool StillRecovering() =>
+            ReferenceEquals(connection, source) && source.State == HubConnectionState.Connected &&
+            source.ConnectionId == connectionId && state?.InstanceId == original.InstanceId && Nickname == nickname;
+
+        if (!StillRecovering()) return;
         if (result.Succeeded && result.Value is { } next)
         {
-            ApplyStateAfterJoin(next, nickname, RaceRoomStateUpdateKind.RoomResumed);
+            if (original.WorldFile is not null && next.InstanceId == original.InstanceId &&
+                next.PackageRevision > original.PackageRevision)
+            {
+                ApplyPackageChanged(new RacePackageChanged(next, nickname,
+                    RacePackageRevisionCalculator.Create(next), RacePackageChangeKind.Restarted));
+            }
+            else
+            {
+                ApplyStateAfterJoin(next, nickname, RaceRoomStateUpdateKind.RoomResumed);
+            }
         }
         else
         {

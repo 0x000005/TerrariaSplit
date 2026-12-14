@@ -40,7 +40,7 @@ internal sealed class SettingsEditSession(AppSettings initial)
         {
             if (route.Data is not { } data || !lastDrafts.TryGetValue(route.Id, out var baseline)) continue;
             data.LoadedFingerprint = baseline.LoadedFingerprint;
-            data.LoadedComparison = AppSettingsCloner.CloneComparisonSettings(baseline.Comparison);
+            data.CaptureBaseline(baseline.Comparison);
         }
         return next;
     }

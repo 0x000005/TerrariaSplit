@@ -9,7 +9,7 @@ internal static class CoreAndRunTests
         yield return TestCase.Sync("timer lifecycle preserves elapsed time across pause, resume, edit and reset", TestSuite.Core, TimerLifecycle);
         yield return TestCase.Sync("route progression handles initial state, attached splits, skipping and practice edits", TestSuite.Core, RouteProgression);
         yield return TestCase.Sync("statistics preserve an unknown segment boundary after a missing cumulative split", TestSuite.Core, StatisticsMissingSplitBoundary);
-        yield return TestCase.Sync("fact conditions evaluate boolean, integer, all, any and threshold semantics", TestSuite.Core, FactConditionMatrix);
+        yield return TestCase.Sync("nested conditions wait for known state and archive only the observed branch", TestSuite.Flow, NestedConditionJourney);
         yield return TestCase.Sync("biome splits reject transient facts and preserve first stable detection time", TestSuite.Core, BiomeSplitConfirmation);
         yield return TestCase.Sync("timer and tracker state round-trip without sharing live state", TestSuite.Core, StateRoundTrip);
     }
@@ -59,8 +59,8 @@ internal static class CoreAndRunTests
 
         tracker.SetPracticeTime(2, TimeSpan.FromSeconds(1));
         Check.Equal(TimeSpan.FromSeconds(1), tracker.Statuses[0].Time);
-        Check.Equal(TimeSpan.FromSeconds(2), tracker.Statuses[1].Time);
-        Check.Equal(TimeSpan.FromSeconds(2), tracker.Statuses[2].Time);
+        Check.Equal(TimeSpan.FromSeconds(1), tracker.Statuses[1].Time);
+        Check.Equal(TimeSpan.FromSeconds(1), tracker.Statuses[2].Time);
 
         tracker.SetPracticeTime(0, TimeSpan.FromSeconds(3));
         Check.Equal(TimeSpan.FromSeconds(3), tracker.Statuses[0].Time);
@@ -116,16 +116,29 @@ internal static class CoreAndRunTests
             rows.Select(row => row.PersonalSegmentText));
     }
 
-    private static void FactConditionMatrix()
+    private static void NestedConditionJourney()
     {
-        TerrariaGameFacts facts = Facts(("boss:a", true), ("boss:b", false), ("items", 3));
-        Check.Equal(SplitConditionResult.True, SplitCondition.Fact("boss:a").Evaluate(facts));
-        Check.Equal(SplitConditionResult.False, SplitCondition.Fact("boss:b").Evaluate(facts));
-        Check.Equal(SplitConditionResult.True, SplitCondition.Fact("items", SplitFactComparison.AtLeast, 3).Evaluate(facts));
-        Check.Equal(SplitConditionResult.False, SplitCondition.All([SplitCondition.Fact("boss:a"), SplitCondition.Fact("boss:b")]).Evaluate(facts));
-        Check.Equal(SplitConditionResult.True, SplitCondition.Any([SplitCondition.Fact("boss:a"), SplitCondition.Fact("boss:b")]).Evaluate(facts));
-        Check.Equal(SplitConditionResult.True, SplitCondition.AtLeast([SplitCondition.Fact("boss:a"), SplitCondition.Fact("boss:b")], 1).Evaluate(facts));
-        Check.Equal(SplitConditionResult.Unknown, SplitCondition.Fact("missing").Evaluate(facts));
+        var definition = Definition("nested", "boss:a") with
+        {
+            Condition = SplitCondition.All([
+                SplitCondition.Any([SplitCondition.Fact("boss:a"), SplitCondition.Fact("boss:b")]),
+                SplitCondition.AtLeast([SplitCondition.Fact("items", SplitFactComparison.AtLeast, 3),
+                    SplitCondition.Fact("event:1"), SplitCondition.Fact("event:2")], 2)])
+        };
+        var tracker = new SplitTracker();
+        tracker.SetDefinitions([definition]);
+        tracker.OnRunStarted(Facts(("boss:a", true)));
+        Check.True(tracker.Update(Facts(("boss:a", false), ("boss:b", false)), false, TimeSpan.FromSeconds(1)) is null);
+        Check.True(tracker.Update(Facts(("boss:b", true), ("items", 2), ("event:1", true)), false, TimeSpan.FromSeconds(4)) is null);
+        Check.Equal(TimeSpan.FromSeconds(7), tracker.Update(Facts(("boss:b", true), ("items", 3),
+            ("event:1", true)), false, TimeSpan.FromSeconds(7))?.Time);
+        var rows = SplitConditionDataRows.TimingRows(definition.Id, definition.Condition, false);
+        var times = SplitConditionDataRows.RecordedTimes([SplitStatusSnapshot.FromStatus(tracker.Statuses.Single())], true);
+        Check.False(times.ContainsKey(rows[0].Key));
+        Check.False(times.ContainsKey(rows[4].Key));
+        Check.Equal("0:04.00", times[rows[1].Key]);
+        Check.Equal("0:07.00", times[rows[2].Key]);
+        Check.Equal("0:07.00", times[definition.Id]);
     }
 
     private static void BiomeSplitConfirmation()

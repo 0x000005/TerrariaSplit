@@ -307,6 +307,17 @@ namespace TerrariaSplit.MemoryBridge.Payload
                 return new PayloadCommandResult(2, "The Race hook configuration is invalid.", false);
             }
 
+            // Verify the directory in the game receiving the lock, not just in the
+            // desktop process which selected the download destination.
+            FieldInfo worldDirectory = menuModeField.DeclaringType.GetField("WorldPath", BindingFlags.Static | BindingFlags.Public);
+            string directory = worldDirectory == null ? null : worldDirectory.GetValue(null) as string;
+            if (string.IsNullOrWhiteSpace(directory) || !File.Exists(next.Path) ||
+                !string.Equals(Path.GetDirectoryName(next.Path), Path.GetFullPath(directory).TrimEnd(Path.DirectorySeparatorChar),
+                    linuxRaceSession == null ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+            {
+                return new PayloadCommandResult(2, "The Race world is not in the active Terraria world directory.", false);
+            }
+
             if (next.HasCapability(2))
             {
                 int lootCompatibility = EnsureLootPatchInstalled();

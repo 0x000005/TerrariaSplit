@@ -45,6 +45,7 @@ namespace TerrariaSplit.MemoryBridge.Payload
         private static FieldInfo bossPenaltyMainMouseLeftReleaseField;
         private static FieldInfo bossPenaltyMainDayTimeField;
         private static FieldInfo bossPenaltyPlayerDeadField;
+        private static FieldInfo bossPenaltyPlayerActiveField;
         private static FieldInfo bossPenaltyPlayerLastDeathPositionField;
         private static FieldInfo bossPenaltyPlayerPositionField;
         private static FieldInfo bossPenaltyPlayerVelocityField;
@@ -81,7 +82,10 @@ namespace TerrariaSplit.MemoryBridge.Payload
         private static readonly List<PendingBossPenaltySettlement> pendingBossSettlements =
             new List<PendingBossPenaltySettlement>();
         private static volatile PendingBossDeathContext pendingBossDeathContext;
-        private static long nextBossSettlementId;
+        private static long nextBossSettlementId = DateTime.UtcNow.Ticks;
+        private const int SettlementLifetimeMs = 6000;
+        private static readonly Dictionary<long, RaceBossPenaltyKind> settledBosses =
+            new Dictionary<long, RaceBossPenaltyKind>();
 
         [ThreadStatic]
         private static object activeBossLootPosition;
@@ -189,6 +193,7 @@ namespace TerrariaSplit.MemoryBridge.Payload
                 BindingFlags.Static | BindingFlags.Public);
             bossPenaltyMainDayTimeField = mainType.GetField("dayTime", BindingFlags.Static | BindingFlags.Public);
             bossPenaltyPlayerDeadField = playerType.GetField("dead", BindingFlags.Instance | BindingFlags.Public);
+            bossPenaltyPlayerActiveField = playerType.GetField("active", BindingFlags.Instance | BindingFlags.Public);
             bossPenaltyPlayerLastDeathPositionField = playerType.GetField("lastDeathPostion", BindingFlags.Instance | BindingFlags.Public);
             bossPenaltyPlayerPositionField = playerType.GetField("position", BindingFlags.Instance | BindingFlags.Public);
             bossPenaltyPlayerVelocityField = playerType.GetField("velocity", BindingFlags.Instance | BindingFlags.Public);
@@ -303,6 +308,7 @@ namespace TerrariaSplit.MemoryBridge.Payload
                 bossPenaltyMainMouseLeftReleaseField != null &&
                 bossPenaltyMainDayTimeField != null &&
                 bossPenaltyPlayerDeadField != null &&
+                bossPenaltyPlayerActiveField != null &&
                 bossPenaltyPlayerLastDeathPositionField != null &&
                 bossPenaltyPlayerPositionField != null &&
                 bossPenaltyPlayerVelocityField != null &&
@@ -684,12 +690,17 @@ namespace TerrariaSplit.MemoryBridge.Payload
                 return (playerDead || dayTime) && positionY > rockLayer * 16d;
             }
 
-            if (kind == RaceBossPenaltyKind.Golem)
+            if (kind == RaceBossPenaltyKind.Golem || kind == RaceBossPenaltyKind.LunaticCultist)
             {
-                return GetCenterManhattanDistance(instance, localPlayer) > 3000f;
+                float dx, dy;
+                GetCenterOffset(instance, localPlayer, out dx, out dy);
+                if (kind == RaceBossPenaltyKind.Golem) return Math.Abs(dx) + Math.Abs(dy) > 3000f;
+                // In a single-player Race the local player is the only possible retarget.
+                return RaceBossPenalty.CultistDisengaged(
+                    (bool)bossPenaltyPlayerActiveField.GetValue(localPlayer), playerDead, dx, dy);
             }
 
-            return playerDead && kind == RaceBossPenaltyKind.LunaticCultist;
+            return false;
         }
 
         private static bool TryGetPendingBoss(
@@ -712,9 +723,22 @@ namespace TerrariaSplit.MemoryBridge.Payload
                     return false;
                 }
 
-                for (int i = 0; i < pendingBossSettlements.Count; i++)
+                for (int i = pendingBossSettlements.Count - 1; i >= 0; i--)
                 {
                     PendingBossPenaltySettlement candidateSettlement = pendingBossSettlements[i];
+                    if (candidateSettlement.Released)
+                    {
+                        if (!HasActiveBossMember(candidateSettlement.Encounter) ||
+                            unchecked(Environment.TickCount - candidateSettlement.StartedAt) > SettlementLifetimeMs + 5000)
+                        {
+                            pendingBossSettlements.RemoveAt(i);
+                            continue;
+                        }
+                    }
+                    else if (candidateSettlement.SettlementId > 0 && candidateSettlement.HasExpired)
+                    {
+                        ReleaseBossLocked(candidateSettlement);
+                    }
                     if (!ReferenceEquals(current, candidateSettlement.Configuration))
                     {
                         continue;
@@ -763,7 +787,6 @@ namespace TerrariaSplit.MemoryBridge.Payload
                     }
 
                     deathEncounter.SettlementStarted = true;
-                    deathContext.PenaltyTriggered = true;
                     var batch = new PendingBossPenaltySettlement(
                         current,
                         deathEncounter,
@@ -818,21 +841,6 @@ namespace TerrariaSplit.MemoryBridge.Payload
 
                 batch.Encounter.SettlementStarted = false;
                 batch.Encounter.PenaltyMilliseconds = 0L;
-
-                if (batch.DeathContext != null)
-                {
-                    bool remainingPenalty = false;
-                    for (int i = 0; i < batch.DeathContext.Encounters.Count; i++)
-                    {
-                        if (batch.DeathContext.Encounters[i].SettlementStarted)
-                        {
-                            remainingPenalty = true;
-                            break;
-                        }
-                    }
-
-                    batch.DeathContext.PenaltyTriggered = remainingPenalty;
-                }
 
                 pendingBossSettlements.Remove(batch);
             }
@@ -944,6 +952,7 @@ namespace TerrariaSplit.MemoryBridge.Payload
             }
 
             RaceBossPenaltyKind kind = encounter.Kind;
+            if (currentLife <= 0 || encounter.MaximumLife <= 0) return false;
             long penaltyMilliseconds = RaceBossPenalty.CalculateMilliseconds(
                 current.BossPenaltySchedule,
                 kind,
@@ -973,20 +982,13 @@ namespace TerrariaSplit.MemoryBridge.Payload
 
                 settlementId = Interlocked.Increment(ref nextBossSettlementId);
                 batch.SettlementKind = kind;
+                batch.StartedAt = batch.LastSentAt = Environment.TickCount;
                 batch.SettlementId = settlementId;
             }
 
             try
             {
-                QueueRaceUiAction(
-                    RaceBossPenalty.ActionControlId,
-                    RaceInGameActionKind.Activate,
-                    RaceBossPenalty.CreateActionValue(
-                        current.BossPenaltySchedule,
-                        kind,
-                        current.PackageDigest,
-                        penaltyMilliseconds,
-                        settlementId));
+                SendBossSettlement(batch);
                 return true;
             }
             catch
@@ -1004,6 +1006,41 @@ namespace TerrariaSplit.MemoryBridge.Payload
                 return false;
             }
         }
+
+        private static void SendBossSettlement(PendingBossPenaltySettlement batch)
+        {
+            QueueRaceUiAction(RaceBossPenalty.ActionControlId, RaceInGameActionKind.Activate,
+                RaceBossPenalty.CreateActionValue(batch.Configuration.BossPenaltySchedule,
+                    batch.SettlementKind, batch.Configuration.PackageDigest,
+                    batch.Encounter.PenaltyMilliseconds, batch.SettlementId));
+        }
+
+        private static void ReplayUnconfirmedBossSettlements()
+        {
+            lock (BossPenaltySync)
+            {
+                foreach (var batch in pendingBossSettlements)
+                {
+                    if (batch.SettlementId <= 0 || batch.HasExpired || batch.Request != null ||
+                        !ReferenceEquals(configuration, batch.Configuration) ||
+                        unchecked(Environment.TickCount - batch.LastSentAt) < 500) continue;
+                    batch.LastSentAt = Environment.TickCount;
+                    SendBossSettlement(batch);
+                }
+            }
+        }
+
+        private static void ReleaseBossLocked(PendingBossPenaltySettlement batch)
+        {
+            batch.Released = true;
+            batch.SettlementId = 0;
+            batch.Encounter.PenaltyEnabled = false;
+            batch.Encounter.PenaltyMilliseconds = 0;
+            batch.Request?.Complete(ExpiredSettlement());
+        }
+
+        private static PayloadCommandResult ExpiredSettlement() =>
+            new PayloadCommandResult(3, "The Race boss settlement expired.", false);
 
         private static bool TryHandleRaceBossPenaltyCommand(
             string command,
@@ -1031,13 +1068,23 @@ namespace TerrariaSplit.MemoryBridge.Payload
             }
 
             kind = (RaceBossPenaltyKind)parsedKind;
+            PendingBossPenaltySettlement batch;
+            bool dispatch;
             lock (BossPenaltySync)
             {
                 WorldLockConfiguration current = configuration;
-                PendingBossPenaltySettlement batch = FindPendingBossSettlementLocked(settlementId);
+                RaceBossPenaltyKind settled;
+                if (current != null && current.EntryAllowed &&
+                    string.Equals(current.PackageDigest, parts[2], StringComparison.Ordinal) &&
+                    settledBosses.TryGetValue(settlementId, out settled) && settled == kind)
+                {
+                    result = SettlementReceipt(settlementId);
+                    return true;
+                }
+                batch = FindPendingBossSettlementLocked(settlementId);
                 if (current == null ||
                     !current.EntryAllowed ||
-                    batch == null ||
+                    batch == null || batch.HasExpired ||
                     !ReferenceEquals(current, batch.Configuration) ||
                     !RaceBossPenalty.AreKindsEnabled(current.BossPenaltyEnabledKinds, kind) ||
                     batch.SettlementKind != kind ||
@@ -1047,27 +1094,55 @@ namespace TerrariaSplit.MemoryBridge.Payload
                     result = new PayloadCommandResult(3, "The Race boss settlement is no longer active.", false);
                     return true;
                 }
+                dispatch = batch.Request == null;
+                if (dispatch) batch.Request = new GameThreadRequest<PayloadCommandResult>();
             }
 
-            QueueOnTerrariaMainThread(() => SettleBossAfterPenalty(kind, settlementId));
-            result = new PayloadCommandResult(0, settlementId.ToString(CultureInfo.InvariantCulture), false);
+            if (dispatch)
+            {
+                try
+                {
+                    QueueOnTerrariaMainThread(() => SettleBossAfterPenalty(batch, kind, settlementId));
+                }
+                catch (Exception ex)
+                {
+                    lock (BossPenaltySync) ReleaseBossLocked(batch);
+                    result = new PayloadCommandResult(4, "Could not schedule the boss defeat: " + Unwrap(ex).Message, false);
+                    return true;
+                }
+            }
+
+            // Wait on the pipe thread only. A stale game-thread callback must
+            // not defeat the boss after the timer has abandoned the request.
+            if (!batch.Request.Completion.Wait(1000))
+            {
+                lock (BossPenaltySync)
+                {
+                    if (batch.Request.TryCancelBeforeStart(ExpiredSettlement())) ReleaseBossLocked(batch);
+                }
+            }
+            result = batch.Request.Completion.IsCompleted ? batch.Request.Completion.Result :
+                new PayloadCommandResult(5, "The boss defeat is still running.", false);
             return true;
         }
 
-        private static void SettleBossAfterPenalty(RaceBossPenaltyKind kind, long settlementId)
+        private static PayloadCommandResult SettlementReceipt(long id)
         {
-            PendingBossPenaltySettlement batch;
+            return new PayloadCommandResult(0, id.ToString(CultureInfo.InvariantCulture), false);
+        }
+
+        private static void SettleBossAfterPenalty(
+            PendingBossPenaltySettlement batch, RaceBossPenaltyKind kind, long settlementId)
+        {
             lock (BossPenaltySync)
             {
-                batch = FindPendingBossSettlementLocked(settlementId);
-                if (batch == null ||
-                    batch.SettlementId != settlementId ||
-                    batch.SettlementKind != kind)
+                if (!batch.Request.TryBegin()) return;
+                if (!pendingBossSettlements.Contains(batch) || batch.HasExpired ||
+                    batch.SettlementId != settlementId || batch.SettlementKind != kind)
                 {
+                    ReleaseBossLocked(batch);
                     return;
                 }
-
-                pendingBossSettlements.Remove(batch);
             }
 
             try
@@ -1080,11 +1155,13 @@ namespace TerrariaSplit.MemoryBridge.Payload
                     (int)bossPenaltyMainNetModeField.GetValue(null) != 0 ||
                     (bool)bossPenaltyMainGameMenuField.GetValue(null))
                 {
+                    lock (BossPenaltySync) ReleaseBossLocked(batch);
                     return;
                 }
 
                 int localPlayerIndex = (int)bossPenaltyMainMyPlayerField.GetValue(null);
                 PendingBossEncounter encounter = batch.Encounter;
+                bool defeated = false;
                 for (int i = 0; i < encounter.Members.Count; i++)
                 {
                     ApplyBossPlayerInteraction(encounter.Members[i], localPlayerIndex);
@@ -1092,11 +1169,28 @@ namespace TerrariaSplit.MemoryBridge.Payload
 
                 for (int i = 0; i < encounter.Members.Count; i++)
                 {
-                    SettleBossMember(encounter.Members[i], encounter.Kind, batch.DeathPosition);
+                    defeated |= SettleBossMember(encounter.Members[i], encounter.Kind, batch.DeathPosition);
+                }
+                lock (BossPenaltySync)
+                {
+                    if (!defeated || !pendingBossSettlements.Remove(batch))
+                    {
+                        ReleaseBossLocked(batch);
+                        return;
+                    }
+                    encounter.SettlementSucceeded = true;
+                    if (batch.DeathContext != null) batch.DeathContext.PenaltyTriggered = true;
+                    settledBosses[settlementId] = kind;
+                    batch.Request.Complete(SettlementReceipt(settlementId));
                 }
             }
-            catch
+            catch (Exception ex)
             {
+                lock (BossPenaltySync)
+                {
+                    batch.Request.Complete(new PayloadCommandResult(4, "Boss defeat failed: " + Unwrap(ex).Message, false));
+                    ReleaseBossLocked(batch);
+                }
             }
         }
 
@@ -1117,7 +1211,7 @@ namespace TerrariaSplit.MemoryBridge.Payload
             }
         }
 
-        private static void SettleBossMember(
+        private static bool SettleBossMember(
             object boss,
             RaceBossPenaltyKind kind,
             object deathPosition)
@@ -1127,7 +1221,7 @@ namespace TerrariaSplit.MemoryBridge.Payload
                 (int)bossPenaltyNpcLifeField.GetValue(boss) <= 0 ||
                 GetPenaltyKind((int)bossPenaltyNpcTypeField.GetValue(boss)) != kind)
             {
-                return;
+                return false;
             }
 
             bossPenaltyNpcLifeField.SetValue(boss, 0);
@@ -1140,6 +1234,7 @@ namespace TerrariaSplit.MemoryBridge.Payload
             try
             {
                 bossPenaltyNpcCheckDeadMethod.Invoke(boss, null);
+                return !(bool)bossPenaltyNpcActiveField.GetValue(boss);
             }
             catch
             {
@@ -1354,7 +1449,7 @@ namespace TerrariaSplit.MemoryBridge.Payload
                         encounter.Kind,
                         encounter.PenaltyEnabled,
                         !encounter.SettlementStarted && HasActiveBossMember(encounter),
-                        encounter.SettlementStarted,
+                        encounter.SettlementSucceeded,
                         encounter.PenaltyMilliseconds));
                 }
 
@@ -1477,7 +1572,7 @@ namespace TerrariaSplit.MemoryBridge.Payload
             }
         }
 
-        private static float GetCenterManhattanDistance(object npc, object player)
+        private static void GetCenterOffset(object npc, object player, out float dx, out float dy)
         {
             object npcPosition = bossPenaltyNpcPositionField.GetValue(npc);
             object playerPosition = bossPenaltyPlayerPositionField.GetValue(player);
@@ -1485,7 +1580,8 @@ namespace TerrariaSplit.MemoryBridge.Payload
             float npcCenterY = GetVectorY(npcPosition) + (int)bossPenaltyNpcHeightField.GetValue(npc) / 2f;
             float playerCenterX = GetVectorX(playerPosition) + (int)bossPenaltyPlayerWidthField.GetValue(player) / 2f;
             float playerCenterY = GetVectorY(playerPosition) + (int)bossPenaltyPlayerHeightField.GetValue(player) / 2f;
-            return Math.Abs(npcCenterX - playerCenterX) + Math.Abs(npcCenterY - playerCenterY);
+            dx = npcCenterX - playerCenterX;
+            dy = npcCenterY - playerCenterY;
         }
 
         private static object CreateVector(float x, float y)
@@ -1508,7 +1604,9 @@ namespace TerrariaSplit.MemoryBridge.Payload
 
         private static void ClearPendingBossPenaltyLocked()
         {
+            foreach (var batch in pendingBossSettlements) ReleaseBossLocked(batch);
             pendingBossSettlements.Clear();
+            settledBosses.Clear();
         }
 
         private static void ResetRaceBossPenalty()
@@ -1540,6 +1638,11 @@ namespace TerrariaSplit.MemoryBridge.Payload
             public PendingBossDeathContext DeathContext;
             public RaceBossPenaltyKind SettlementKind;
             public long SettlementId;
+            public int StartedAt;
+            public int LastSentAt;
+            public bool Released;
+            public bool HasExpired => unchecked((uint)(Environment.TickCount - StartedAt)) >= SettlementLifetimeMs;
+            public GameThreadRequest<PayloadCommandResult> Request;
         }
 
         private sealed class PendingBossDeathContext
@@ -1573,6 +1676,7 @@ namespace TerrariaSplit.MemoryBridge.Payload
             public int MaximumLife;
             public bool PenaltyEnabled = true;
             public bool SettlementStarted;
+            public bool SettlementSucceeded;
             public long PenaltyMilliseconds;
         }
 

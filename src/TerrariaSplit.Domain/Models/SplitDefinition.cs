@@ -11,6 +11,24 @@ public sealed record SplitDefinition(
 {
     public IReadOnlyList<SplitCondition> IconLightingConditions { get; init; } = [];
 
+    // One inventory fact can satisfy several distinct thresholds in the same split.
+    public string TimingKey(SplitCondition leaf)
+    {
+        if (!HasDifferentThreshold(Condition, leaf)) return leaf.FactKey;
+        return $"{leaf.FactKey}\u001f{SplitFactComparison.Normalize(leaf.Comparison)}\u001f{leaf.Value}";
+    }
+
+    private static bool HasDifferentThreshold(SplitCondition node, SplitCondition leaf)
+    {
+        if (node.Children is not { Count: > 0 })
+            return string.Equals(leaf.FactKey, node.FactKey, StringComparison.OrdinalIgnoreCase) &&
+                (node.Value != leaf.Value ||
+                 SplitFactComparison.Normalize(leaf.Comparison) != SplitFactComparison.Normalize(node.Comparison));
+        foreach (var child in node.Children)
+            if (HasDifferentThreshold(child, leaf)) return true;
+        return false;
+    }
+
     public bool IsComplete(TerrariaGameFacts facts)
     {
         return Condition.Evaluate(facts) == SplitConditionResult.True;

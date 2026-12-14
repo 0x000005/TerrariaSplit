@@ -68,7 +68,7 @@ internal sealed class NativeRoomSmoke : Avalonia.Application
             () => timer.CurrentSettings, () => timer.BaseSettings, () => timer.ViewState, () => "1.4.6.2",
             p => timer.ExecuteCommand(AppCommand.ApplyRouteOverride(p)), () => timer.ExecuteCommand(AppCommand.ClearRouteOverride()),
             settings => timer.ExecuteCommand(AppCommand.UpdateRaceSettings(settings)).Succeeded, e => timer.Dispatch(e),
-            (_, _) => Task.FromResult(false), owner, () => { }, () => timer.ExecuteCommand(AppCommand.ResetRun(false, false, true)),
+            timer.QueueRacePenalty, owner, () => { }, () => timer.ExecuteCommand(AppCommand.ResetRun(false, false, true)),
             worldLock, (_, _) => { }, Path.Combine(paths.DataDirectory, "RaceIcons"));
         timer.PresentationEffectRequested += effect =>
         {

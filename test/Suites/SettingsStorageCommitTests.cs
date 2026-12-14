@@ -7,6 +7,7 @@ internal static class SettingsStorageCommitTests
         yield return TestCase.Sync("settings storage commit rolls back shared files and retries the same edit", TestSuite.Flow, RetryAfterProfileFailure);
         yield return TestCase.Sync("settings storage commit preserves another profile's route data on conflict", TestSuite.Flow, CompetingDataEdit);
         yield return TestCase.Sync("settings storage commit preserves later external changes during rollback", TestSuite.Flow, ExternalChanges);
+        yield return TestCase.Async("settings storage commit survives process exit on either side of the commit point", TestSuite.Flow, InterruptedSave);
         yield return TestCase.Sync("storage recovery preserves later writes to installed saves", TestSuite.Flow, SaveRollback);
         yield return TestCase.Sync("dedicated backup root is pruned only after a new backup succeeds", TestSuite.Flow, BackupRetention);
         yield return TestCase.Sync("storage recovery never overwrites unreadable data if its backup cannot be created", TestSuite.Flow, BackupBlocked);
@@ -298,14 +299,65 @@ internal static class SettingsStorageCommitTests
         Check.Sequence(before, Snapshot(directory.Path));
     }
 
+    internal static int SaveChild(string root, string stage)
+    {
+        var paths = new AppContextRuntimeDataPaths(root);
+        using var lease = SettingsFileGuard.AcquireSettings(paths.SettingsDirectory);
+        // Deliberately leave the transaction undisposed, as in a process interruption.
+        var tx = new SettingsSaveTransaction(paths.SettingsDirectory);
+        tx.Delete(Path.Combine(paths.SettingsDirectory, "obsolete.json"));
+        Check.True(tx.Write(Path.Combine(paths.SettingsDirectory, "new.json"), new { Number = 1 }, "test").Succeeded);
+        if (stage == "before")
+        {
+            tx.Delete(Directory.EnumerateFiles(paths.RoutesDirectory, "*.json").First());
+            Check.True(tx.WriteText(Path.Combine(paths.SettingsDirectory, "settings.json"), "{}", "profile").Succeeded);
+        }
+        else tx.Commit();
+        return 0;
+    }
+
+    private static async Task InterruptedSave(CancellationToken token)
+    {
+        using var directory = new TestDirectory();
+        var paths = new AppContextRuntimeDataPaths(directory.Path);
+        var repository = new AppSettingsRepository(paths);
+        repository.Load();
+        string obsolete = Path.Combine(paths.SettingsDirectory, "obsolete.json");
+        File.WriteAllText(obsolete, "original");
+        string[] original = Snapshot(directory.Path);
+        foreach (string stage in new[] { "before", "after" })
+        {
+            var start = new System.Diagnostics.ProcessStartInfo(Environment.ProcessPath!)
+                { UseShellExecute = false, CreateNoWindow = true };
+            if (Path.GetFileNameWithoutExtension(start.FileName).Equals("dotnet", StringComparison.OrdinalIgnoreCase))
+                start.ArgumentList.Add(typeof(Program).Assembly.Location);
+            start.ArgumentList.Add("--interrupted-save");
+            start.ArgumentList.Add(directory.Path);
+            start.ArgumentList.Add(stage);
+            using var child = System.Diagnostics.Process.Start(start)!;
+            await child.WaitForExitAsync(token);
+            Check.Equal(0, child.ExitCode);
+            Check.False(File.Exists(obsolete));
+            new AppSettingsRepository(paths).Load();
+            if (stage == "before") Check.Sequence(original, Snapshot(directory.Path));
+            else
+            {
+                Check.False(File.Exists(obsolete));
+                Check.True(File.Exists(Path.Combine(paths.SettingsDirectory, "new.json")));
+            }
+            Check.False(Directory.EnumerateDirectories(paths.SettingsDirectory, ".save-*").Any());
+        }
+    }
+
     private static void ExternalChanges()
     {
         using var directory = new TestDirectory();
-        string edited = directory.Combine("edited.json");
-        string recreated = directory.Combine("recreated.json");
+        string settings = Directory.CreateDirectory(directory.Combine("Settings")).FullName;
+        string edited = Path.Combine(settings, "edited.json");
+        string recreated = Path.Combine(settings, "recreated.json");
         File.WriteAllText(edited, "original");
         File.WriteAllText(recreated, "original");
-        using (var transaction = new SettingsSaveTransaction())
+        using (var transaction = new SettingsSaveTransaction(settings))
         {
             Check.True(transaction.Write(edited, new { Value = 1 }, "fixture").Succeeded);
             transaction.Delete(recreated);

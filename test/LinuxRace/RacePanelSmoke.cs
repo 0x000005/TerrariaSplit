@@ -30,7 +30,7 @@ internal static class RacePanelSmoke
                 if (rejectSave) return false;
                 settings.Race = race;
                 return true;
-            }, _ => throw new InvalidOperationException(), (_, _) => Task.FromResult(false),
+            }, _ => throw new InvalidOperationException(), (_, _, _) => Task.FromResult(false),
             owner, () => { }, () => { }, new TerrariaRaceWorldLockService(), (_, _) => { }, directory);
         var originalDraft = shell.DraftState;
         var changed = originalDraft with { Nickname = "RetryFixture" };

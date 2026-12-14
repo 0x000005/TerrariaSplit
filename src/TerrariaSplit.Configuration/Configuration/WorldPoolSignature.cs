@@ -34,6 +34,14 @@ public static class WorldPoolSignature
 
     public static string From(AutoCreateWorldSettings autoCreate, string? appLanguage, string? terrariaVersion)
     {
+        string normalizedVersion = NormalizeTerrariaVersion(terrariaVersion);
+        if (TerrariaFeatureCatalog.Resolve(TerrariaFeature.BackgroundWorldCreation, normalizedVersion).Implementation
+            != TerrariaImplementation.LegacyServer && TerrariaWorldSeedMetadata.TryParseCopied(autoCreate.FixedSeed, out var copied))
+        {
+            return string.Join("|", normalizedVersion, "copiedSeed=" +
+                Convert.ToBase64String(Encoding.UTF8.GetBytes(copied.ToCopiedText())),
+                "name=" + TerrariaLanguageCodes.FromAppLanguage(appLanguage));
+        }
         string size = AutoCreateWorldSize.Normalize(autoCreate.WorldSize);
         string difficulty = AutoCreateWorldDifficulty.Normalize(autoCreate.WorldDifficulty);
         string evil = AutoCreateWorldEvil.Normalize(autoCreate.WorldEvil);
@@ -45,7 +53,6 @@ public static class WorldPoolSignature
         string cheats = autoCreate.EnableSeedFiltering ? "cheats=1" : "cheats=0";
         string pyramid = filters.PyramidItemMask != 0 ? "pyramid=1" : "pyramid=0";
         string pyramidItems = "pyramidItems=" + filters.PyramidItemMask.ToString(CultureInfo.InvariantCulture);
-        string normalizedVersion = NormalizeTerrariaVersion(terrariaVersion);
         bool filteringAvailable = TerrariaFeatureCatalog.Resolve(TerrariaFeature.SeedFiltering, normalizedVersion).CanAttempt;
         string generationId = filteringAvailable
             ? TerrariaResourceJudgeBuilds.ForGameVersion(normalizedVersion).GenerationCompatibilityId : "unavailable";

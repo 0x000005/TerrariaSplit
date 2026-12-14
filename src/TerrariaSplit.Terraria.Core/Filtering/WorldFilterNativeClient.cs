@@ -26,7 +26,7 @@ internal class WorldFilterNativeClient
     private readonly SemaphoreSlim budgetReservationGate;
     private readonly SemaphoreSlim? candidateGate;
     private readonly int maximumLeaseThreads;
-    private readonly TimeSpan requestTimeout;
+    private readonly TimeSpan? requestTimeout;
     private long nextRequestId;
 
     public WorldFilterNativeClient(
@@ -80,14 +80,15 @@ internal class WorldFilterNativeClient
         if (threads is < 0 or > WorldFilterThreadPolicy.MaximumThreads) throw new ArgumentOutOfRangeException(nameof(threads));
         ArgumentNullException.ThrowIfNull(requirements);
         requirements.Validate();
+        var timeout = requestTimeout ?? ExecutionTimeout(requirements.WorldSize);
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(
             cancellationToken);
-        deadline.CancelAfter(requestTimeout);
+        deadline.CancelAfter(timeout);
         string? traceId = AppLog.OperationId;
         var clock = Stopwatch.StartNew();
         AppLog.Debug("native.queue", new { traceId, seedText, gameMode, requirements.TerrariaVersion, requirements.EndPass,
             requestedThreads = threads, maximumLeaseThreads, availableBudget = nativeCallGate.CurrentCount,
-            timeoutMs = requestTimeout.TotalMilliseconds });
+            timeoutMs = timeout.TotalMilliseconds });
         int leaseThreads;
         // A timed-out background candidate still counts against the pool's 20% limit.
         SemaphoreSlim? workloadGate = threads == 1 ? candidateGate : SingleWorldGate;
@@ -106,7 +107,7 @@ internal class WorldFilterNativeClient
         {
             AppLog.Debug("native.queue-timeout", new { traceId, seedText, elapsedMs = clock.Elapsed.TotalMilliseconds });
             if (workloadAcquired) workloadGate!.Release();
-            throw CreateTimeoutException();
+            throw CreateTimeoutException("queue", timeout);
         }
         catch
         {
@@ -117,7 +118,10 @@ internal class WorldFilterNativeClient
         double queueMs = clock.Elapsed.TotalMilliseconds;
         string requestId = Interlocked.Increment(ref nextRequestId)
             .ToString(CultureInfo.InvariantCulture);
-        CancellationToken deadlineToken = deadline.Token;
+        // A request waiting for another world's threads must not lose its execution budget.
+        using var execution = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        execution.CancelAfter(timeout);
+        CancellationToken deadlineToken = execution.Token;
         Task<ResourceJudgeResult> nativeCall = Task.Run(
             () =>
             {
@@ -164,7 +168,7 @@ internal class WorldFilterNativeClient
             if (cancellationToken.IsCancellationRequested) throw;
             AppLog.Debug("native.wait-timeout", new { traceId, seedText,
                 elapsedMs = clock.Elapsed.TotalMilliseconds, nativeStillRunning = !nativeCall.IsCompleted });
-            throw CreateTimeoutException();
+            throw CreateTimeoutException("execution", timeout);
         }
     }
 
@@ -189,24 +193,30 @@ internal class WorldFilterNativeClient
         finally { budgetReservationGate.Release(); }
     }
 
-    private static TimeSpan ValidateRequestTimeout(TimeSpan? requestTimeout)
+    internal static TimeSpan ExecutionTimeout(int size) => TimeSpan.FromSeconds(size switch
     {
-        TimeSpan timeout = requestTimeout ?? TimeSpan.FromSeconds(5);
-        if (timeout <= TimeSpan.Zero)
+        1 => 5,
+        2 => 15,
+        3 => 45,
+        _ => throw new ArgumentOutOfRangeException(nameof(size))
+    });
+
+    private static TimeSpan? ValidateRequestTimeout(TimeSpan? requestTimeout)
+    {
+        if (requestTimeout <= TimeSpan.Zero || requestTimeout?.TotalMilliseconds > uint.MaxValue - 1)
         {
             throw new ArgumentOutOfRangeException(
                 nameof(requestTimeout),
                 "The native world-filter timeout must be positive.");
         }
 
-        return timeout;
+        return requestTimeout;
     }
 
-    private TimeoutException CreateTimeoutException()
+    private static TimeoutException CreateTimeoutException(string phase, TimeSpan timeout)
     {
         return new TimeoutException(
-            $"Native world-filter request exceeded " +
-            $"{requestTimeout.TotalSeconds:F1} seconds.");
+            $"Native world-filter {phase} exceeded {timeout.TotalSeconds:F1} seconds.");
     }
 
     private sealed class NativeApi

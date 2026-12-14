@@ -11,7 +11,7 @@ internal static class TerrariaServerGeneration
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
     public static string BuildConfig(string worldPath, AutoCreateWorldSettings settings, string seedText,
-        string? requestedName, string? appLanguage, int port)
+        string? requestedName, string? appLanguage, int port, TerrariaWorldSeedMetadata? effectiveSeed = null)
     {
         string worldName = ResolveWorldName(requestedName, appLanguage);
         if (seedText.IndexOfAny(['\r', '\n']) >= 0 || worldPath.IndexOfAny(['\r', '\n']) >= 0)
@@ -20,10 +20,10 @@ internal static class TerrariaServerGeneration
         // An absent world= target is required for autocreate; otherwise the server waits on stdin.
         return new StringBuilder()
             .AppendLine("world=" + worldPath)
-            .AppendLine("autocreate=" + TerrariaWorldSeedOptions.SizeCode(settings.WorldSize).ToString(CultureInfo.InvariantCulture))
+            .AppendLine("autocreate=" + (effectiveSeed?.SizeCode ?? TerrariaWorldSeedOptions.SizeCode(settings.WorldSize)).ToString(CultureInfo.InvariantCulture))
             .AppendLine("worldname=" + worldName)
             .AppendLine("worldpath=" + Path.GetDirectoryName(worldPath) + Path.DirectorySeparatorChar)
-            .AppendLine("difficulty=" + TerrariaWorldSeedOptions.ServerDifficultyCode(settings.WorldDifficulty).ToString(CultureInfo.InvariantCulture))
+            .AppendLine("difficulty=" + (effectiveSeed?.DifficultyCode - 1 ?? TerrariaWorldSeedOptions.ServerDifficultyCode(settings.WorldDifficulty)).ToString(CultureInfo.InvariantCulture))
             .AppendLine("seed=" + seedText)
             .AppendLine("maxplayers=1")
             .AppendLine("port=" + port.ToString(CultureInfo.InvariantCulture))

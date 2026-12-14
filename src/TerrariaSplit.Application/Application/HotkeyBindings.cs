@@ -54,7 +54,7 @@ public sealed record HotkeyField(HotkeyAction Action, string Label,
 public static class HotkeyBindings
 {
     public const string Instructions =
-        "Hotkeys support a single key, or a Ctrl / Alt / Shift chord. Press Esc in a hotkey box to disable that shortcut.";
+        "Hotkeys support a single key, or a Ctrl / Alt / Shift chord. Press Esc in a hotkey box to disable that shortcut. Hotkeys are inactive while the settings window is open.";
     public const string CreationWarning =
         "Create World hotkey {0} is now active. Please read the Create World notes in the Automation settings tab first. Enabling this blindly may move save files to the backup folder unless existing saves are kept.";
 

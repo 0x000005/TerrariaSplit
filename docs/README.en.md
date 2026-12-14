@@ -21,68 +21,56 @@
 
 
 
-TerrariaSplit is a split timer for Terraria on Windows and Linux. It starts automatically when you enter a world, splits on boss kills or custom objectives, tracks statistics and personal bests, automates world creation and seed filtering, and powers synchronized multiplayer races.
+TerrariaSplit is a split timer for Terraria on Windows and Linux. It starts automatically when you enter a world and records splits when you defeat bosses or complete custom objectives. You can also compare runs, automate world creation, and race other players.
 
 ## Highlights
 
 - **Custom Routes**
-  - Detects boss defeats, item pickups, town NPC arrivals, and biome entry automatically.
-  - Supports multi-target logic ("all", "any", "at least N"), main & attached groups, and customizable visible row windows.
+  - Automatically record splits when you defeat a boss, pick up an item, or enter a biome, or when a town NPC moves in.
+  - Trigger a split by completing all objectives, any one objective, or at least N objectives. Organize splits into main and attached groups and choose how many rows to show.
+  - Set up multiple routes.
 - **Custom Appearance**
-  - Use a borderless transparent overlay with mouse click-through. On Windows, RTSS can show the timer in exclusive fullscreen.
+  - Use a borderless, transparent overlay with mouse click-through.
   - Customize the four-column layout, fonts, opacity, colors, outlines, and shadows.
-  - Features boss icon lighting, current-stage focus highlight, delta color gradients, segment-best highlights, boss defeat animations, and custom sound effects (WAV, MP3, FLAC, and Ogg Vorbis).
+  - Light up boss icons, highlight the current stage and best segments, and customize dynamic gradients, transition animations, and sound effects.
 - **Run Statistics**
-  - Each route owns its reference times, cumulative personal best (PB), best segments, and run history. Profiles can share a route.
-  - Select a run from any route to compare it with that route’s reference and PB. Race sessions do not create local run history or update ordinary PBs.
+  - Each route keeps its own reference times, personal best (PB), best segments, and practice history.
+  - Select any practice run in Statistics to compare it with your reference times and PB.
 - **Automated World Creation & Loading**
-  - One-click world creation (including special & secret seeds), quick practice save loading, and Zenith auto star catch.
-  - Filter seeds by pyramid loot, depth and gold coin piles; dungeon type and dungeon-side Crimson distance; spawn trees, Hellevator gems, Starfury / Finch Staff distance, and jungle depth/resources, with an optional background world pool for instant starts.
+  - Create worlds automatically and quickly load practice saves.
+  - Filter seeds by pyramid loot, depth, and gold coin pile count; dungeon type and the distance to the Crimson on the dungeon side; trees near spawn; Hellevator gems; distance to Starfury or Finch Staff; and jungle depth and resources. Enable the optional background world pool for faster starts.
 - **Race**
-  - Host a room sharing the same world, route, and reference times with live progress tracking, a floating leaderboard, an in-game Race menu, and optional voice announcements.
-  - Supports synchronized RNG control and configurable boss failure time penalties.
+  - Host a room and share the same world, route, and reference times with everyone in one click. Track each player’s progress live with a floating leaderboard, an in-game menu, and voice announcements.
+  - Synchronize RNG across players and apply time penalties for failed boss fights.
 
 ## Quick Start
 
 1. Download the client for your platform from [Releases](https://github.com/0x000005/TerrariaSplit/releases) and extract it to a writable directory.
-2. On Windows, launch `TerrariaSplit.exe`. On Linux, run `./TerrariaSplit.Desktop`, stay signed in to Steam, then right-click the timer and choose Launch Terraria to start the native game.
-3. The timer starts automatically when you enter a world from the game menu.
-4. Right-click the timer to open Settings, Statistics, or Race, or to switch routes or profiles.
+2. On Windows, run `TerrariaSplit.exe`. On Linux, run `./TerrariaSplit.Desktop`.
+3. Right-click the timer to open Settings, Statistics, or Race. You can also switch routes or profiles from this menu. We recommend setting up hotkeys, routes, and world creation first.
 
-### Default Hotkeys
-
-| Hotkey | Action |
-|---|---|
-| `F8` | Pause / Resume |
-| `F6` | Reset |
-| `F9` | Toggle Mouse Click-Through |
-
-Assign world creation and practice world hotkeys in Settings → General. Both are unbound by default. Enable and bind manual splitting in Settings → Advanced. In the practice picker, press `1`–`9` or `0` on the keyboard or number pad to select slots 1–10.
-
-Accepting either automation hotkey ends the current run, even if you cancel selection or creation fails. By default, world creation moves non-favorite characters and worlds to `TerrariaSplitDeleted` under the game’s save directory and keeps up to 50 batches. Enable save preservation in Automation to keep them in the game lists.
-
-## Terraria Version Support
-
-The table lists representative Windows builds. Ordinary features use version families and runtime checks for unlisted builds. Linux supports native Terraria 1.4.6 or newer and requires X11 or XWayland for menu automation. Enhanced in-game UI scaling, RTSS and Proton are unavailable on Linux. Race requires Terraria 1.4.6.x on both platforms.
-
-| Feature | 1.4.4.9 | 1.4.5.8 | 1.4.6.2 |
-|---|---|---|---|
-| Core automatic splitting | ✅ Supported | ✅ Supported | ✅ Supported |
-| One-click world creation | Timed clicks | ✅ State-driven | ✅ State-driven |
-| Automatic seed filtering | ✅ Supported | ✅ Supported | ✅ Supported |
-| Extended UI scaling | ❌ Unsupported | ✅ Supported | ✅ Supported |
-| Multiplayer Race | ❌ Unsupported | ❌ Unsupported | ✅ Supported |
+TerrariaSplit stores your settings, routes, and records in `%LOCALAPPDATA%\TerrariaSplit` on Windows or `$XDG_DATA_HOME/TerrariaSplit` on Linux (default: `~/.local/share/TerrariaSplit`).
 
 ### Additional Notes for Linux
 
-- In GNOME or KDE Wayland sessions, run the timer and game on the same XWayland display. Request global shortcut access in Settings. X11-only shortcuts work in X11 applications only.
-- If the system restricts access to a separately launched game, exit the game and choose Launch Terraria from the timer’s context menu. In ordinary mode the timer only reads the game process. Closing the timer leaves the game running.
+- In a GNOME or KDE Wayland session, run Terraria and the timer on the same XWayland display. You can request permission for global hotkeys in Settings. Hotkeys registered only through X11 work only in X11 applications.
+- If your system prevents the timer from reading a game you launched separately, exit the game and choose Launch Terraria from the timer’s context menu. In normal mode, the timer has read-only access to the game process. Closing the timer leaves the game running.
 - Sound effects use `pw-play`, `paplay`, or `aplay`. Voice announcements use `espeak-ng` or `espeak`.
 - Exit Terraria before enabling Race. Race launches a copy of the game from a private directory. If it closes unexpectedly, choose Restart Race client in the Race panel to return to the same room and world.
 
+## Terraria Version Support
+
+| Feature | 1.4.4.9 | 1.4.5.8 | 1.4.6.2 |
+|---|---|---|---|
+| Automatic splitting | ✅ Supported | ✅ Supported | ✅ Supported |
+| One-click world creation | Timed clicks | ✅ State-driven | ✅ State-driven |
+| Automatic seed filtering | ✅ Supported | ✅ Supported | ✅ Supported |
+| Enhanced in-game UI scaling | ❌ Unsupported | ✅ Supported | ✅ Supported |
+| Multiplayer Race | ❌ Unsupported | ❌ Unsupported | ✅ Supported |
+
 ## Hosting a Race Server
 
-Multiplayer Race requires a standalone TerrariaSplit Race Server (Windows / Linux):
+Multiplayer races require a separate TerrariaSplit Race Server:
 
 **Windows:**
 ```powershell
@@ -108,28 +96,20 @@ In your OBS Window Capture source properties, switch the capture method to Windo
 <details>
 <summary><strong>How do I export diagnostic logs when reporting an issue?</strong></summary>
 
-By default, TerrariaSplit automatically writes `terrariasplit.log` whenever an error occurs. To share diagnostics:
+By default, TerrariaSplit saves `terrariasplit.log` when an error occurs. To report an issue, export a `.zip` diagnostic bundle using either method:
 
-1. Right-click the overlay, open Settings → Advanced → Logging, and click Export diagnostics to save a `.zip` bundle;
-2. Or click Export diagnostics directly inside an automation failure dialog;
-3. To capture more detail continuously, change Minimum log level in Settings → Advanced → Logging to `INFO` or `DEBUG`.
-
-To configure the Race Server log level before launch, set `TERRARIA_SPLIT_LOG_LEVEL` (`DEBUG` / `INFO` / `WARN` / `ERROR` / `NONE`):
-
-```powershell
-$env:TERRARIA_SPLIT_LOG_LEVEL = 'INFO'
-.\TerrariaSplit.Race.Server.exe --urls http://0.0.0.0:5000
-```
+- Right-click the timer, go to Settings → Advanced → Logging, and select Export diagnostics.
+- In an automation failure dialog, select Export diagnostics.
 
 </details>
 
 ## Acknowledgements & Notes
 
-- This project was primarily built with AI assistance.
+- This project was built with AI assistance.
 - Thanks to [LiveSplit](https://github.com/LiveSplit/LiveSplit) for inspiring the speedrun timer layout and split display style.
 - Thanks to [kengho/terraria-boss-checklist](https://github.com/kengho/terraria-boss-checklist) for inspiring boss icon lighting and presentation.
 
-<sub>Developer documentation (Chinese): <a href="../AGENTS.md">Build and run</a> · <a href="ARCHITECTURE.md">Architecture</a> · <a href="DESIGN.md">Product rules</a> · <a href="../test/AGENTS.md">Testing</a></sub>
+<sub><a href="../AGENTS.md">Build and run on Windows and Linux</a> · <a href="ARCHITECTURE.md">Architecture</a> · <a href="DESIGN.md">Product rules</a> · <a href="../test/AGENTS.md">Testing guide</a></sub>
 
 ## License
 

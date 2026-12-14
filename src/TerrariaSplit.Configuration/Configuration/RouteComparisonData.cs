@@ -1,7 +1,6 @@
 using System.Text.Json.Serialization;
 using System.Security.Cryptography;
-using System.Text;
-using System.Text.Json;
+using System.Runtime.InteropServices;
 
 namespace TerrariaSplit.Configuration;
 
@@ -9,6 +8,10 @@ public sealed class RouteComparisonData
 {
     public ComparisonSettings Comparison { get; set; } = new();
     public List<string> MainSplitIds { get; set; } = [];
+    public Dictionary<string, string> DisabledSegmentStarts { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    // In-memory, replaced on reconciliation. Display-only edits never invalidate a time.
+    internal IReadOnlyDictionary<string, SplitCondition> PreviousConditions { get; set; } =
+        new Dictionary<string, SplitCondition>(StringComparer.OrdinalIgnoreCase);
 
     [JsonIgnore]
     public string LoadedFingerprint { get; set; } = string.Empty;
@@ -16,16 +19,24 @@ public sealed class RouteComparisonData
     [JsonIgnore]
     public Guid StorageSessionId { get; set; } = Guid.NewGuid();
 
+    // Only the merge operation can read this copy. Drafts can share it because
+    // accepting an edit replaces the baseline instead of mutating it.
+    internal ComparisonSettings? LoadedComparison { get; private set; }
     [JsonIgnore]
-    public ComparisonSettings? LoadedComparison { get; set; }
+    public bool HasBaseline => LoadedComparison is not null;
+
+    public void CaptureBaseline(ComparisonSettings? source = null) =>
+        LoadedComparison = AppSettingsCloner.CloneComparisonSettings(source ?? Comparison);
 
     public RouteComparisonData Clone() => new()
     {
         Comparison = AppSettingsCloner.CloneComparisonSettings(Comparison),
         MainSplitIds = [.. MainSplitIds],
+        PreviousConditions = PreviousConditions,
+        DisabledSegmentStarts = new(DisabledSegmentStarts, StringComparer.OrdinalIgnoreCase),
         LoadedFingerprint = LoadedFingerprint,
         StorageSessionId = StorageSessionId,
-        LoadedComparison = LoadedComparison is null ? null : AppSettingsCloner.CloneComparisonSettings(LoadedComparison)
+        LoadedComparison = LoadedComparison
     };
 }
 
@@ -33,26 +44,51 @@ public static class RouteComparisonService
 {
     public static string Fingerprint(RouteComparisonData data)
     {
-        var copy = new RouteComparisonData
+        // Only used in-process for conflict detection. Prefix every collection
+        // and string with its length; never build a second object graph or JSON.
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        void Count(int count)
         {
-            Comparison = AppSettingsCloner.CloneComparisonSettings(data.Comparison),
-            MainSplitIds = [.. data.MainSplitIds]
-        };
-        ComparisonSettings comparison = copy.Comparison;
-        comparison.AutoUpdatePersonalBestData = false;
-        comparison.AskBeforeUpdatingPersonalBestData = false;
-        static Dictionary<string, string> Values(Dictionary<string, string> values) => values
-            .OrderBy(pair => pair.Key, StringComparer.OrdinalIgnoreCase)
-            .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.OrdinalIgnoreCase);
-        static List<ReferenceSplitSet> Sets(List<ReferenceSplitSet> sets) => sets
-            .OrderBy(set => set.Name, StringComparer.OrdinalIgnoreCase)
-            .Select(set => new ReferenceSplitSet { Name = set.Name, Splits = Values(set.Splits) }).ToList();
-        comparison.ReferenceSplitSets = Sets(comparison.ReferenceSplitSets);
-        comparison.PersonalBestTimeSets = Sets(comparison.PersonalBestTimeSets);
-        comparison.PersonalBestSegmentSets = Sets(comparison.PersonalBestSegmentSets);
-        comparison.PersonalBestTimes = Values(comparison.PersonalBestTimes);
-        comparison.PersonalBestSegmentTimes = Values(comparison.PersonalBestSegmentTimes);
-        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(copy))));
+            Span<byte> length = stackalloc byte[sizeof(int)];
+            System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(length, count);
+            hash.AppendData(length);
+        }
+        void Text(string? text)
+        {
+            Count(text?.Length ?? -1);
+            hash.AppendData(MemoryMarshal.AsBytes(text.AsSpan()));
+        }
+        void Values(Dictionary<string, string> values)
+        {
+            Count(values.Count);
+            var keys = values.Keys.ToArray();
+            Array.Sort(keys, StringComparer.OrdinalIgnoreCase);
+            foreach (string key in keys) { Text(key); Text(values[key]); }
+        }
+        void Sets(List<ReferenceSplitSet> sets)
+        {
+            Count(sets.Count);
+            foreach (var set in sets.OrderBy(set => set.Name, StringComparer.OrdinalIgnoreCase))
+            {
+                Text(set.Name);
+                Values(set.Splits);
+            }
+        }
+
+        var comparison = data.Comparison;
+        Count(data.MainSplitIds.Count);
+        foreach (string id in data.MainSplitIds) Text(id);
+        Values(data.DisabledSegmentStarts);
+        Text(comparison.ActiveReferenceSplitSet);
+        Text(comparison.ActivePersonalBestTimeSet);
+        Text(comparison.ActivePersonalBestSegmentSet);
+        Count(comparison.UsePersonalBestAsReferenceTime ? 1 : 0);
+        Sets(comparison.ReferenceSplitSets);
+        Sets(comparison.PersonalBestTimeSets);
+        Sets(comparison.PersonalBestSegmentSets);
+        Values(comparison.PersonalBestTimes);
+        Values(comparison.PersonalBestSegmentTimes);
+        return Convert.ToHexString(hash.GetHashAndReset());
     }
 
     public static void RefreshUneditedData(AppSettings current, AppSettings incoming)
@@ -76,8 +112,8 @@ public static class RouteComparisonService
                 if (edited.ActivePersonalBestTimeSet != baseline.ActivePersonalBestTimeSet) merged.ActivePersonalBestTimeSet = edited.ActivePersonalBestTimeSet;
                 if (edited.ActivePersonalBestSegmentSet != baseline.ActivePersonalBestSegmentSet) merged.ActivePersonalBestSegmentSet = edited.ActivePersonalBestSegmentSet;
                 if (edited.UsePersonalBestAsReferenceTime != baseline.UsePersonalBestAsReferenceTime) merged.UsePersonalBestAsReferenceTime = edited.UsePersonalBestAsReferenceTime;
-                Reconcile(route);
             }
+            Reconcile(route);
         }
         RoutePreset? active = incoming.Route.Presets.FirstOrDefault(route => route.Id == incoming.Route.ActiveRouteId);
         if (active?.Data is { } selected) Apply(incoming, selected);
@@ -141,11 +177,20 @@ public static class RouteComparisonService
     {
         if (route.Data is not { } data) return;
         var current = new AppSettings { Route = new RouteSettings { SplitRoute = route.SplitRoute } };
-        var groups = SplitConditionDataRows.Describe(route.SplitRoute).ToList();
+        // Disabled rows remain part of the stored route. Only active rows participate
+        // in comparisons and in the current run's segment boundaries.
+        var groups = SplitConditionDataRows.Describe(route.SplitRoute, includeDisabled: true).ToList();
+        var changedTargets = groups.Where(group =>
+                data.PreviousConditions.TryGetValue(group.Id, out var previous) &&
+                !SettingsChangePolicy.SameCondition(previous, group.Condition, ignoreOrder: true))
+            .Select(group => group.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        data.PreviousConditions = groups.ToDictionary(group => group.Id, group => group.Condition.Clone(),
+            StringComparer.OrdinalIgnoreCase);
         var keys = groups.SelectMany(group => group.Rows.Select(row => row.Key)).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var main = groups.Where(group => !group.IsAttached).ToList();
+        keys.UnionWith(groups.Where(group => group.Rows.Count > 1).Select(group => group.Id));
+        var main = SplitConditionDataRows.Describe(route.SplitRoute).Where(group => !group.IsAttached).ToList();
         var mainIds = main.Select(group => group.Id).ToList();
-        var previousById = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var previousById = new Dictionary<string, string>(data.DisabledSegmentStarts, StringComparer.OrdinalIgnoreCase);
         string predecessor = string.Empty;
         foreach (string id in data.MainSplitIds)
         {
@@ -153,17 +198,28 @@ public static class RouteComparisonService
             previousById[id] = predecessor;
             predecessor = id;
         }
-        var changedSegments = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var changedSegments = new HashSet<string>(changedTargets, StringComparer.OrdinalIgnoreCase);
+        foreach (var (id, start) in previousById)
+            if (changedTargets.Contains(start)) changedSegments.Add(id);
+        data.DisabledSegmentStarts.Clear();
+        foreach (var disabled in route.SplitRoute.Where(entry => !entry.Enabled && !entry.IsAttached))
+            if (previousById.TryGetValue(disabled.Id, out string? from))
+                data.DisabledSegmentStarts[disabled.Id] = from;
         for (int index = 0; index < mainIds.Count; index++)
         {
             string id = mainIds[index];
-            if (!previousById.TryGetValue(id, out var oldPrevious) ||
+            if (previousById.TryGetValue(id, out var oldPrevious) &&
                 !string.Equals(index == 0 ? string.Empty : mainIds[index - 1], oldPrevious, StringComparison.OrdinalIgnoreCase))
                 changedSegments.Add(id);
         }
 
         foreach (ReferenceSplitSet set in data.Comparison.ReferenceSplitSets.Concat(data.Comparison.PersonalBestTimeSets))
         {
+            foreach (var group in groups.Where(group => changedTargets.Contains(group.Id)))
+            {
+                set.Splits.Remove(group.Id);
+                if (group.IsAttached) set.Splits.Remove(group.Rows[0].Key);
+            }
             CleanValues(set.Splits, keys);
             TimeSpan previous = TimeSpan.Zero;
             foreach (var group in main)
@@ -171,6 +227,7 @@ public static class RouteComparisonService
                 if (!group.TryGetTime(set.Splits, out TimeSpan time)) continue;
                 if (time < previous)
                 {
+                    set.Splits.Remove(group.Id);
                     foreach (var row in group.Rows)
                         set.Splits.Remove(row.Key);
                 }
@@ -178,12 +235,12 @@ public static class RouteComparisonService
             }
         }
 
-        HashSet<string> segmentKeys = mainIds.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        HashSet<string> segmentKeys = groups.Where(group => !group.IsAttached)
+            .Select(group => group.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach (ReferenceSplitSet set in data.Comparison.PersonalBestSegmentSets)
         {
             CleanValues(set.Splits, segmentKeys);
-            if (data.MainSplitIds.Count > 0)
-                foreach (string id in changedSegments) set.Splits.Remove(id);
+            foreach (string id in changedSegments) set.Splits.Remove(id);
         }
         data.MainSplitIds = mainIds;
         var active = new AppSettings { Route = current.Route, Comparison = data.Comparison };

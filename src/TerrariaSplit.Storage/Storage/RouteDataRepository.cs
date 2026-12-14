@@ -12,7 +12,7 @@ public sealed class RouteDataRepository
         this.splitTimeSets = splitTimeSets ?? new SplitTimeSetRepository();
     }
 
-    public bool LoadInto(AppSettings settings, ComparisonSettings? legacySelection = null, bool preview = false)
+    internal bool LoadInto(AppSettings settings, ComparisonSettings? legacySelection = null, bool preview = false)
     {
         bool imported = false;
         foreach (RoutePreset route in settings.Route.Presets)
@@ -35,7 +35,11 @@ public sealed class RouteDataRepository
         return imported;
     }
 
-    public RouteComparisonData? Load(string routeId) => Load(routeId, preview: false);
+    public RouteComparisonData? Load(string routeId)
+    {
+        using var lease = SettingsFileGuard.AcquireSettings(splitTimeSets.SettingsDirectory);
+        return Load(routeId, preview: false);
+    }
 
     private RouteComparisonData? Load(string routeId, bool preview)
     {
@@ -44,10 +48,25 @@ public sealed class RouteDataRepository
         bool hasSelection = File.Exists(path);
         if (!hasSelection && (!Directory.Exists(repository.RouteDirectory) ||
             !Directory.EnumerateFiles(repository.RouteDirectory, "*.json", SearchOption.AllDirectories).Any())) return null;
-        RouteComparisonData data = hasSelection
-            ? JsonFileStore.Read<RouteComparisonData>(path, "route data") ?? throw new InvalidDataException($"Could not read route data '{routeId}'.")
-            : new RouteComparisonData();
+        RouteComparisonData data = new();
+        if (hasSelection)
+        {
+            try
+            {
+                data = System.Text.Json.JsonSerializer.Deserialize<RouteComparisonData>(
+                    File.ReadAllText(path), JsonFileStore.JsonOptions) ??
+                    throw new System.Text.Json.JsonException("Missing route selection.");
+            }
+            catch (System.Text.Json.JsonException)
+            {
+                // The time sets are independent files. Rebuild only the selector;
+                // a preview must not write to disk. Never treat an I/O error as corruption.
+                if (!preview) SettingsFileGuard.PreserveDamagedFile(path);
+                hasSelection = false;
+            }
+        }
         data.MainSplitIds ??= [];
+        data.DisabledSegmentStarts ??= new(StringComparer.OrdinalIgnoreCase);
         data.Comparison ??= new();
         data.Comparison.ReferenceSplitSets = repository.LoadReferenceSets(createDefaults: false, preview);
         data.Comparison.PersonalBestTimeSets = repository.LoadPersonalBestTimeSets();
@@ -56,14 +75,19 @@ public sealed class RouteDataRepository
         PersonalBestSetService.SyncPersonalBestTimesFromActiveSet(settings);
         PersonalBestSetService.SyncPersonalBestSegmentsFromActiveSet(settings);
         data.LoadedFingerprint = hasSelection ? RouteComparisonService.Fingerprint(data) : string.Empty;
-        data.LoadedComparison = AppSettingsCloner.CloneComparisonSettings(data.Comparison);
+        data.CaptureBaseline();
         return data;
     }
 
     public OperationResult Save(RouteSettings routes)
     {
-        using var lease = SettingsFileGuard.Acquire(splitTimeSets.SettingsDirectory);
-        using var transaction = new SettingsSaveTransaction();
+        using var lease = SettingsFileGuard.AcquireSettings(splitTimeSets.SettingsDirectory);
+        return SaveUnderLease(routes);
+    }
+
+    private OperationResult SaveUnderLease(RouteSettings routes)
+    {
+        using var transaction = new SettingsSaveTransaction(splitTimeSets.SettingsDirectory);
         OperationResult result = Save(routes, transaction);
         if (result.Succeeded) transaction.Commit();
         return result;
@@ -81,7 +105,7 @@ public sealed class RouteDataRepository
                 string desired = RouteComparisonService.Fingerprint(data);
                 string baseline = savedRevisions.GetValueOrDefault(data.StorageSessionId, data.LoadedFingerprint);
                 if (desired == baseline) continue;
-                RouteComparisonData? current = Load(route.Id);
+                RouteComparisonData? current = Load(route.Id, preview: false);
                 string actual = current?.LoadedFingerprint ?? string.Empty;
                 if (actual != desired && actual != baseline)
                     return OperationResult.Failure($"Data for route '{route.Name}' changed on disk. Reopen settings before editing it.");
@@ -95,10 +119,18 @@ public sealed class RouteDataRepository
                 OperationResult result = repository.SaveComparisonSets(comparison, transaction);
                 if (result.Failed) return result;
 
-                RouteComparisonData selection = route.Data.Clone();
-                SettingsPersistenceProjection.RemoveExternalSplitSets(new AppSettings { Comparison = selection.Comparison });
-                selection.Comparison.PersonalBestTimes.Clear();
-                selection.Comparison.PersonalBestSegmentTimes.Clear();
+                var selection = new RouteComparisonData
+                {
+                    MainSplitIds = route.Data.MainSplitIds,
+                    DisabledSegmentStarts = route.Data.DisabledSegmentStarts,
+                    Comparison = new ComparisonSettings
+                    {
+                        ActiveReferenceSplitSet = comparison.ActiveReferenceSplitSet,
+                        ActivePersonalBestTimeSet = comparison.ActivePersonalBestTimeSet,
+                        ActivePersonalBestSegmentSet = comparison.ActivePersonalBestSegmentSet,
+                        UsePersonalBestAsReferenceTime = comparison.UsePersonalBestAsReferenceTime
+                    }
+                };
                 OperationResult selectionResult = transaction.Write(
                     Path.Combine(repository.RouteDirectory!, "selection.json"), selection, "route data selection");
                 if (selectionResult.Failed) return selectionResult;
@@ -117,9 +149,17 @@ public sealed class RouteDataRepository
         if (plan.RouteId == "race") return PersonalBestFinalizationResult.Declined(plan.PlanId);
         try
         {
-            RouteComparisonData data = Load(plan.RouteId) ?? new RouteComparisonData();
+            using var lease = SettingsFileGuard.AcquireSettings(splitTimeSets.SettingsDirectory);
+            RouteComparisonData data = Load(plan.RouteId, preview: false) ?? new RouteComparisonData();
             List<SplitRouteEntry> entries = ReadRouteEntries(plan.RouteId) ?? AppSettingsCloner.CloneRouteEntries(plan.RouteEntries ?? []);
             var route = new RoutePreset { Id = plan.RouteId, Name = plan.RouteId, SplitRoute = entries, Data = data };
+            // A settings commit can finish changing the route before the previous run's PB arrives.
+            var original = (plan.RouteEntries ?? []).Where(entry => entry.Enabled && !entry.IsAttached).ToList();
+            var current = entries.Where(entry => entry.Enabled && !entry.IsAttached).ToList();
+            bool SameBoundary(int oldIndex, int currentIndex) =>
+                oldIndex < 0 || currentIndex < 0 ? oldIndex == currentIndex :
+                original[oldIndex].Id == current[currentIndex].Id &&
+                SettingsChangePolicy.SameCondition(original[oldIndex].Condition, current[currentIndex].Condition, ignoreOrder: true);
             ComparisonSettings comparison = data.Comparison;
             ReferenceSplitSet? segmentSnapshot = null;
             ReferenceSplitSet? timeSnapshot = null;
@@ -128,15 +168,13 @@ public sealed class RouteDataRepository
                 ReferenceSplitSet target = comparison.PersonalBestSegmentSets.FirstOrDefault(set => set.Name == plan.TargetSegmentSet)
                     ?? new ReferenceSplitSet { Name = plan.TargetSegmentSet };
                 var values = new Dictionary<string, string>(target.Splits, StringComparer.OrdinalIgnoreCase);
-                List<string> oldIds = (plan.RouteEntries ?? []).Where(entry => entry.Enabled && !entry.IsAttached).Select(entry => entry.Id).ToList();
-                List<string> currentIds = entries.Where(entry => entry.Enabled && !entry.IsAttached).Select(entry => entry.Id).ToList();
                 bool changed = false;
                 foreach ((string id, string text) in segmentRequest.Splits)
                 {
-                    int oldIndex = oldIds.IndexOf(id), currentIndex = currentIds.IndexOf(id);
-                    if (oldIndex < 0 || currentIndex < 0 ||
-                        (oldIndex == 0 ? string.Empty : oldIds[oldIndex - 1]) !=
-                        (currentIndex == 0 ? string.Empty : currentIds[currentIndex - 1])) continue;
+                    int oldIndex = original.FindIndex(item => item.Id == id);
+                    int currentIndex = current.FindIndex(item => item.Id == id);
+                    if (oldIndex < 0 || currentIndex < 0 || !SameBoundary(oldIndex, currentIndex) ||
+                        !SameBoundary(oldIndex - 1, currentIndex - 1)) continue;
                     if (TimeText.TryParse(text, out TimeSpan time) &&
                         (!values.TryGetValue(id, out string? existing) || !TimeText.TryParse(existing, out TimeSpan best) || time < best))
                     {
@@ -156,7 +194,8 @@ public sealed class RouteDataRepository
                         comparison.ActivePersonalBestSegmentSet = segmentSnapshot.Name;
                 }
             }
-            if (plan.TimeSnapshot is { } timeRequest)
+            if (plan.TimeSnapshot is { } timeRequest && original.Count == current.Count &&
+                Enumerable.Range(0, current.Count).All(index => SameBoundary(index, index)))
             {
                 ReferenceSplitSet? target = comparison.PersonalBestTimeSets.FirstOrDefault(set => set.Name == plan.TargetTimeSet);
                 SplitRouteEntry? final = (plan.RouteEntries ?? []).LastOrDefault(entry => entry.Enabled && !entry.IsAttached);
@@ -175,9 +214,9 @@ public sealed class RouteDataRepository
                 }
             }
             RouteComparisonService.Reconcile(route);
-            OperationResult saved = Save(new RouteSettings { Presets = [route] });
+            OperationResult saved = SaveUnderLease(new RouteSettings { Presets = [route] });
             return new PersonalBestFinalizationResult(plan.PlanId, true, segmentSnapshot, timeSnapshot,
-                saved.Failed ? [saved] : [], saved.Succeeded ? Load(plan.RouteId) : null);
+                saved.Failed ? [saved] : [], saved.Succeeded ? Load(plan.RouteId, preview: false) : null);
         }
         catch (Exception exception)
         {

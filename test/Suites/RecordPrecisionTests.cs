@@ -1,4 +1,5 @@
 using System.Globalization;
+using TerrariaSplit.Race.Client;
 using TerrariaSplit.Statistics;
 using TerrariaSplit.UI.Rendering;
 using TerrariaSplit.UI.Wpf;
@@ -10,10 +11,117 @@ internal static class RecordPrecisionTests
 {
     public static IEnumerable<TestCase> All()
     {
+        yield return TestCase.Sync("rewind trims open conditions and biome finish freezes the first stable sample", TestSuite.Flow, RewindAndFinish);
         yield return TestCase.Sync("record precision parses decimal times exactly and round-trips every centisecond", TestSuite.Core, ExactTimeParsing);
         yield return TestCase.Sync("record precision aligns archived cumulatives segment PBs statistics and completion animations", TestSuite.Flow, RecordPrecisionJourney);
         yield return TestCase.Sync("record precision stores only observed condition times, including partial and legacy runs", TestSuite.Flow, ConditionTimes);
+        yield return TestCase.Sync("record precision distinguishes item thresholds, transient biome samples and manual totals", TestSuite.Flow, DistinctConditions);
+        yield return TestCase.Sync("practice edits repair both directions, advance the live timer and isolate reset events", TestSuite.Flow, PracticeJourney);
         yield return TestCase.Async("record precision statistics sum the displayed segment bests without losing a centisecond", TestSuite.Windows, StatisticsSumJourney);
+    }
+
+    private static void DistinctConditions()
+    {
+        var settings = CreateSettings(1, false);
+        string item = SplitCatalog.CreateItemEverOwnedFactKey(8);
+        settings.Route.SplitRoute[0].Condition = SplitCondition.All([
+            SplitCondition.Fact(item, SplitFactComparison.AtLeast, 1),
+            SplitCondition.Fact(item, SplitFactComparison.AtLeast, 5)]);
+        var status = new SplitStatus(SplitCatalog.Build(settings).Single());
+        status.TryComplete(CoreAndRunTests.Facts((item, 1)), TimeSpan.FromSeconds(10), 0);
+        status.TryComplete(CoreAndRunTests.Facts((item, 5)), TimeSpan.FromSeconds(50), 0);
+        StatisticsReport Report(SplitStatus source)
+        {
+            var captured = SplitStatusSnapshot.FromStatus(source);
+            var times = SplitConditionDataRows.RecordedTimes([captured], true);
+            var best = new RunFinalizer().CreatePersonalBestPlan(1, settings, settings, [captured])!;
+            return StatisticsReport.Build(settings, Snapshot("PB", best.PersonalBestTimes!), times);
+        }
+        var report = Report(status);
+        Check.True(SplitStatusSnapshot.FromStatus(status).TryGetEarliestFactTime(item, out var first));
+        Check.Equal(TimeSpan.FromSeconds(10), first);
+        Check.Sequence(["0:10.00", "0:50.00"], report.Rows.Select(row => row.PersonalTimeText));
+        Check.Equal(TimeSpan.FromSeconds(50), report.ReferenceTotal);
+        status.SetTime(TimeSpan.FromSeconds(60));
+        Check.Equal(TimeSpan.FromSeconds(60), Report(status).ReferenceTotal);
+        status.SetTime(TimeSpan.FromSeconds(30));
+        status.AddSatisfiedFactKeys(CoreAndRunTests.Facts((item, 5)), TimeSpan.FromSeconds(65));
+        Check.Sequence(["0:10.00", "--"], Report(status).Rows.Select(row => row.PersonalTimeText));
+        Check.Equal(TimeSpan.FromSeconds(30), Report(status).ReferenceTotal);
+        var manualSettings = AppSettingsCloner.Clone(settings);
+        manualSettings.Comparison.UsePersonalBestAsReferenceTime = true;
+        manualSettings.Comparison.PersonalBestTimes = SplitConditionDataRows.RecordedTimes([SplitStatusSnapshot.FromStatus(status)], false);
+        var pbReference = ReferenceSplitSetService.GetActiveReferenceSet(manualSettings);
+        Check.Equal(TimeSpan.FromSeconds(30), StatisticsReport.Build(manualSettings, pbReference, manualSettings.Comparison.PersonalBestTimes).ReferenceTotal);
+        var payload = RaceRoutePayloadFactory.Create(manualSettings);
+        Check.True(RaceRoutePayloadFactory.TryDeserializeSyncedSettings(payload, out var received, out _));
+        Check.Equal("0:30.00", received.ReferenceSet!.Splits[status.Definition.Id]);
+        var data = SplitConditionDataRows.RecordedTimes([SplitStatusSnapshot.FromStatus(status)], false);
+        var rows = SplitConditionDataRows.Describe(settings.Route.SplitRoute).Single();
+        ComparisonTimeEditor.StoreDraft(settings, data, [(rows.Rows[0].Key, "0:10")], false);
+        Check.True(rows.TryGetTime(data, out var manual) && manual == TimeSpan.FromSeconds(30));
+        ComparisonTimeEditor.StoreDraft(settings, data, [(rows.Rows[1].Key, "0:25")], false);
+        Check.True(rows.TryGetTime(data, out var edited) && edited == TimeSpan.FromSeconds(25));
+        const string biome = "biome:jungle:active";
+        settings.Route.SplitRoute[0].Condition = SplitCondition.Any([SplitCondition.Fact(biome), SplitCondition.Fact("boss:a")]);
+        var alternative = new SplitStatus(SplitCatalog.Build(settings).Single());
+        alternative.TryComplete(CoreAndRunTests.Facts((biome, true)), TimeSpan.FromSeconds(10), 0);
+        alternative.TryComplete(CoreAndRunTests.Facts((biome, false)), TimeSpan.FromSeconds(11), 0);
+        alternative.TryComplete(CoreAndRunTests.Facts(("boss:a", true)), TimeSpan.FromSeconds(50), 0);
+        var result = Report(alternative);
+        Check.Equal("--", result.Rows[0].PersonalTimeText);
+        Check.Equal(TimeSpan.FromSeconds(50), result.RunTotal);
+    }
+
+    private static void RewindAndFinish()
+    {
+        const string boss = "boss:plantera:defeated";
+        const string jungle = "biome:jungle:active";
+        var runtime = new WatcherRuntimeProcessor(TimeSpan.Zero);
+        var condition = SplitCondition.All([SplitCondition.Fact(boss), SplitCondition.Fact(jungle)]);
+        runtime.SetDefinitions([new SplitDefinition("last", "Last", condition, [], [], [])]);
+        static long At(int ms) => 1 + TestTiming.Timestamp(TimeSpan.FromMilliseconds(ms));
+        RuntimeProcessorTickResult Tick(int ms, bool bossDone, bool inside) => runtime.Tick(
+            ApplicationFlowTests.Snapshot(CoreAndRunTests.Facts((boss, bossDone), (jungle, inside)), enteredWorld: ms == 0), At(ms), []);
+        Tick(0, false, false);
+        Tick(10, false, false);
+        Tick(30000, true, false);
+        Tick(30999, true, true);
+        runtime.ApplyCommand(RuntimeCommand.SetPracticeTotalTime(TimeSpan.FromSeconds(5)), At(31000));
+        Tick(31000, true, false);
+        Tick(36000, true, true);
+        var end = Tick(36020, true, true);
+        var last = end.Snapshot.Statuses.Single();
+        Check.Equal(TimeSpan.FromSeconds(10), last.Time);
+        Check.Equal(last.Time, end.Snapshot.ElapsedAt(At(40000)));
+        Check.True(last.TryGetEarliestFactTime(boss, out var first));
+        Check.Equal(TimeSpan.FromSeconds(5), first);
+        Check.Equal(1, end.Events.Count(e => e.Kind == RunEventKind.RunCompleted));
+    }
+
+    private static void PracticeJourney()
+    {
+        var runtime = new WatcherRuntimeProcessor(TimeSpan.Zero);
+        runtime.SetDefinitions(SplitCatalog.Build(CreateSettings(3, false)));
+        long now = 1;
+        var queue = new RuntimeCommandSequencer(runtime, () => now);
+        void Command(RuntimeCommand command, int seconds)
+        {
+            now = 1 + seconds * System.Diagnostics.Stopwatch.Frequency;
+            queue.Queue(command);
+            queue.Drain();
+        }
+        Command(RuntimeCommand.CompleteNextSplitManually(), 0);
+        Command(RuntimeCommand.CompleteNextSplitManually(), 10);
+        Command(RuntimeCommand.SetPracticeSplitTime(0, TimeSpan.FromSeconds(30)), 12);
+        Command(RuntimeCommand.CompleteNextSplitManually(), 15);
+        Check.Equal(TimeSpan.FromSeconds(33), runtime.CaptureSnapshot(now).Statuses[1].Time);
+        Command(RuntimeCommand.SetPracticeSplitTime(1, TimeSpan.FromSeconds(20)), 16);
+        Check.Equal(TimeSpan.FromSeconds(20), runtime.CaptureSnapshot(now).Statuses[0].Time);
+        queue.Queue(RuntimeCommand.CompleteNextSplitManually());
+        queue.Queue(RuntimeCommand.Reset());
+        Check.Equal(0, queue.Drain().Events.Count);
+        Check.Equal(SplitTimerPhase.NotStarted, runtime.CaptureSnapshot(now).TimerPhase);
     }
 
     private static void ConditionTimes()
@@ -45,6 +153,9 @@ internal static class RecordPrecisionTests
         var unfinished = status with { Time = null, CompletedFactKeys = [facts[0]],
             FactCompletionTimes = new Dictionary<string, TimeSpan> { [facts[0]] = times[facts[0]] } };
         var partialTimes = SplitConditionDataRows.RecordedTimes([unfinished], includeSplitTotals: true);
+        history.RecordRun([unfinished]);
+        var onlyChild = store.LoadRunHistories().Single(entry => !entry.Splits.ContainsKey(def.Id));
+        Check.Equal("0:10.00", onlyChild.Splits.Single().Value);
         Check.Equal(0, SplitConditionDataRows.RecordedTimes([unfinished], includeSplitTotals: false).Count);
         var unfinishedReport = StatisticsReport.Build(settings, reference, partialTimes);
         Check.True(unfinishedReport.RunTotal is null);

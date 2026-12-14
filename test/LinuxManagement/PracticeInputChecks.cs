@@ -34,24 +34,38 @@ internal static class PracticeInputChecks
             var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(40) };
             var watch = Stopwatch.StartNew();
             bool sent = false;
+            PixelPoint? movedTo = null;
+            string geometry = "unmeasured";
             timer.Tick += (_, _) =>
             {
                 try
                 {
                     if (closed.IsCompleted) { frame.Continue = false; return; }
-                    if (watch.Elapsed > TimeSpan.FromSeconds(4)) throw new TimeoutException($"No response to {input}; sent={sent}");
+                    if (watch.Elapsed > TimeSpan.FromSeconds(4)) throw new TimeoutException(
+                        $"No response to {input}; sent={sent}; active={picker.IsActive}; focus={picker.IsKeyboardFocusWithin}; {geometry}");
                     if (sent || !picker.IsActive || !picker.IsKeyboardFocusWithin) return;
                     var start = new ProcessStartInfo("xdotool") { UseShellExecute = false };
+                    bool moving = false;
                     if (input == "click")
                     {
                         var button = picker.GetLogicalDescendants().OfType<Button>().Single(b => b.Name == "PracticeSlot3");
-                        var position = button.PointToScreen(new Point(button.Bounds.Width / 2, button.Bounds.Height / 2));
-                        start.Arguments = $"mousemove {position.X} {position.Y} click 1";
+                        if (!button.IsArrangeValid || !button.IsEffectivelyVisible ||
+                            button.Bounds.Width <= 0 || button.Bounds.Height <= 0) return;
+                        var center = button.TranslatePoint(new Point(button.Bounds.Width / 2, button.Bounds.Height / 2), picker);
+                        if (center is not Point local || picker.TryGetPlatformHandle() is not { HandleDescriptor: "XID" } window)
+                            return;
+                        // The compositor can move a mapped dialog before Avalonia receives its new origin.
+                        // Let X11 translate the client point. Click only on an actual pointer enter.
+                        var point = PixelPoint.FromPoint(local, picker.RenderScaling);
+                        moving = movedTo != point || !button.IsPointerOver;
+                        geometry = $"xid={window.Handle}; picker={picker.Position}; slot={button.Bounds}; target={point}; hover={button.IsPointerOver}";
+                        start.Arguments = moving ? $"mousemove --window {window.Handle} {point.X} {point.Y}" : "click 1";
+                        movedTo = point;
                     }
                     else start.Arguments = "key " + input;
                     using var command = Process.Start(start) ?? throw new InvalidOperationException("Missing xdotool.");
                     if (!command.WaitForExit(1500) || command.ExitCode != 0) throw new InvalidOperationException("Input failed.");
-                    sent = true;
+                    sent = !moving;
                 }
                 catch (Exception ex) { failure = ex; frame.Continue = false; }
             };

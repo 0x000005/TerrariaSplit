@@ -60,14 +60,17 @@ public sealed class LinuxForegroundWorldCreator(ILinuxWorldSeedFilter? seedFilte
             var workflow = new ModernCreationWorkflow<LinuxMenuSnapshot>(session);
             var files = await workflow.RunAsync(snapshot, template, prepare,
                 (options, seed, ct) => EvaluateAsync(process, options, seed, ct),
-                ct => TerrariaSplit.Linux.Zenith.LinuxZenithStarCatchAutomation.RunAsync(process, snapshot, input, ct), token)
+                ct => TerrariaSplit.Linux.Zenith.LinuxZenithStarCatchAutomation.RunAsync(process, snapshot, input, ct), token, enterWorld)
                 .ConfigureAwait(false);
             if (enterWorld)
+            {
+                if (files.WorldPath is null) throw new InvalidDataException("The created world path is missing.");
                 await session.ClickAsync("PlayWorld", TerrariaMenuPage.WorldSelect, s => s.Page == TerrariaMenuPage.InWorld &&
                     s.ActivePlayerPath == files.PlayerPath && s.ActiveWorldPath == files.WorldPath,
                     token, filePath: files.WorldPath, timeout: TimeSpan.FromSeconds(30)).ConfigureAwait(false);
-            else await TryHoverWorldSeedAsync(session, files.WorldPath, token).ConfigureAwait(false);
-            return new(true, enterWorld, files.PlayerPath, files.WorldPath, "World creation completed.");
+            }
+            return new(true, enterWorld, files.PlayerPath, files.WorldPath,
+                files.WorldPath is null ? "World generation started." : "World creation completed.");
         }
         catch (OperationCanceledException) { throw; }
         catch (Exception exception)
@@ -214,17 +217,6 @@ public sealed class LinuxForegroundWorldCreator(ILinuxWorldSeedFilter? seedFilte
             return new(false, false, playerPath, worldPath, exception.Message) { Fault = fault };
         }
         finally { gate.Release(); }
-    }
-
-    private static async Task TryHoverWorldSeedAsync(MenuSession session, string worldPath, CancellationToken token)
-    {
-        try { await session.HoverWorldSeedAsync(worldPath, token).ConfigureAwait(false); }
-        catch (OperationCanceledException) { throw; }
-        catch (Exception exception) when (exception is InvalidOperationException or IOException or InvalidDataException or TimeoutException)
-        {
-            AppLog.Event(Microsoft.Extensions.Logging.LogLevel.Warning, "LinuxForeground", "world-seed.hover-unavailable",
-                new { worldPath, diagnostic = exception.Message });
-        }
     }
 
     internal class MenuSession(X11ForegroundInput input, ILinuxMenuReader observer)

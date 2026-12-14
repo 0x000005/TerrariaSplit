@@ -123,7 +123,7 @@ sealed class PipelineChecks(string root)
         Check(pool.CurrentInstallation is null, "native-pool-starts-before-server-is-installed");
         string stagingDirectory = Path.Combine(nativeRoot, "installation-staging");
         Directory.CreateDirectory(stagingDirectory);
-        CopyDirectory(Path.GetDirectoryName(serverSource)!, stagingDirectory);
+        CopyServerRuntime(Path.GetDirectoryName(serverSource)!, stagingDirectory);
         // Publish the complete fixture atomically so discovery cannot start a server
         // whose runtime dependencies are still being copied.
         Directory.Delete(installationDirectory);
@@ -307,13 +307,18 @@ sealed class PipelineChecks(string root)
         return owned.ToArray();
     }
 
-    private static void CopyDirectory(string source, string destination)
+    private static void CopyServerRuntime(string source, string destination)
     {
-        foreach (string directory in Directory.EnumerateDirectories(source, "*", SearchOption.AllDirectories))
-            Directory.CreateDirectory(Path.Combine(destination, Path.GetRelativePath(source, directory)));
-        foreach (string file in Directory.EnumerateFiles(source, "*", SearchOption.AllDirectories))
+        // Dedicated generation uses the Mono runtime and lib64, not the
+        // client's textures, songs, audio samples or fonts.
+        string native = Path.Combine(source, "lib64");
+        var files = Directory.EnumerateFiles(source);
+        if (Directory.Exists(native))
+            files = files.Concat(Directory.EnumerateFiles(native, "*", SearchOption.AllDirectories));
+        foreach (string file in files)
         {
             string copy = Path.Combine(destination, Path.GetRelativePath(source, file));
+            Directory.CreateDirectory(Path.GetDirectoryName(copy)!);
             File.Copy(file, copy);
             if (OperatingSystem.IsLinux()) File.SetUnixFileMode(copy, File.GetUnixFileMode(file));
         }

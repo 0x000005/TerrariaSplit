@@ -43,7 +43,7 @@ internal abstract partial class RaceCoordinator : IRacePanelShell, IDisposable, 
     private readonly Action raceTimerColorChanged;
     private readonly Action resetRaceTimer;
     private readonly Action<SystemEvent> publishSystemEvent;
-    private readonly Func<TimeSpan, CancellationToken, Task<bool>> applyRacePenalty;
+    private readonly Func<TimeSpan, Task<bool>, CancellationToken, Task<bool>> applyRacePenalty;
     private readonly RaceProgressSession progress;
     private readonly object progressViewUpdateLock = new();
     private CancellationTokenSource? restartCancellation;
@@ -75,7 +75,7 @@ internal abstract partial class RaceCoordinator : IRacePanelShell, IDisposable, 
         Action clearRouteOverride,
         Func<RaceSettings, bool> updateRaceSettings,
         Action<SystemEvent> publishSystemEvent,
-        Func<TimeSpan, CancellationToken, Task<bool>> applyRacePenalty,
+        Func<TimeSpan, Task<bool>, CancellationToken, Task<bool>> applyRacePenalty,
         RaceClientSession raceSession,
         IRaceSpeechEngine speechEngine,
         Action raceTimerColorChanged,
@@ -105,6 +105,7 @@ internal abstract partial class RaceCoordinator : IRacePanelShell, IDisposable, 
         this.publishSystemEvent = publishSystemEvent;
         this.applyRacePenalty = applyRacePenalty;
         session = raceSession;
+        bossPenalties = new BossPenaltySettlements(() => session.ServerUtcNow);
         roomSession = new RaceRoomSession(session, logger, StopRoomWorkAsync, UnlockRaceWorldBestEffortAsync,
             () => InvokeOwnerThreadAsync(() =>
             {
@@ -407,14 +408,14 @@ internal abstract partial class RaceCoordinator : IRacePanelShell, IDisposable, 
             SaveDraftState(draftState with { Role = RacePanelRole.Host, SeedText = seed ?? draftState.SeedText });
             try
             {
-                var (world, actualSeed) = await generator.GenerateAsync(
+                var world = await generator.GenerateAsync(
                     options, seed, getSettings().General.Language, CreateClampedProgress(progress), token);
                 token.ThrowIfCancellationRequested();
                 if (world.Succeeded)
                 {
                     localWorldPath = world.WorldPath;
-                    SaveDraftState(draftState with { SeedText = actualSeed, LocalWorldPath = world.WorldPath });
-                    return RacePanelWorldGenerationResult.Success();
+                    SaveDraftState(draftState with { SeedText = world.Seed!.SeedText, LocalWorldPath = world.WorldPath });
+                    return world;
                 }
 
                 AppLog.Failure("Race", "race.world.generation.failed", "Race world generation failed.", world.Message);
@@ -440,12 +441,19 @@ internal abstract partial class RaceCoordinator : IRacePanelShell, IDisposable, 
         RaceWorldSettings worldSettings,
         string seedText,
         IProgress<int>? progress = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        UploadAssignedWorldAsync(serverUrl, nickname, worldPath, worldSettings,
+            string.IsNullOrWhiteSpace(seedText) ? null : new RaceSeedAssignment(seedText.Trim(), RaceSeedSource.Fixed),
+            progress, cancellationToken);
+
+    private Task<RaceOperationResult<RaceRoomState>> UploadAssignedWorldAsync(
+        string serverUrl, string nickname, string worldPath, RaceWorldSettings worldSettings,
+        RaceSeedAssignment? seed, IProgress<int>? progress, CancellationToken cancellationToken)
     {
         var busy = RaceOperationResult<RaceRoomState>.Failure("race_busy", Localize("Another operation is in progress."));
         if (disposed || roomSession.Exiting) return Task.FromResult(busy);
         return hostOperation.RunAsync(token => UploadCoreAsync(serverUrl, nickname, worldPath,
-            worldSettings, seedText, progress, token), busy, cancellationToken);
+            worldSettings, seed, progress, token), busy, cancellationToken);
     }
 
     private async Task<RaceOperationResult<RaceRoomState>> UploadCoreAsync(
@@ -453,7 +461,7 @@ internal abstract partial class RaceCoordinator : IRacePanelShell, IDisposable, 
         string nickname,
         string worldPath,
         RaceWorldSettings worldSettings,
-        string seedText,
+        RaceSeedAssignment? seed,
         IProgress<int>? progress = null,
         CancellationToken cancellationToken = default)
     {
@@ -475,13 +483,9 @@ internal abstract partial class RaceCoordinator : IRacePanelShell, IDisposable, 
             Nickname = nickname,
             Role = RacePanelRole.Host,
             LocalWorldPath = normalizedWorldPath,
-            SeedText = string.IsNullOrWhiteSpace(seedText) ? draftState.SeedText : seedText
+            SeedText = seed?.SeedText ?? string.Empty
         });
 
-        string effectiveSeedText = string.IsNullOrWhiteSpace(seedText) ? draftState.SeedText : seedText.Trim();
-        RaceSeedAssignment? seed = string.IsNullOrWhiteSpace(effectiveSeedText)
-            ? session.State?.Seed
-            : new RaceSeedAssignment(effectiveSeedText.Trim(), RaceSeedSource.Fixed);
         RaceRoutePayload route = RaceRoutePayloadFactory.Create(getBaseSettings());
         RaceOperationResult<RaceRoomState> result;
         string uploadWorldPath = normalizedWorldPath;
@@ -505,9 +509,9 @@ internal abstract partial class RaceCoordinator : IRacePanelShell, IDisposable, 
                 createdRoomDuringUpload = true;
             }
 
-            uploadWorldPath = worldFiles.PrepareForUpload(
+            uploadWorldPath = await worldFiles.PrepareForUploadAsync(
                 normalizedWorldPath,
-                DateTimeOffset.Now);
+                DateTimeOffset.Now, cancellationToken);
             RaceWorldSettings uploadWorldSettings = worldSettings with
             {
                 WorldName = Path.GetFileNameWithoutExtension(uploadWorldPath)
@@ -542,11 +546,11 @@ internal abstract partial class RaceCoordinator : IRacePanelShell, IDisposable, 
             {
                 RoomCode = result.Value?.RoomCode ?? draftState.RoomCode,
                 LocalWorldPath = uploadWorldPath,
-                SeedText = effectiveSeedText
+                SeedText = seed?.SeedText ?? string.Empty
             });
             if (result.Value is RaceRoomState state)
             {
-                RememberObtainedWorldFile(state.RoomCode, state.WorldFile, resetTimer: true);
+                RememberObtainedWorldFile(state, state.WorldFile, resetTimer: true);
                 StartLocalWorldPreparation(state, uploadWorldPath);
             }
         }
@@ -643,6 +647,24 @@ internal abstract partial class RaceCoordinator : IRacePanelShell, IDisposable, 
         return result;
     }
 
+    private async Task RestartLocalAndReportAsync(RaceRoomState state)
+    {
+        var operation = Volatile.Read(ref inGameOperationId);
+        var result = await RebuildLocalRacePackageAsync(state).ConfigureAwait(false);
+        if (result.Succeeded || result.ErrorCode == "restart_canceled" || !IsCurrentPackage(state)) return;
+        PostOwnerThread(() =>
+        {
+            if (!IsCurrentPackage(state)) return;
+            if (result.ErrorCode == "world_lock_failed" && IsTerrariaProcessUnavailable(result.Message))
+            {
+                SetLocalPreparationStage(RaceLocalPreparationStage.WaitForGame);
+                return;
+            }
+            SetLocalPreparationStage(RaceLocalPreparationStage.None);
+            SetInGameOperationFailure(operation, result.Message);
+        });
+    }
+
     private async Task<RaceOperationResult<RaceRoomState>> RebuildLocalRacePackageAsync(RaceRoomState? restartState)
     {
         await restartLifecycleGate.WaitAsync().ConfigureAwait(false);
@@ -672,7 +694,7 @@ internal abstract partial class RaceCoordinator : IRacePanelShell, IDisposable, 
                 RacePlayerFileStatus.Creating,
                 RaceWorldFileStatus.Downloading,
                 GetRngControlStartingStatus(restartState),
-                cancellationToken: cancellationToken);
+                cancellationToken: cancellationToken, packageRevision: restartState.PackageRevision);
             ApplyOperationState(notReady);
             if (!notReady.Succeeded)
             {
@@ -692,8 +714,9 @@ internal abstract partial class RaceCoordinator : IRacePanelShell, IDisposable, 
             {
                 if (IsCurrentPackage(restartState) && !cancellationToken.IsCancellationRequested) ResetRaceTimerForNewWorld();
             }).ConfigureAwait(false);
-            await DownloadWorldForStateAsync(restartState, force: true, cancellationToken).ConfigureAwait(false);
+            var rebuild = await DownloadWorldForStateAsync(restartState, force: true, cancellationToken).ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
+            if (!rebuild.Succeeded) return rebuild;
 
             RaceRoomState? current = session.State;
             if (current is null || !IsCurrentPackage(restartState))
@@ -701,13 +724,6 @@ internal abstract partial class RaceCoordinator : IRacePanelShell, IDisposable, 
                 return RaceOperationResult<RaceRoomState>.Failure(
                     "restart_failed",
                     "The Race package changed while the local reset was running.");
-            }
-
-            var returnedToMenu = await worldSession.ReturnToMenuAsync(cancellationToken).ConfigureAwait(false);
-            if (!returnedToMenu.Succeeded && !IsTerrariaProcessUnavailable(returnedToMenu.Message))
-            {
-                await MarkRestartUnavailableAsync(restartState.PackageRevision, returnedToMenu.Message);
-                return RaceOperationResult<RaceRoomState>.Failure("restart_return_to_menu_failed", returnedToMenu.Message);
             }
 
             if (!string.IsNullOrWhiteSpace(previousWorldPath) &&
@@ -765,7 +781,7 @@ internal abstract partial class RaceCoordinator : IRacePanelShell, IDisposable, 
         }
     }
 
-    private async Task DownloadWorldForStateAsync(
+    private async Task<RaceOperationResult<RaceRoomState>> DownloadWorldForStateAsync(
         RaceRoomState state,
         bool force,
         CancellationToken cancellationToken)
@@ -774,38 +790,32 @@ internal abstract partial class RaceCoordinator : IRacePanelShell, IDisposable, 
         if (worldFile is null)
         {
             logger.LogInformation("Race room has no uploaded world yet.");
-            return;
+            return RaceOperationResult<RaceRoomState>.Failure("world_required", "The room has no uploaded world.");
         }
 
         string serverFileName = worldFiles.NormalizeFileName(worldFile.FileName);
         if (string.IsNullOrWhiteSpace(serverFileName))
         {
             logger.LogInformation("Race room world file has an empty filename.");
-            return;
+            return RaceOperationResult<RaceRoomState>.Failure("invalid_world_file", "The room world filename is invalid.");
         }
 
-        if (!force && HasCurrentLocalWorld(state.RoomCode, worldFile))
+        if (!force && HasCurrentLocalWorld(state, worldFile))
         {
             MarkWorldReadyForAlreadyInstalledWorldIfNeeded(state);
-            return;
+            return RaceOperationResult<RaceRoomState>.Success(state);
         }
 
-        string destinationPath = worldFiles.CreateDownloadPath(state);
+        string destinationPath = await worldFiles.CreateDownloadPathAsync(state, cancellationToken);
         ReportLocalPreparationStage(state, RaceLocalPreparationStage.DownloadWorld);
-        _ = await session.UpdatePreparationStatusAsync(
+        var downloading = await session.UpdatePreparationStatusAsync(
             RacePlayerFileStatus.Waiting,
             RaceWorldFileStatus.Downloading,
             GetRngControlIdleStatus(state),
             cancellationToken: cancellationToken, packageRevision: state.PackageRevision);
-        RaceWorldFileTransferResult download;
-        try
-        {
-            download = await session.DownloadWorldFileAsync(destinationPath, cancellationToken);
-        }
-        catch (OperationCanceledException)
-        {
-            return;
-        }
+        if (!downloading.Succeeded) return downloading;
+        var download = await session.DownloadWorldFileAsync(destinationPath, cancellationToken);
+        if (!download.Succeeded) cancellationToken.ThrowIfCancellationRequested();
 
         if (!download.Succeeded)
         {
@@ -820,13 +830,14 @@ internal abstract partial class RaceCoordinator : IRacePanelShell, IDisposable, 
             }
 
             AppLog.Failure("Race", "race.world.download.failed", "Could not download the race world.", download.Message);
-            return;
+            return RaceOperationResult<RaceRoomState>.Failure("world_download_failed", download.Message);
         }
 
-        if (!IsCurrentPackage(state) || cancellationToken.IsCancellationRequested)
+        if (disposed || !IsCurrentPackage(state) || cancellationToken.IsCancellationRequested)
         {
             worldFiles.Delete(download.WorldPath);
-            return;
+            cancellationToken.ThrowIfCancellationRequested();
+            return RaceOperationResult<RaceRoomState>.Failure("package_changed", "The Race package changed during download.");
         }
 
         await InvokeOwnerThreadAsync(() =>
@@ -834,20 +845,26 @@ internal abstract partial class RaceCoordinator : IRacePanelShell, IDisposable, 
             if (disposed || cancellationToken.IsCancellationRequested || !IsCurrentPackage(state)) return;
             localWorldPath = download.WorldPath;
             SaveDraftState(draftState with { LocalWorldPath = download.WorldPath });
-            RememberObtainedWorldFile(state.RoomCode, download.WorldFile, resetTimer: true);
+            RememberObtainedWorldFile(state, download.WorldFile, resetTimer: !force);
         });
-        if (disposed || !IsCurrentPackage(state)) return;
+        if (disposed || !IsCurrentPackage(state))
+            return RaceOperationResult<RaceRoomState>.Failure("package_changed", "The Race package changed before preparation.");
         cancellationToken.ThrowIfCancellationRequested();
-        _ = await MarkWorldLockStartingAsync(cancellationToken, state.PackageRevision);
+        var starting = await MarkWorldLockStartingAsync(cancellationToken, state.PackageRevision);
+        if (!starting.Succeeded) return starting;
         TerrariaRaceWorldLockResult worldLockResult = await LockRaceWorldAsync(
             download.WorldPath,
             state.Determinism,
             cancellationToken,
             preparationState: state);
+        if (force && worldLockResult.Succeeded && IsCurrentPackage(state))
+            worldLockResult = await worldSession.ReturnToMenuAsync(cancellationToken).ConfigureAwait(false);
         RaceOperationResult<RaceRoomState> ready = await MarkWorldLockResultAsync(
             worldLockResult, cancellationToken, state.PackageRevision, state);
         ApplyOperationState(ready);
         LogRaceOperationFailure(ready, "mark world ready");
+        return worldLockResult.Succeeded ? ready :
+            RaceOperationResult<RaceRoomState>.Failure("world_lock_failed", worldLockResult.Message);
     }
 
     public Task LeaveAsync() => roomSession.ExitAsync(RoomExitReason.Leave);
@@ -1003,7 +1020,7 @@ internal abstract partial class RaceCoordinator : IRacePanelShell, IDisposable, 
     {
         if (disposed || roomSession.Exiting || state.WorldFile is not {} file) return;
         CancelWorldLockRetry();
-        preparation.Start(worldFiles.CreateRevisionKey(state.RoomCode, file),
+        preparation.Start(worldFiles.CreateRevisionKey(state, file),
             token => PrepareLocalWorldAsync(state, worldPath, token));
     }
 
@@ -1303,7 +1320,7 @@ internal abstract partial class RaceCoordinator : IRacePanelShell, IDisposable, 
                 if (update.Kind == RacePackageChangeKind.Restarted)
                 {
                     CancelScheduledRaceStart();
-                    _ = RebuildLocalRacePackageAsync(state);
+                    _ = RestartLocalAndReportAsync(state);
                 }
                 else
                 {
@@ -1374,16 +1391,19 @@ internal abstract partial class RaceCoordinator : IRacePanelShell, IDisposable, 
         handledStartPackageRevision = state.PackageRevision;
         handledStartSequence = state.StartSequence;
         countdown.Start($"{state.InstanceId}:{state.PackageRevision}:{state.StartSequence}",
-            token => RunScheduledRaceStartAsync(TimeSpan.FromMilliseconds(state.StartCountdownMilliseconds), token));
+            token => RunScheduledRaceStartAsync(state, token));
     }
 
     private async Task RunScheduledRaceStartAsync(
-        TimeSpan countdownDuration,
+        RaceRoomState scheduled,
         CancellationToken cancellation)
     {
         try
         {
-            var started = await worldSession.StartAsync(countdownDuration,
+            TimeSpan Remaining() => TimeSpan.FromMilliseconds(Math.Clamp(
+                Math.Ceiling((scheduled.ScheduledStartUtc!.Value - session.ServerUtcNow).TotalMilliseconds),
+                0, scheduled.StartCountdownMilliseconds));
+            var started = await worldSession.StartAsync(Remaining,
                 Localize("Race Starting in {0}"), cancellation).ConfigureAwait(false);
 
             if (!started.Succeeded)
@@ -1422,13 +1442,13 @@ internal abstract partial class RaceCoordinator : IRacePanelShell, IDisposable, 
         }
 
         string serverFileName = worldFiles.NormalizeFileName(worldFile.FileName);
-        string worldFileKey = worldFiles.CreateRevisionKey(state.RoomCode, worldFile);
+        string worldFileKey = worldFiles.CreateRevisionKey(state, worldFile);
         if (string.IsNullOrWhiteSpace(serverFileName))
         {
             return;
         }
 
-        if (HasCurrentLocalWorld(state.RoomCode, worldFile))
+        if (HasCurrentLocalWorld(state, worldFile))
         {
             MarkWorldReadyForAlreadyInstalledWorldIfNeeded(state);
             return;
@@ -1475,7 +1495,7 @@ internal abstract partial class RaceCoordinator : IRacePanelShell, IDisposable, 
     {
         try
         {
-            await DownloadWorldForStateAsync(state, force: false, cancellation);
+            _ = await DownloadWorldForStateAsync(state, force: false, cancellation);
         }
         catch (Exception ex) when (ex is InvalidOperationException or IOException or HttpRequestException or TimeoutException)
         {
@@ -1491,18 +1511,18 @@ internal abstract partial class RaceCoordinator : IRacePanelShell, IDisposable, 
         }
     }
 
-    private bool HasCurrentLocalWorld(string roomCode, RaceWorldFileInfo worldFile)
+    private bool HasCurrentLocalWorld(RaceRoomState state, RaceWorldFileInfo worldFile)
     {
         string serverFileName = worldFiles.NormalizeFileName(worldFile.FileName);
-        string revisionKey = worldFiles.CreateRevisionKey(roomCode, worldFile);
-        return string.Equals(activeWorldRoomCode, roomCode, StringComparison.OrdinalIgnoreCase) &&
+        string revisionKey = worldFiles.CreateRevisionKey(state, worldFile);
+        return string.Equals(activeWorldRoomCode, state.RoomCode, StringComparison.OrdinalIgnoreCase) &&
             string.Equals(activeWorldFileName, serverFileName, WorldPathComparison) &&
             string.Equals(activeWorldRevisionKey, revisionKey, WorldPathComparison) &&
             !string.IsNullOrWhiteSpace(localWorldPath) &&
             worldFiles.Exists(localWorldPath);
     }
 
-    private void RememberObtainedWorldFile(string roomCode, RaceWorldFileInfo? worldFile, bool resetTimer)
+    private void RememberObtainedWorldFile(RaceRoomState state, RaceWorldFileInfo? worldFile, bool resetTimer)
     {
         string serverFileName = worldFiles.NormalizeFileName(worldFile?.FileName);
         if (worldFile is null || string.IsNullOrWhiteSpace(serverFileName))
@@ -1510,13 +1530,13 @@ internal abstract partial class RaceCoordinator : IRacePanelShell, IDisposable, 
             return;
         }
 
-        string revisionKey = worldFiles.CreateRevisionKey(roomCode, worldFile);
+        string revisionKey = worldFiles.CreateRevisionKey(state, worldFile);
         if (string.Equals(activeWorldRevisionKey, revisionKey, WorldPathComparison))
         {
             return;
         }
 
-        activeWorldRoomCode = roomCode;
+        activeWorldRoomCode = state.RoomCode;
         activeWorldFileName = serverFileName;
         activeWorldRevisionKey = revisionKey;
         if (resetTimer)
@@ -1540,7 +1560,7 @@ internal abstract partial class RaceCoordinator : IRacePanelShell, IDisposable, 
         try
         {
             result = await worldSession.LockAsync(worldPath, determinism, room.WorldSettings,
-                session.Nickname ?? draft.Nickname, draft.PlayerTemplateCode, () => IsRaceEntryAllowed(session.State),
+                session.Nickname ?? draft.Nickname, draft.PlayerTemplateCode, () => IsRaceEntryAllowed(session.State, session.ServerUtcNow),
                 Localize, stage => ReportLocalPreparationStage(preparationState, stage), cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException)
@@ -1574,11 +1594,11 @@ internal abstract partial class RaceCoordinator : IRacePanelShell, IDisposable, 
         return result;
     }
 
-    private static bool IsRaceEntryAllowed(RaceRoomState? state)
+    private static bool IsRaceEntryAllowed(RaceRoomState? state, DateTimeOffset now)
     {
         return state is not null &&
             (state.Status == RaceRoomStatus.Running ||
-                state.ScheduledStartUtc is DateTimeOffset startUtc && DateTimeOffset.UtcNow >= startUtc);
+                state.ScheduledStartUtc is DateTimeOffset startUtc && now >= startUtc);
     }
 
     private void HandleWorldLockHealthFailed(TerrariaRaceWorldLockResult failure)

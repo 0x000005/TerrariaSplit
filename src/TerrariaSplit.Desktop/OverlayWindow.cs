@@ -57,7 +57,7 @@ internal sealed partial class OverlayWindow : Window
         CanResize = false;
         Action<Action> dispatch = action => Dispatcher.UIThread.Post(action);
         desktop = LinuxDesktopIntegration.Create(dispatch);
-        session = new DesktopRunSession(dispatch, Confirm, paths,
+        session = new DesktopRunSession(dispatch, prompt => Confirm(prompt, T("Update Personal Data")), paths,
             _ => Confirm(T("The timing route has changed. End the current run and apply these settings?")), watcher);
         race = new RaceShell(new SettingsSnapshotFactory(), AppLog.ForSource(),
             () => session.CurrentSettings, () => session.BaseSettings, () => session.ViewState,
@@ -137,6 +137,9 @@ internal sealed partial class OverlayWindow : Window
             args.Cancel = true;
             if (closing) return;
             closing = true;
+            session.StateChanged -= Refresh;
+            session.PresentationEffectRequested -= ApplyShellEffect;
+            session.RaceDisplayInvalidated -= race.RefreshDisplay;
             openingStatistics?.Cancel();
             desktop.SuspendHotkeys();
             controlTimer.Stop();
@@ -148,20 +151,17 @@ internal sealed partial class OverlayWindow : Window
             {
                 try
                 {
-                    await automationTask;
-                    await pool.DisposeAsync();
-                    await generator.DisposeAsync();
-                    PersistOverlayWindowPosition();
-                    OperationResult result = session.FinalizeForExit();
-                    if (result.Failed)
+                    await Client.ClientLifetime.CloseAsync(() => automationTask, async () =>
                     {
+                        PersistOverlayWindowPosition();
+                        OperationResult result = session.FinalizeForExit();
+                        if (!result.Failed) return;
                         var fault = PersistenceFault(result);
                         await DesktopDialogs.Message(Title!, fault.ToReport(), T("OK")).ShowDialog(this);
-                    }
+                    }, pool, generator, race);
                 }
                 finally
                 {
-                    await race.DisposeAsync();
                     exitReady = true;
                     Close();
                 }
@@ -216,7 +216,8 @@ internal sealed partial class OverlayWindow : Window
         }
         finally { launching = false; }
     }
-    private bool Confirm(string prompt) => IsVisible && DesktopDialogs.Confirm(management ?? this, prompt, T("OK"), T("Cancel"));
+    private bool Confirm(string prompt, string? title = null) =>
+        IsVisible && DesktopDialogs.Confirm(management ?? this, prompt, T("OK"), T("Cancel"), title);
     private static AppFault PersistenceFault(OperationResult failure) =>
         AppLog.Failure("Storage", "desktop.persistence.failed", failure.Message,
             "The desktop session could not persist the requested change.", failure.Exception);
@@ -271,9 +272,9 @@ internal sealed partial class OverlayWindow : Window
             RegisterHotkeys();
     }
 
-    private Task<bool> ApplyRacePenaltyAsync(TimeSpan penalty, CancellationToken token)
+    private Task<bool> ApplyRacePenaltyAsync(TimeSpan penalty, Task<bool> confirmation, CancellationToken token)
     {
-        return ready ? session.QueueRacePenalty(penalty, token) : Task.FromResult(false);
+        return ready ? session.QueueRacePenalty(penalty, confirmation, token) : Task.FromResult(false);
     }
 
     private void RefreshRacePresentation()
@@ -295,6 +296,7 @@ internal sealed partial class OverlayWindow : Window
     }
     private void Refresh()
     {
+        if (closing) return;
         var settings = session.CurrentSettings;
         if (!ReferenceEquals(lastSettings, settings))
         {
@@ -324,7 +326,7 @@ internal sealed partial class OverlayWindow : Window
     }
     private void RegisterHotkeys(bool resume = false)
     {
-        if (management is not null) return;
+        if (closing || management is not null) return;
         UpdateHotkeyState(resume ? desktop.ResumeHotkeys(session.CurrentSettings) : desktop.RegisterConfiguredHotkeys(session.CurrentSettings));
     }
     private void UpdateHotkeyState(IReadOnlyList<DesktopHotkeyRegistrationWarning> warnings)

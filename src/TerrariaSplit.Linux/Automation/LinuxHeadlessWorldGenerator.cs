@@ -126,7 +126,7 @@ public sealed class LinuxHeadlessWorldGenerator : IAsyncDisposable
         try
         {
             string config = TerrariaServerGeneration.BuildConfig(worldPath, settings, seedText, requestedWorldName,
-                appLanguage, Random.Shared.Next(20000, 60000));
+                appLanguage, Random.Shared.Next(20000, 60000), copiedSeed.Metadata);
             await File.WriteAllTextAsync(configPath, config, new UTF8Encoding(false), cancellationToken).ConfigureAwait(false);
             var startInfo = new ProcessStartInfo
             {
@@ -215,7 +215,7 @@ public sealed class LinuxHeadlessWorldGenerator : IAsyncDisposable
 
     internal static bool HasActiveFilters(AutoCreateWorldSettings settings) => WorldFilterRequest.IsEnabled(settings);
 
-    internal async Task<PoolBatch<LinuxAcceptedWorldSeed>> ScreenPoolCandidatesAsync(
+    internal async Task<SeedBatch<LinuxAcceptedWorldSeed>> ScreenPoolCandidatesAsync(
         AutoCreateWorldSettings settings, string serverVersion, int candidateCount, CancellationToken cancellationToken,
         int consecutiveCandidateFailures = 0)
     {
@@ -236,17 +236,14 @@ public sealed class LinuxHeadlessWorldGenerator : IAsyncDisposable
             return new(false, [], "The configured Linux resource filter does not support parallel candidate batches.");
         IReadOnlyList<LinuxSeedFilterResult> results = await batchFilter.EvaluateBatchAsync(candidates, serverVersion, cancellationToken).ConfigureAwait(false);
         if (results.Count != candidates.Length) return new(false, [], "The Linux resource filter returned an invalid candidate batch length.");
-        var accepted = new List<LinuxAcceptedWorldSeed>();
-        for (int index = 0; index < results.Count; index++)
+        return WorldSeedFilterFailurePolicy.Classify(results.Count, consecutiveCandidateFailures, index =>
         {
             LinuxSeedFilterResult result = results[index];
-            if (!result.Available) return new(false, [], result.Diagnostic);
-            consecutiveCandidateFailures = WorldSeedFilterFailurePolicy.Advance(consecutiveCandidateFailures, result.CandidateFailure);
-            if (WorldSeedFilterFailurePolicy.ShouldStop(consecutiveCandidateFailures))
-                return new(false, [], WorldSeedFilterFailurePolicy.FormatLimitReached(consecutiveCandidateFailures, result.Diagnostic));
-            if (result.Accepted) accepted.Add(acceptedSeeds[index]);
-        }
-        return new(true, accepted, $"Accepted {accepted.Count} of {candidates.Length} resource-filter candidates.", consecutiveCandidateFailures);
+            var kind = !result.Available ? WorldSeedFilterPredictionKind.Unavailable :
+                result.CandidateFailure ? WorldSeedFilterPredictionKind.CandidateFailure :
+                result.Accepted ? WorldSeedFilterPredictionKind.Accepted : WorldSeedFilterPredictionKind.Rejected;
+            return new WorldSeedFilterPrediction(kind, result.Diagnostic, null);
+        }, index => acceptedSeeds[index]);
     }
 
     private static async Task<TerrariaWorldSeedMetadata> WaitForWorldAsync(Process process, string worldPath, CancellationToken cancellationToken)

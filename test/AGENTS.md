@@ -4,6 +4,7 @@
 - 临时文件仅写 `Temp/`，生成指标写 `Results/`，机器无关基准放 `Baselines/`；`Diagnostics/` 与 `Probes/` 不属于默认测试。
 - 依赖原生 DLL 或本机 Terraria 的用例归入 `Native` 套件（`TERRARIA_SPLIT_TEST_SUITE=Native`），缺依赖必须失败，不得静默通过。
 - 测试须保持确定性（使用 fake、显式时间与小 fixture）；架构边界测试仅约束稳定模块边界。
+- 测试宿主遇到未知套件或零匹配时返回非零退出码。托管金字塔模拟器和诊断扫描器使用 `TERRARIA_SPLIT_TEST_SUITE=Diagnostics`，与生产筛选分开。默认套件使用子进程校验单实例和保存中断恢复。
 
 ## 测试入口
 
@@ -21,9 +22,9 @@ pwsh -NoProfile -File eng/Test-Workspace.ps1 -Platform Both -Suite All -Distribu
 |---|---|
 | `Default` | Windows 默认测试；Linux 存档与世界池、兼容性、进程观测、竞速导入、更新、Zenith、前台输入逻辑。 |
 | `Transport` | SDK 宿主启动回环服务端及 TCP 代理，模拟 Windows 和 Linux 客户端身份，测试断线、房间复用和消息去重。 |
-| `Desktop` | Linux 管理窗口、外观、竞速面板、练习选择、路线拖拽、输入与快捷键。需要 Xvfb、xauth、Openbox、xdotool、xprop、X11/XTest/Xext、libxcb、libxkbcommon、D-Bus 和 Python dbus-next。 |
+| `Desktop` | Linux 管理窗口、外观、竞速面板、练习选择、路线拖拽、输入与快捷键，以及真实浮层完成分段、退出并重读 PB。需要 Xvfb、xauth、Openbox、xdotool、xprop、X11/XTest/Xext、libxcb、libxkbcommon、D-Bus 和 Python dbus-next。 |
 | `Overlay` | Windows 生成 `test/Results/LinuxOverlayParity/windows-layout.json`，Linux 在 Xvfb 中比对。分机运行时先执行 `-Platform Windows`，将该文件复制到 Linux 相同相对路径再执行 `-Platform Linux`。 |
-| `Audio` | Linux 语音和音效。先准备下文的私有 PulseAudio 工具，使用空输出设备。 |
+| `Audio` | Linux 语音和音效。先准备下文的私有 PulseAudio 工具，使用空输出设备。`-Platform Both` 会用同一批 WAV、MP3、FLAC、Ogg Vorbis 样本验证 Windows 解码。 |
 | `Native` | Windows 需要实际 Terraria 和 ABI8 DLL，可用 `TERRARIA_SPLIT_TEST_TERRARIA_EXE` 指定游戏文件。Linux 需要 `-LinuxGameDirectory` 下的 `Terraria.exe`、`FNA.dll` 和 `TerrariaServer.bin.x86_64`；`-LinuxLibrary` 可指定 ABI8 `.so`。 |
 | `All` | 顺序执行所选平台的上述套件。Steam 游戏实机操作、发布包替换和双端原生库样本比对按下文单独执行。 |
 
@@ -40,6 +41,7 @@ Linux 本机执行时直接使用 Linux 路径，省去 `wsl.exe` 前缀。依�
 
 ### 桌面、浮层与声音
 
+- WSLg 窗口归属测试：发布 Foreground 测试宿主后，在 Debian 默认显示上执行 `wsl.exe -d Debian --exec ./.build/publish/TerrariaSplit.Linux.Foreground.Smoke/release_linux-x64/TerrariaSplit.Linux.Foreground.Smoke --verify-wslg-owner`。它使用未显示的自有窗口，验证真实进程和错误 PID，不移动鼠标或切换焦点。
 - [LinuxManagement](LinuxManagement/) 验证中英文设置、跨路线统计和应用失败后草稿保留。`pwsh -NoProfile -File test/LinuxManagement/Verify-LinuxManagement.ps1 -Render` 输出截图到 `test/Results/LinuxManagement/`。`run-practice.sh` 验证选择器焦点、数字键、End、回车、Esc 和鼠标，`--route-x11` 验证拖动、跨列松手和取消。只选择测试槽位，不安装存档。
 - [LinuxVisualSettings](LinuxVisualSettings/) 验证颜色、透明度、渐变和预览生命周期。[LinuxOverlay](LinuxOverlay/) 在 96 DPI 下以默认路线和 WR 比较两端布局、时间列命中边界、缩放、动画时间轴及默认画面白色数字的垂直中心（容差 2 像素）。`linux-render-metrics.json` 的 250 帧离屏测量包含绘制目标分配，不代表物理屏幕延迟。
 - [LinuxDesktopIntegration](LinuxDesktopIntegration/) 用独立 X11 和私有 D-Bus 检查穿透、置顶请求、按键冲突和 Portal 的全部／部分授权、拒绝、取消、注销、撤销及变更。`test/LinuxForeground/run-smoke.sh` 支持 `--wide-desktop`；[LinuxZenith](LinuxZenith/) 的 `run-x11.sh` 验证轨迹、失焦与取消，`inspect-assembly <Terraria.exe>` 核验生成阶段的元数据。

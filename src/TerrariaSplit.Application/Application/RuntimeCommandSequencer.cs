@@ -50,6 +50,10 @@ internal sealed class RuntimeCommandSequencer
                 continue;
             }
 
+            // Events and snapshot are delivered together. A reset replaces the
+            // snapshot, so events belonging to the prior run cannot be forwarded.
+            if (command.Command.Kind is RuntimeCommandKind.Reset or RuntimeCommandKind.SetDefinitions)
+                events?.Clear();
             IReadOnlyList<RunEvent> commandEvents = runtimeProcessor.ApplyCommand(
                 command.Command,
                 timestampProvider(),

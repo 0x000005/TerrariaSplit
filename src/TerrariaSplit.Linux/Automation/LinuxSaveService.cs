@@ -6,7 +6,6 @@ namespace TerrariaSplit.Linux.Automation;
 public sealed class LinuxSaveService
 {
     private readonly GameSaveFiles files;
-    private readonly SemaphoreSlim mutationGate = new(1, 1);
     private readonly Func<int, bool>? canModifySavesAtMainMenu;
     private readonly Action? validateBoundSession;
 
@@ -27,30 +26,11 @@ public sealed class LinuxSaveService
     public string BackupDirectory => files.BackupDirectory;
     public SaveInventory ReadInventory() => files.ReadInventory();
 
-    public async Task<SaveOperationResult> PrepareAsync(bool preserveExistingSaves, CancellationToken cancellationToken = default)
-    {
-        await mutationGate.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
-        {
-            return await Task.Run(() => files.Prepare(preserveExistingSaves, cancellationToken), cancellationToken).ConfigureAwait(false);
-        }
-        finally { mutationGate.Release(); }
-    }
+    public Task<SaveOperationResult> PrepareAsync(bool preserveExistingSaves, CancellationToken cancellationToken = default) =>
+        files.PrepareAsync(preserveExistingSaves, cancellationToken);
 
-    public async Task<SaveOperationResult> InstallPracticeAsync(
-        PracticeWorldSlot slot,
-        CancellationToken cancellationToken = default)
-    {
-        ArgumentNullException.ThrowIfNull(slot);
-        // Settings are mutable; do not let a UI edit change an in-flight installation.
-        var snapshot = new PracticeWorldSlot { Name = slot.Name, PlayerFilePath = slot.PlayerFilePath, WorldFilePath = slot.WorldFilePath };
-        await mutationGate.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
-        {
-            return await Task.Run(() => files.Install(snapshot, cancellationToken), cancellationToken).ConfigureAwait(false);
-        }
-        finally { mutationGate.Release(); }
-    }
+    public Task<SaveOperationResult> InstallPracticeAsync(PracticeWorldSlot slot, CancellationToken cancellationToken = default) =>
+        files.InstallPracticeAsync(slot, cancellationToken);
 
     public Task<SaveOperationResult> InstallPracticeAsync(
         PracticeWorldSettings settings,
@@ -69,12 +49,7 @@ public sealed class LinuxSaveService
     {
         ArgumentNullException.ThrowIfNull(lease);
         if (!lease.IsActive) return new(false, "The pooled world lease has already been released.");
-        await mutationGate.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
-        {
-            return await Task.Run(() => lease.Install(files, cancellationToken), cancellationToken).ConfigureAwait(false);
-        }
-        finally { mutationGate.Release(); }
+        return await files.RunExclusiveAsync(() => lease.Install(files, cancellationToken), cancellationToken).ConfigureAwait(false);
     }
 
     private void EnsureSaveMutationSafe()

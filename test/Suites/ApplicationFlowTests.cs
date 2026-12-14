@@ -1,3 +1,6 @@
+using TerrariaSplit.Application.Diagnostics;
+using TerrariaSplit.Application.Ports;
+
 namespace TerrariaSplit.Tests;
 
 internal static class ApplicationFlowTests
@@ -8,6 +11,7 @@ internal static class ApplicationFlowTests
         yield return TestCase.Sync("application sequenced commands preserve splits, retry failed history and reset before automation", TestSuite.Flow, WatcherOrdering);
         yield return TestCase.Sync("race events update system state and target only relevant views", TestSuite.Flow, SystemEventJourney);
         yield return TestCase.Async("race penalty receipts reflect each timer decision in one command batch", TestSuite.Flow, RacePenaltyReceipts);
+        yield return TestCase.Async("watcher keeps splitting across dispatch poll and diagnostic failures", TestSuite.Flow, WatcherRecovery);
         yield return TestCase.Sync("world-entry transition facts cannot skip or complete a split", TestSuite.Flow, WorldEntryTransitionFacts);
         yield return TestCase.Sync("manual split starts an idle run without completing a split", TestSuite.Flow, ManualSplitStartsIdleRun);
         yield return TestCase.Sync("manual split completes exactly one advanced split at the timer time without inventing conditions", TestSuite.Flow, ManualSplitJourney);
@@ -206,6 +210,59 @@ internal static class ApplicationFlowTests
         ApplicationUpdate createWorld = controller.HandleSystemEvent(new ControlCommandSystemEvent(
             AppCommand.QueueMenuAction(MenuActionKind.CreateWorld, DateTime.UtcNow)));
         Check.True(createWorld.Effects.OfType<SubmitRuntimeCommandEffect>().Any());
+    }
+
+    private sealed class IntermittentWatcher : ITerrariaWorldWatcher, ITerrariaUiScalePatchApplier
+    {
+        public int Polls;
+        public int Diagnostics;
+        public bool Disposed;
+
+        public TerrariaWatchSnapshot Poll()
+        {
+            if (++Polls == 2) throw new IOException("Transient poll failure.");
+            return Snapshot(CoreAndRunTests.Facts(("event:recovery", Polls >= 4)), enteredWorld: Polls == 1);
+        }
+
+        public TerrariaWatcherDiagnostics GetDiagnostics()
+        {
+            Diagnostics++;
+            if (Polls is 2 or 3) throw new IOException("Transient diagnostic failure.");
+            return TerrariaWatcherDiagnosticsDefaults.Empty with { Stage = "sample " + Polls };
+        }
+
+        public TerrariaUiScalePatchResult TryApply(CancellationToken token) => throw new InvalidOperationException();
+        public void Dispose() => Disposed = true;
+    }
+
+    private static async Task WatcherRecovery(CancellationToken token)
+    {
+        var input = new IntermittentWatcher();
+        int dispatches = 0;
+        var results = new System.Collections.Concurrent.ConcurrentQueue<WatcherPollNotification>();
+        var completed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using (var monitor = new TerrariaMonitorCoordinator(input, input, action =>
+        {
+            if (Interlocked.Increment(ref dispatches) == 1) throw new IOException("Lost dispatch.");
+            action();
+        }))
+        {
+            monitor.WatcherPollCompleted += update =>
+            {
+                results.Enqueue(update);
+                if (update.RunEvents.Any(item => item.Kind == RunEventKind.SplitCompleted))
+                    completed.TrySetResult();
+            };
+            monitor.SetRuntimeDefinitions([new SplitDefinition("recovery", "Recovery",
+                SplitCondition.Fact("event:recovery"), [], [], [])]);
+            await completed.Task.WaitAsync(TimeSpan.FromSeconds(6), token);
+        }
+        Check.True(input.Disposed);
+        Check.Equal(input.Polls - 1, input.Diagnostics);
+        Check.True(results.Any(entry => !entry.Snapshot.IsReady && entry.Error is IOException));
+        Check.True(results.Any(entry => entry.Snapshot.IsReady && entry.Error is IOException &&
+            entry.Diagnostics.Stage == "sample 1"));
+        Check.Equal(1, results.SelectMany(entry => entry.RunEvents).Count(item => item.Kind == RunEventKind.SplitCompleted));
     }
 
     private static async Task RacePenaltyReceipts(CancellationToken token)
@@ -681,7 +738,7 @@ internal static class ApplicationFlowTests
             Error: null)));
     }
 
-    private static TerrariaWatchSnapshot Snapshot(
+    internal static TerrariaWatchSnapshot Snapshot(
         TerrariaGameFacts facts,
         bool enteredWorld = false)
     {

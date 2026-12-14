@@ -8,14 +8,14 @@ internal sealed class LinuxRaceWorldFileWorkspace(ILogger logger, TimeProvider? 
 {
     public override StringComparison PathComparison => StringComparison.Ordinal;
 
-    protected override string CreateWorldPath(string stem) =>
-        RaceWorldWorkspaceFiles.CreateWorldPath(stem);
+    protected override ValueTask<string> CreateWorldPathAsync(string stem, CancellationToken token) =>
+        ValueTask.FromResult(RaceWorldWorkspaceFiles.CreateWorldPath(stem));
 
-    protected override string PrepareValidWorldForUpload(string sourcePath, DateTimeOffset timestamp)
+    protected override ValueTask<string> PrepareValidWorldForUploadAsync(string sourcePath, DateTimeOffset timestamp, CancellationToken token)
     {
-
+        token.ThrowIfCancellationRequested();
         sourcePath = Path.GetFullPath(sourcePath);
-        if (RaceWorldWorkspaceFiles.IsManagedWorldPath(sourcePath)) return sourcePath;
+        if (RaceWorldWorkspaceFiles.IsManagedWorldPath(sourcePath)) return ValueTask.FromResult(sourcePath);
 
         string targetPath = RaceWorldWorkspaceFiles.CreateWorldPath(CreateWorldStem(timestamp));
         var copiedPaths = new List<string>();
@@ -24,7 +24,7 @@ internal sealed class LinuxRaceWorldFileWorkspace(ILogger logger, TimeProvider? 
             CopyNewFile(sourcePath, targetPath, copiedPaths);
             if (File.Exists(sourcePath + ".bak"))
                 CopyNewFile(sourcePath + ".bak", targetPath + ".bak", copiedPaths);
-            return targetPath;
+            return ValueTask.FromResult(targetPath);
         }
         catch
         {

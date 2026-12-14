@@ -286,6 +286,7 @@ stateDiagram-v2
 
 - **`TerrariaMonitorCoordinator`**：
   - 统一包装 `WatcherLoop`、`RuntimeCommandSequencer`、`WatcherRuntimeProcessor`、`WatcherCompletionDispatcher` 与 `UiScalePatchScheduler`；
+  - 诊断读取独立于游戏采样；失败时保留最近一次可用诊断。监测循环出错后退避重试，重置或更换定义时丢弃同批旧事件。停止若超出同步等待期限，监测任务退出后再释放读取器；
   - 当收到 `SetDefinitions` 命令时，同步通过 `RuntimeObservedFactKeys.FromDefinitions` 计算当前路线最小事实集合并下发给 `ITerrariaWorldWatcher.SetObservedFactKeys`，减少无谓内存读取；
   - `WatcherRuntimeProcessor.CaptureSnapshot` 对比实时 `SplitTimerState` 与 `SplitTracker` 每项状态，未变化时直接复用上一帧 `RuntimeRunSnapshot` 引用，使 `ShouldPublishWatcherCompletion` 能以零分配 `ReferenceEquals` 快速短路。
 - **`TimerController` & `PendingMenuActionScheduler`**：
@@ -363,6 +364,7 @@ sequenceDiagram
 - **进程选择**：[LinuxTerrariaWorldWatcher](../src/TerrariaSplit.Linux/Observation/LinuxTerrariaWorldWatcher.cs) 通过 PID、启动时间和可执行文件识别原生游戏。正常绑定保持稳定；不兼容或连续三次探测失败时重新评估候选进程。竞速仅绑定指定的私有进程。
 - **只读观测**：通过 `process_vm_readv` 读取游戏进程，结合 ELF 符号、PE 元数据、Mono 运行时类型与字段签名校验布局。发布快照前复核会话身份。访问被拒、布局未就绪或字段不符时返回未知状态，不修改内核权限。菜单自动化另行验证目标窗口、焦点和输入结果。
 - **竞速启动**：`Linux.RaceHost` 使用独立游戏副本和 `-savedirectory`。`EntryPoint.PrepareLinuxSaveIsolation` 在游戏初始化阶段隔离 Steam 云存档，保留 Steam 登录。主菜单、引擎及主线程派发就绪后，Payload 核对宿主 UID、PID、启动时间和私有存档路径。游戏内命令服务由多个请求共用，退出房间时解除世界锁；私有游戏进程结束时释放运行目录。
+- **窗口归属**：原生 X11 和 Xvfb 直接校验 X-Resource 的进程号。WSLg 的 Xwayland 位于发行版外，首次绑定时通过 `/mnt/c/Windows/System32/wsl.exe --system` 只读核对目标的 PID 命名空间和 `NStgid`。仅在本次 X11 连接中复用验证结果，输入时仍核对窗口所有者、焦点和游戏进程身份。WSL 互操作不可用时停止自动输入。
 - **人物模板**：两端共用外观码验证。Windows 普通创图和竞速使用 `WindowsClipboardSnapshot`；Linux 前台使用 X11 选择区，私有副本通过 FNA/SDL3 核验原始文本和格式。不能可靠恢复的数据格式会阻止粘贴，其他应用在操作期间复制的新内容由其保有。
 
 ## 7. 游戏自动化、原生种子筛选与世界池
@@ -376,10 +378,10 @@ sequenceDiagram
   2. **先执行存档准备**：将非收藏存档移至备份目录（或 `PreserveExistingSaves` 模式下仅采集清点快照）——**必须在世界池安装与建人之前执行**，避免误删刚安装的池中世界；
   3. 按 `WorldPoolSignature` 申请池中世界。若命中，安装到 Terraria `Worlds/` 目录，确认安装成功后消费私有池条目，再创建人物并停在选图界面。
   4. 未安装池中世界时，双端现代菜单由 `ModernCreationWorkflow` 选择人物、设置世界选项和筛种。检查通过的种子、大小、难度、邪恶和种子选项持续到实际按下创建按钮，生成后用唯一新增的存档复核元数据。Windows 1.4.4 使用 `LegacyWorldCreationMenu` 和 `VisibleSeedLoop`。
-  5. 现代菜单等待生成完成并返回世界列表后，按本次世界文件路径读取 `UIWorldListItem` 下的 `Seed` 按钮真实矩形，仅悬停、不点击；世界池使用实际安装路径。等待可取消，失焦停止，定位失败只记 `WARN`，不撤销生成成功结果。`1.4.4` 保留旧流程。
+  5. 现代菜单确认进入生成阶段并完成接星任务后即可返回。仅在跳过高级种子菜单实际生效或需要自动进图时，等待保存并核验本次世界。跳过且无需进图时，按实际生成或安装的世界路径悬停 `UIWorldListItem` 的 `Seed` 按钮，不点击。等待可取消，失焦停止，定位失败只记 `WARN`。`1.4.4` 保留旧流程。
 - **高级种子菜单跳过**：`AutoCreateSeedMenuPolicy` 统一控制 UI 可用性与运行时检查；`SkipAdvancedSeedMenu` 默认关闭，仅无特殊／秘密／固定种子且没有生效筛选时可用。置灰保留偏好，不清理子选项；仅改变前台菜单流程，不改变世界池签名和竞速生成。
 - **存档操作**：现代菜单下的练习安装和创图共用主菜单确认、焦点检查、存档准备、再次确认和打开人物列表的顺序。目录按钮按当前游戏实例的存档位置解析。安装时 Windows 固定目录句柄，Linux 比较两侧挂载视图的设备和 inode。发生回滚时校验已安装文件的写入时间和内容摘要；若文件已被其他操作更新，保留新内容和原备份。仅有新清理批次时才整理专用备份目录，最多保留 50 批。
-- **输入与退出**：现代菜单文本逐批输入并回读；普通创图和竞速共用模板验证，剪贴板仅在内容仍由本次操作持有时恢复。退出先拒绝新操作，取消并等待当前任务结束，再释放输入、监测和竞速组件。
+- **输入与退出**：现代菜单文本逐批输入并回读；普通创图和竞速共用模板验证。Windows 自动创图使用专属 STA 线程备份、写入、核对并恢复剪贴板；仅恢复本次操作仍持有的内容。两端由 `GameSaveFiles` 串行执行后台存档操作。`ClientLifetime` 在停止自动化后先收尾成绩，再释放世界池和竞速组件。
 
 ### 7.2 原生 ABI8 种子筛选与线程预算
 
@@ -391,7 +393,7 @@ sequenceDiagram
 - **托管评估与尺寸换算（`WorldSeedFilterEngine`）**：
   - 仅提取完整复制种子中最后一个 `|` 之后的数字种子提交分析（不限制特殊/秘密种子选择，实际创图保留完整串）；随机邪恶在每个候选评估前先解析为具体猩红或腐化；
   - 将设置中存储的小世界基准档位换算为中/大世界实际格数后填充 72 字节 ABI8 请求结构（偏移 56 为版本，60 为地牢入口 mask，64 为最低树分数，68 为钩爪宝石 mask），DLL 不做二次缩放；
-  - 连续 3 次候选生成失败后停止筛选并输出诊断；普通未命中及单次超时跳过当前候选。缺失或不兼容的原生组件会停止筛选。
+  - 普通创图、世界池及竞速共用连续失败策略。排队和原生执行独立计时，小、中、大世界各阶段的默认上限分别是 5、15、45 秒。超时或候选生成失败跳过当前种子，连续 3 次停止并输出诊断；正常判定（包括未命中）清零计数。缺失或不兼容的原生组件会停止筛选。
 - **并发与物理核预算（[WorldFilterNativeClient](../src/TerrariaSplit.Terraria.Core/Filtering/WorldFilterNativeClient.cs) + `WorldFilterThreadPolicy`）**：
   - 平台层提供可用物理核心数，Windows 使用 `ProcessCpuTopology` 查询 CPU Sets，结合进程亲和性与处理器组去重；
   - 单世界自动线程数：$\max(1, \min(6, \lfloor 3 \times \text{availablePhysicalCores} / 4 \rfloor))$；多候选并发（后台世界池、竞速筛选）每世界固定 `1` 线程；
@@ -419,10 +421,12 @@ sequenceDiagram
 
 ### 8.2 客户端会话与总控闭环（`Race.Client` + `RaceShell`）
 - **`RaceClientSession`**：封装 SignalR 连接（带 `RaceReconnectRetryPolicy` 自动重连、重连后自动 `ResumeRoom` 与昵称重入恢复）、带指数退避（1s/2s/8s）的 HTTP `.wld` 上传，以及单次流式 HTTP `.wld` 下载（校验文件长度与 SHA-256，失败时清理临时文件）。
-- **进度上报**：`RaceProgressSession` 管理本局进度，`RaceProgressTransport` 按房间实例、规则包版本与本局标识隔离发送。应用房主路线和安装同一世界共用一次开赛前重置。分段按顺序发送，死亡单独发送。每次请求有截止时间，重试沿用事件 ID，服务端按成员和局去重。重连时等服务端确认恢复房间后再发送。重置、换局和退出会取消旧队列。
-- **准备与游戏控制**：`RacePreparation` 管理准备任务，`RaceWorldGenerator` 与 `RaceHostOperation` 负责房主操作，`RaceWorldLockSession` 串行更新游戏世界锁与随机控制。窗口通过异步任务等待状态变化。
+- **进度上报**：`RaceProgressSession` 管理本局进度，`RaceProgressTransport` 按房间实例、规则包版本与本局标识隔离发送。应用房主路线和安装同一世界共用一次开赛前重置。已确认的多图标子条件可独立上报。重置、起跑、分段和终点遇到临时失败时按原顺序重试，间隔上限 8 秒；死亡通知独立发送，最多 4 次。重连时服务端先加入广播组，再读取最新房间状态；客户端确认恢复后再发送。重置、换局和退出取消旧队列。
+- **重连与重开**：自动恢复在 10 秒预算内重试旧连接尚未释放造成的昵称冲突和临时网络异常。同一实例、同一规则包保留计时和进度；断线期间规则包版本增加则重建本地比赛，重新下载原始世界。世界缓存按房间实例、规则包版本与文件身份区分。
+- **同步开赛**：客户端通过 `GetServerTime` 采样，选取最低往返延迟样本，以单调时钟推算服务端时间。只有实时开赛事件触发进图；根据 `ScheduledStartUtc` 计算剩余时长，扣除本地排队和返回菜单的用时。已过截止时刻则直接进图。
+- **准备与游戏控制**：`RacePreparation` 管理准备任务，`RaceWorldGenerator` 与 `RaceHostOperation` 负责房主操作，`RaceWorldLockSession` 串行更新游戏世界锁与随机控制。Windows 生成、上传副本与下载使用当前进程的 `Main.WorldPath`，游戏端锁定时复核目录。窗口通过异步任务等待状态变化。
 - **房间与通知**：`RaceRoomSession` 管理加入、离开和关闭，合并并发退出请求。退出先取消并等待准备任务，再释放世界锁。`RacePresentation` 将提示和语音交给桌面端，并在关闭时结束待处理的通知。
-- **[RaceCoordinator](../src/TerrariaSplit.Client/Race)** 负责两端共同的房间状态、进度、开赛和游戏内菜单。每笔 Boss 罚时按房间、规则包、开赛序号和结算 ID 去重，计时器接受后才向游戏确认。平台 `RaceShell` 对接窗口、线程和启动方式。以下以 Windows 为例：
+- **[RaceCoordinator](../src/TerrariaSplit.Client/Race)** 负责两端共同的房间状态、进度、开赛和游戏内菜单。每笔 Boss 罚时按房间、规则包、开赛序号和结算 ID 去重。计时器预留罚时，游戏主线程执行击败并返回对应编号，监测线程在处理分段前提交已确认的罚时。游戏端重发未确认请求，超时释放遭遇。平台 `RaceShell` 对接窗口、线程和启动方式。以下以 Windows 为例：
   1. 房主通过 `TerrariaRaceWorldGenerationService`（原生并发筛选 + 无头 `TerrariaServer.exe`）生成或选择 `.wld` 并上传；
   2. 收到 `RacePackageChanged` 后，通过 `RaceRouteOverrideController` 临时覆盖主计时器路线与参考时间，并将 `.wld` 同步到 `RaceWorldFileWorkspace`；
   3. 驱动 `TerrariaRaceWorldLockService` 注入并配置游戏内世界锁、确定性熵种子、世纪之花花苞计划、Boss 罚时表与人物创建；
@@ -473,7 +477,7 @@ Linux 的 [TimerOverlayControl](../src/TerrariaSplit.Desktop/Overlay/TimerOverla
 
 ## 10. 数据持久化与统计（`Storage` / `Statistics`）
 
-同一数据目录允许多实例读取。配置、路线和成绩提交使用 `SettingsFileGuard` 的目录写锁，保存前对照加载时的文件内容，冲突时拒绝覆盖。损坏的配置和参考时间文件在恢复默认值、覆盖或清理前，先将原始字节保存为同名 `.bak`，每个文件只保留最近一份。备份失败时停止覆盖。
+桌面入口使用 `ClientLifetime` 的用户级命名互斥量限制单实例，更新助手和独立服务端不占用客户端锁。配置、路线和成绩共用 `SettingsFileGuard` 目录锁，保存前对照加载时的文件内容，冲突时拒绝覆盖。配置、参考时间和路线选择文件损坏时，先将原始字节保存为同名 `.bak`，每个文件只保留最近一份。备份失败时停止覆盖。
 
 两端用 `SettingsEditSession` 判断操作是否可用。设置窗口打开期间禁用整份配置和路线切换。先读候选，再确认、提交；取消和失败都保留原来的配置目标。每局的归属取自开局路线。`RecordedTimes` 为历史和 PB 提取条件完成时刻；旧历史缺少的子条件不依照整段时间补齐。写入成功回执到达前保留归档请求，失败可在下次收尾时重试。历史列表由 `StatisticsHistoryIndex` 后台建立索引，按需读取选中的局。
 
@@ -483,7 +487,7 @@ Linux 的 [TimerOverlayControl](../src/TerrariaSplit.Desktop/Overlay/TimerOverla
   - `Data/routes/`：带稳定 ID 的共享路线定义（`RoutePresetRepository`）；`Data/route-data/<Id>/`：路线的选择状态、参考、累计 PB、单段最佳和历史（`RouteDataRepository` / 路线范围的 `SplitTimeSetRepository` / `RunStatsRepository`）；
   - `Worlds/`（及世界池子目录）：练习存档、世界池索引 `world-pool.json` 与预生成 `.wld`、私有 `scratch/` 临时目录；
   - `terrariasplit.log`（客户端）与 `terrariasplit-race-server.log`（服务端）：UTF-8 JSON Lines 滚动日志。
-- **持久化可靠性**：`JsonFileStore` 先写临时文件再替换目标；Windows 共享冲突（32）、锁冲突（33）或无法移除被替换文件（1175）时，使用同一临时文件最多尝试 4 次，间隔 50/100/200ms。`SettingsSaveTransaction` 只追踪本次保存涉及的文件，提交失败时回滚已写入的配置、路线和成绩，成功后再更新基准指纹。此机制处理运行时错误，不保证断电时的跨文件原子性。
+- **持久化可靠性**：`JsonFileStore` 先写临时文件再替换目标；Windows 共享冲突（32）、锁冲突（33）或无法移除被替换文件（1175）时，使用同一临时文件最多尝试 4 次，间隔 50/100/200ms。`SettingsSaveTransaction` 在更改配置、路线和成绩前将原始字节及目标摘要写入 `Settings/.save-pending`，以目录改名为 `.save-completed` 作为提交点。进程中断后，下次取得设置锁时逆序还原未提交内容，保留不匹配的外部修改；已提交的事务只清理恢复记录。
 - **路线与配置分离**：配置保存 `Route.ActiveRouteId` 和名称，路线定义与参考／PB 选择和内容在写配置文件时移除；路线库及其 `RouteComparisonData` 通过 `[JsonIgnore]` 提供给草稿和运行快照。路线定义及成绩分别按加载会话的内容指纹检测真实修改与竞争写入；未修改的数据不重写，草稿的实际数据编辑按原始值合并到最新 PB 快照。计时结构只用于判断是否重建本局及清理局部失效成绩，不参与存储分区。
 - **统计聚合**：`StatisticsTableBuilder` 将当前路线配置、选定参考时间集、选定运行记录及累计/单段 PB 投影为不可变 `StatisticsTableRow` 列表供 `StatisticsWindow` 展示。
 - **跨路线历史查看**：`RunHistoryRecord` 以原有名称／累计数据为基础，附带独立 `RunHistoryRoute` 快照；统计窗口汇总普通路线历史，以记录对象而非名称识别选择，切换到该记录所属路线的私有统计上下文。普通路线使用当前路线数据，已移除路线可使用归档快照；全程不提交路线切换命令或写回参考选择，已有竞速历史不列出。
@@ -523,7 +527,7 @@ Linux 的 [TimerOverlayControl](../src/TerrariaSplit.Desktop/Overlay/TimerOverla
 - **JSON Lines 存储与轮转（`RollingLogWriter`）**：
   - 客户端写入用户数据目录 `terrariasplit.log`，服务端写入程序目录 `terrariasplit-race-server.log` 并同步输出控制台，格式为 UTF-8 JSON Lines（`schemaVersion = 1`）；
   - 保留当前活动文件与 4 份编号归档，单文件目标上限 `10 MiB`（单条超大记录保持完整不拆行）；遇到旧格式活动日志时先轮转归档再按新格式写入；
-  - 日志目录不可写时回退至系统临时目录下的 `TerrariaSplit/<用户名>`；多实例并发时自动附加 `.<pid>.<guid8>.log` 后缀隔离写入。
+  - 日志目录不可写时回退至系统临时目录下的 `TerrariaSplit/<用户名>`；日志文件被占用时自动附加 `.<pid>.<guid8>.log` 后缀隔离写入。
 - **关联标识、故障模型与诊断打包**：
   - 每进程生成 `sessionId`，业务流程通过 `AppLog.BeginOperation` / `BeginStep`（`AsyncLocal`）传播 `operationId`、`operation` 与 `stage`，时间线还原以 `sessionId + sequence` 为准；
   - 创图操作只记录 `AutomationDiagnostics` 明确选取的世界选项和有效筛选条件，不序列化整份设置或人物模板。两端共用 `AutomationResult` 传递失败阶段、故障代码和异常，由操作入口记录一次最终失败。
@@ -540,5 +544,5 @@ Linux 的 [TimerOverlayControl](../src/TerrariaSplit.Desktop/Overlay/TimerOverla
 - **自定义确定性测试宿主（`test/TerrariaSplit.Tests.csproj`）**：
   - 入口 `test/Suites/Program.cs`（WinForms/WPF 路径通过 `StaTestHost` 在 STA 线程运行），按领域与平台边界组织完整行为链；`RouteDataTests` 覆盖路线成绩隔离、升级导入、局部清理、局内热更新、设置草稿与新 PB 合并、收尾归属、竞速不归档和配置切换确认；
   - 依赖真实原生 `TerrariaSplit.WorldFilter.dll` 与本机 Terraria 的高成本用例隔离在 `Native` 套件（需显式设置 `TERRARIA_SPLIT_TEST_SUITE=Native` 运行，缺少依赖时直接报失败）；
-  - 支持 `$env:TERRARIA_SPLIT_TEST_FILTER` 按关键字聚焦运行。
+  - 支持 `$env:TERRARIA_SPLIT_TEST_FILTER` 按关键字聚焦运行，未知套件或零匹配返回非零退出码。历史模拟器与扫描器的验证通过 `TERRARIA_SPLIT_TEST_SUITE=Diagnostics` 单独执行。
 - **独立诊断与基准工具（`test/TerrariaSplit.Diagnostics.csproj`）**：提供启动指标（`StartupMetrics`）、筛选配额/压力测试（`FilterQuotaMetrics`、`WorldFilterStress`）、运行时内存布局探针（`RuntimeLayoutProbe`）与历史金字塔/丛林深度分析命令，输出隔离在 `test/Results/` 与 `test/Temp/`。

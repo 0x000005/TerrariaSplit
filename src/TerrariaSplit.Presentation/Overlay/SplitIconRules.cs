@@ -362,7 +362,7 @@ internal static class SplitIconRules
         bool found = false;
         foreach (string factKey in factKeys)
         {
-            if (status.TryGetFactCompletionTime(factKey, out TimeSpan candidate) &&
+            if (status.TryGetEarliestFactTime(factKey, out TimeSpan candidate) &&
                 (!found || candidate < time))
             {
                 time = candidate;

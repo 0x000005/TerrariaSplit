@@ -173,9 +173,16 @@ public sealed class ApplicationController
     private ApplicationUpdate HandleRaceModeEvent(RaceModeSystemEvent raceMode)
     {
         bool enteredMode = raceMode.Enabled && !raceState.IsModeEnabled;
+        List<ApplicationEffect> effects = [];
+        if (enteredMode)
+        {
+            effects.AddRange(CreateRaceRoomEntryEffects());
+            if (!raceState.IsInRoom && ViewState.TimerPhase != SplitTimerPhase.NotStarted)
+                AddResetEffects(effects, recordStats: true, playResetSound: false);
+        }
         raceState = raceState with { IsModeEnabled = raceMode.Enabled };
         return new ApplicationUpdate(
-            enteredMode ? CreateRaceRoomEntryEffects() : [],
+            effects,
             [DisplayInvalidation.For(DisplayRefreshLevel.RuntimeFacts, DisplayInvalidationTarget.All)]);
     }
 
@@ -183,13 +190,15 @@ public sealed class ApplicationController
     {
         if (!raceState.IsModeEnabled ||
             !raceState.IsInRoom ||
-            racePenalty.Penalty <= TimeSpan.Zero)
+            racePenalty.Penalty < TimeSpan.Zero ||
+            (racePenalty.Penalty == TimeSpan.Zero && racePenalty.Confirmation is null))
         {
             return ApplicationUpdate.Empty;
         }
 
         return new ApplicationUpdate(
-            [new SubmitRuntimeCommandEffect(RuntimeCommand.AddElapsedPenalty(racePenalty.Penalty))],
+            [new SubmitRuntimeCommandEffect(RuntimeCommand.AddElapsedPenalty(racePenalty.Penalty) with
+                { PenaltyConfirmation = racePenalty.Confirmation })],
             []);
     }
 
@@ -204,8 +213,10 @@ public sealed class ApplicationController
             foreach (RoutePreset route in next.Route.Presets)
             {
                 if (route.Data is not { } data) continue;
-                data.LoadedFingerprint = RouteComparisonService.Fingerprint(data);
-                data.LoadedComparison = AppSettingsCloner.CloneComparisonSettings(data.Comparison);
+                string revision = RouteComparisonService.Fingerprint(data);
+                if (revision == data.LoadedFingerprint && data.HasBaseline) continue;
+                data.LoadedFingerprint = revision;
+                data.CaptureBaseline();
             }
             var effects = new List<ApplicationEffect>();
             if (acknowledgement.Kind == SettingsCommitKind.Apply)
@@ -231,9 +242,9 @@ public sealed class ApplicationController
             if (current?.Data is not { } data || persisted.Data is not { } savedData) continue;
             string fingerprint = RouteComparisonService.Fingerprint(savedData);
             if (RouteComparisonService.Fingerprint(data) != fingerprint ||
-                (data.LoadedFingerprint == fingerprint && data.LoadedComparison is not null)) continue;
+                (data.LoadedFingerprint == fingerprint && data.HasBaseline)) continue;
             data.LoadedFingerprint = fingerprint;
-            data.LoadedComparison = AppSettingsCloner.CloneComparisonSettings(data.Comparison);
+            data.CaptureBaseline();
             changed = true;
         }
         if (!changed) return ApplicationUpdate.Empty;
@@ -268,6 +279,7 @@ public sealed class ApplicationController
             RoutePreset? route = updated.Route.Presets.FirstOrDefault(route => route.Id == pending.Plan.RouteId);
             if (route is null) return ApplicationUpdate.Empty;
             route.Data = latestData.Clone();
+            RouteComparisonService.Reconcile(route);
             if (updated.Route.ActiveRouteId == route.Id)
                 RouteComparisonService.Apply(updated, route.Data);
             baseSettings = updated;
@@ -395,6 +407,7 @@ public sealed class ApplicationController
             return ApplicationUpdate.Empty;
         }
 
+        var previous = ViewState.RuntimeSnapshot;
         ViewState = ApplicationViewState.FromRuntimeSnapshot(Settings, notification.RuntimeSnapshot, Definitions);
         minimumAcceptedRuntimeCommandSequence = Math.Max(
             minimumAcceptedRuntimeCommandSequence,
@@ -409,9 +422,24 @@ public sealed class ApplicationController
             ViewState,
             runLifecycle,
             ResolveMenuActionEffects,
-            raceState.IsModeEnabled || raceState.IsInRoom);
+            raceState.IsModeEnabled || raceState.IsInRoom,
+            raceState.IsInRoom && HasNewConditionProgress(previous, notification.RuntimeSnapshot));
         IReadOnlyList<DisplayInvalidation> invalidations = ResolveRuntimeInvalidations(events);
         return new ApplicationUpdate(effects, invalidations);
+    }
+
+    private static bool HasNewConditionProgress(RuntimeRunSnapshot previous, RuntimeRunSnapshot next)
+    {
+        if (ReferenceEquals(previous, next) || next.TimerPhase != SplitTimerPhase.Running) return false;
+        for (int index = 0; index < next.Statuses.Count; index++)
+        {
+            var status = next.Statuses[index];
+            if (status.IsSkipped || status.IsCompleted || status.FactCompletionTimes is not { Count: > 0 } times)
+                continue;
+            if (index >= previous.Statuses.Count || previous.Statuses[index].Definition.Id != status.Definition.Id ||
+                times.Count > (previous.Statuses[index].FactCompletionTimes?.Count ?? 0)) return true;
+        }
+        return false;
     }
 
     private static IReadOnlyList<DisplayInvalidation> ResolveRuntimeInvalidations(IReadOnlyList<RunEvent> events)
@@ -676,15 +704,15 @@ internal static class RunEventProcessor
         ApplicationViewState viewState,
         RunLifecycleController runLifecycle,
         Func<MenuActionKind, IReadOnlyList<ApplicationEffect>> resolveMenuActionEffects,
-        bool isRace = false)
+        bool isRace = false,
+        bool queueRaceProgress = false)
     {
-        if (events.Count == 0)
+        if (events.Count == 0 && !queueRaceProgress)
         {
             return [];
         }
 
         var effects = new List<ApplicationEffect>();
-        bool queueRaceProgress = false;
         bool raceRunStarted = false;
         bool raceRunCompleted = false;
         foreach (RunEvent runEvent in events)

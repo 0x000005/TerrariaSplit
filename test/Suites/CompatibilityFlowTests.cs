@@ -73,6 +73,11 @@ internal static class CompatibilityFlowTests
 
     private static void DispatchJourney()
     {
+        var context = new TerrariaAutomationContext("legacy");
+        context.ConfigureTiming(new AutoCreateWorldSettings { ClickFocusDelayMilliseconds = 73, InputPressDurationMilliseconds = 89 });
+        Check.True(context.ModernMenu is null);
+        Check.Equal(73, context.Window.ClickFocusDelayMilliseconds);
+        Check.Equal(89, context.Window.InputPressDurationMilliseconds);
         foreach (string version in new[] { "1.4.4.8", "1.4.4.9", "v1.4.4.90" })
         {
             Check.Equal(TerrariaMenuProfileKind.Legacy1449, TerrariaMenuProfile.FromVersion(version).Kind);

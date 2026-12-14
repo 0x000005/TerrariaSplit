@@ -27,6 +27,21 @@ if (args is ["--inspect-window", string processId] && int.TryParse(processId, ou
     return;
 }
 
+if (args is ["--verify-wslg-owner"])
+{
+    if (!File.Exists("/mnt/wslg/versions.txt")) throw new InvalidOperationException("Requires WSLg.");
+    using var fixture = new FixtureWindow(0, 0, Environment.ProcessId, map: false);
+    using var x11 = new X11InputConnection();
+    x11.RequireOwner(fixture.Window, Environment.ProcessId);
+    x11.RequireOwner(fixture.Window, Environment.ProcessId);
+    using var mismatch = new X11InputConnection();
+    bool rejected = false;
+    try { mismatch.RequireOwner(fixture.Window, Environment.ProcessId + 1); }
+    catch (InvalidOperationException) { rejected = true; }
+    Assert(rejected, "unmapped WSLg resource accepts the real process and rejects a different PID");
+    return;
+}
+
 if (args.Length > 0 && args[0] == "--logic")
 {
     ForegroundLogicChecks.Run();
@@ -353,7 +368,7 @@ sealed class FixtureWindow : IDisposable
 {
     private readonly nint display = Native.XOpenDisplay(null);
     public uint Window { get; }
-    public FixtureWindow(int x, int y, int advertisedPid, uint width = 320, uint height = 220)
+    public FixtureWindow(int x, int y, int advertisedPid, uint width = 320, uint height = 220, bool map = true)
     {
         if (display == 0) throw new InvalidOperationException("No isolated fixture display.");
         Window = checked((uint)Native.XCreateSimpleWindow(display, Native.XDefaultRootWindow(display), x, y, width, height, 0, 0, 0));
@@ -365,7 +380,7 @@ sealed class FixtureWindow : IDisposable
         }
         finally { Marshal.FreeHGlobal(data); }
         Native.XSelectInput(display, Window, (nint)((1 << 0) | (1 << 1) | (1 << 2) | (1 << 3) | (1 << 6)));
-        Native.XMapWindow(display, Window);
+        if (map) Native.XMapWindow(display, Window);
         Native.XSync(display, 0);
     }
     public void Focus() { Native.XSetInputFocus(display, Window, 1, 0); Native.XSync(display, 0); }

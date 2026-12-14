@@ -18,26 +18,15 @@ internal static class TerrariaCopiedSeedBuilder
 
     internal static TerrariaCopiedSeed Create(AutoCreateWorldSettings settings, string visibleSeed, int evilCode)
     {
+        if (TerrariaWorldSeedMetadata.TryParseCopied(visibleSeed, out var copied))
+            return new(copied.ToCopiedText(), copied);
         string seedText = BuildSeedText(settings.SecretSeeds, visibleSeed);
         int sizeCode = TerrariaWorldSeedOptions.SizeCode(settings.WorldSize);
         int difficultyCode = TerrariaWorldSeedOptions.CopiedDifficultyCode(settings.WorldDifficulty);
         int specialSeedMask = TerrariaWorldSeedOptions.SpecialSeedMask(settings.SpecialSeeds);
-        string copiedSeed = string.Join(
-            ".",
-            sizeCode.ToString(CultureInfo.InvariantCulture),
-            difficultyCode.ToString(CultureInfo.InvariantCulture),
-            evilCode.ToString(CultureInfo.InvariantCulture),
-            specialSeedMask.ToString(CultureInfo.InvariantCulture),
-            seedText);
-
-        return new TerrariaCopiedSeed(
-            copiedSeed,
-            new TerrariaWorldSeedMetadata(
-                seedText,
-                sizeCode,
-                difficultyCode,
-                evilCode == TerrariaWorldSeedOptions.CrimsonEvilCode,
-                specialSeedMask));
+        var metadata = new TerrariaWorldSeedMetadata(seedText, sizeCode, difficultyCode,
+            evilCode == TerrariaWorldSeedOptions.CrimsonEvilCode, specialSeedMask);
+        return new(metadata.ToCopiedText(), metadata);
     }
 
     private static string BuildSeedText(string? secretSeeds, string visibleSeed)

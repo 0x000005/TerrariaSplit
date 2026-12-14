@@ -137,27 +137,14 @@ public static class SettingsNormalizer
             normalized = SplitCatalog.CreateDefaultRoute();
         }
 
-        bool hasFollowingEnabledAnchor = false;
-        for (int i = normalized.Count - 1; i >= 0; i--)
-        {
-            SplitRouteEntry entry = normalized[i];
-            if (!entry.Enabled)
-            {
-                continue;
-            }
-
-            if (entry.IsAttached && !hasFollowingEnabledAnchor)
-            {
-                entry.IsAttached = false;
-            }
-
-            if (!entry.IsAttached)
-            {
-                hasFollowingEnabledAnchor = true;
-            }
-        }
-
+        NormalizeAttachedRouteFlags(normalized);
         settings.Route.SplitRoute = normalized;
+    }
+
+    public static void NormalizeAttachedRouteFlags(IReadOnlyList<SplitRouteEntry> entries)
+    {
+        // Every earlier enabled entry can attach to the last enabled anchor.
+        if (entries.LastOrDefault(entry => entry.Enabled) is { } last) last.IsAttached = false;
     }
 
     private static bool RequiresAdvancedConditionEditor(SplitCondition condition)
@@ -323,6 +310,8 @@ public static class SettingsNormalizer
     private static void RemoveUnknownCumulativeKeys(AppSettings settings, HashSet<string> conditionRowKeys)
     {
         var retainedKeys = new HashSet<string>(conditionRowKeys, StringComparer.OrdinalIgnoreCase);
+        retainedKeys.UnionWith(SplitConditionDataRows.Describe(settings.Route.SplitRoute, includeDisabled: true)
+            .Where(group => group.Rows.Count > 1).Select(group => group.Id));
         retainedKeys.UnionWith(settings.Route.Presets.SelectMany(preset => SplitConditionDataRows.BuildKeys(preset.SplitRoute)));
         retainedKeys.UnionWith(settings.Comparison.PersonalBestTimeSets.SelectMany(set => set.Splits?.Keys.AsEnumerable() ?? []));
         SettingsNormalizationHelpers.RemoveKeysExcept(settings.Comparison.PersonalBestTimes, retainedKeys);

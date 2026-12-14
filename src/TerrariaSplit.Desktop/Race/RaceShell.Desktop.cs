@@ -33,7 +33,7 @@ internal sealed partial class RaceShell : RaceCoordinator
         Action clearRouteOverride,
         Func<RaceSettings, bool> updateRaceSettings,
         Action<SystemEvent> publishSystemEvent,
-        Func<TimeSpan, CancellationToken, Task<bool>> applyRacePenalty,
+        Func<TimeSpan, Task<bool>, CancellationToken, Task<bool>> applyRacePenalty,
         Window owner,
         Action raceTimerColorChanged,
         Action resetRaceTimer,

@@ -9,39 +9,41 @@ internal abstract class RaceWorldFileWorkspace(ILogger logger, TimeProvider? tim
     protected TimeProvider Clock { get; } = timeProvider ?? TimeProvider.System;
     public abstract StringComparison PathComparison { get; }
 
-    public string CreateDownloadPath(RaceRoomState state)
+    public ValueTask<string> CreateDownloadPathAsync(RaceRoomState state, CancellationToken token)
     {
         string fileName = NormalizeFileName(state.WorldFile?.FileName);
         string stem = string.IsNullOrWhiteSpace(fileName)
             ? CreateWorldStem(state.WorldFile?.UploadedAtUtc ?? Clock.GetLocalNow())
             : Path.GetFileNameWithoutExtension(fileName);
-        return CreateWorldPath(stem);
+        return CreateWorldPathAsync(stem, token);
     }
 
-    public string PrepareForUpload(string sourcePath, DateTimeOffset timestamp)
+    public ValueTask<string> PrepareForUploadAsync(string sourcePath, DateTimeOffset timestamp, CancellationToken token)
     {
         if (!RaceWorldFileValidator.IsValidWorldFilePath(sourcePath))
         {
             throw new InvalidOperationException("A valid world file is required.");
         }
 
-        return PrepareValidWorldForUpload(sourcePath, timestamp);
+        return PrepareValidWorldForUploadAsync(sourcePath, timestamp, token);
     }
 
     public abstract void Delete(string worldPath);
     public abstract bool Exists(string? worldPath);
-    protected abstract string PrepareValidWorldForUpload(string sourcePath, DateTimeOffset timestamp);
-    protected abstract string CreateWorldPath(string stem);
+    protected abstract ValueTask<string> PrepareValidWorldForUploadAsync(string sourcePath, DateTimeOffset timestamp, CancellationToken token);
+    protected abstract ValueTask<string> CreateWorldPathAsync(string stem, CancellationToken token);
     protected abstract string SanitizeFileStem(string stem);
 
     public string CreateWorldStem(DateTimeOffset timestamp) =>
         SanitizeFileStem($"TerrariaRace-{timestamp.LocalDateTime:yyyyMMddHHmmss}");
 
-    public string CreateRevisionKey(string roomCode, RaceWorldFileInfo worldFile)
+    public string CreateRevisionKey(RaceRoomState room, RaceWorldFileInfo worldFile)
     {
         string key = string.Join(
             "|",
-            roomCode.Trim(),
+            room.RoomCode.Trim(),
+            room.InstanceId,
+            room.PackageRevision.ToString(System.Globalization.CultureInfo.InvariantCulture),
             NormalizeFileName(worldFile.FileName),
             (worldFile.Sha256 ?? string.Empty).Trim(),
             worldFile.UploadedAtUtc.UtcDateTime.Ticks.ToString(System.Globalization.CultureInfo.InvariantCulture));

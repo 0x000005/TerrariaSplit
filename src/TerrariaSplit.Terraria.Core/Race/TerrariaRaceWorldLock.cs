@@ -349,11 +349,14 @@ internal abstract class TerrariaRaceWorldLockBase : ITerrariaRaceWorldLockServic
                 ((int)kinds).ToString(CultureInfo.InvariantCulture),
                 packageDigest,
                 settlementId.ToString(CultureInfo.InvariantCulture));
-            return await SendPipeCommandAsync(
+            var receipt = await SendPipeCommandAsync(
                 processId,
                 activePipeName,
                 command,
-                cancellationToken).ConfigureAwait(false);
+                cancellationToken, TimeSpan.FromMilliseconds(1400)).ConfigureAwait(false);
+            return receipt.Succeeded && receipt.Message != settlementId.ToString(CultureInfo.InvariantCulture)
+                ? TerrariaRaceWorldLockResult.Failure("The boss settlement receipt did not match the request.", processId)
+                : receipt;
         }
         finally
         {
@@ -724,7 +727,7 @@ internal abstract class TerrariaRaceWorldLockBase : ITerrariaRaceWorldLockServic
 
     public Task<TerrariaRaceWorldLockResult> ReturnToMainMenuAsync(CancellationToken cancellationToken = default)
     {
-        return SendLifecycleCommandAsync("return-menu", clearProvisionedPlayer: false, cancellationToken);
+        return SendLifecycleCommandAsync(() => "return-menu", clearProvisionedPlayer: false, cancellationToken);
     }
 
     public Task<TerrariaRaceWorldLockResult> StartRaceAsync(
@@ -732,8 +735,13 @@ internal abstract class TerrariaRaceWorldLockBase : ITerrariaRaceWorldLockServic
         string countdownFormat,
         CancellationToken cancellationToken = default)
     {
-        string command = BuildStartRaceCommand(countdownDuration, countdownFormat);
-        return SendLifecycleCommandAsync(command, clearProvisionedPlayer: false, cancellationToken);
+        long received = Stopwatch.GetTimestamp();
+        string StartCommand()
+        {
+            TimeSpan remaining = countdownDuration - Stopwatch.GetElapsedTime(received);
+            return BuildStartRaceCommand(remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero, countdownFormat);
+        }
+        return SendLifecycleCommandAsync(StartCommand, clearProvisionedPlayer: false, cancellationToken);
     }
 
     internal static string BuildStartRaceCommand(TimeSpan countdownDuration, string countdownFormat)
@@ -746,7 +754,7 @@ internal abstract class TerrariaRaceWorldLockBase : ITerrariaRaceWorldLockServic
     }
 
     private async Task<TerrariaRaceWorldLockResult> SendLifecycleCommandAsync(
-        string command,
+        Func<string> command,
         bool clearProvisionedPlayer,
         CancellationToken cancellationToken)
     {
@@ -776,7 +784,7 @@ internal abstract class TerrariaRaceWorldLockBase : ITerrariaRaceWorldLockServic
             TerrariaRaceWorldLockResult result = await SendPipeCommandAsync(
                 processId,
                 pipeName,
-                command,
+                command(),
                 cancellationToken,
                 PlayerCreationPipeTimeout).ConfigureAwait(false);
             SetState(TerrariaRaceWorldLockState.Active);

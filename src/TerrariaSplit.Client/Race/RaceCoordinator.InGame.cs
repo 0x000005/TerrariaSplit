@@ -32,7 +32,7 @@ internal abstract partial class RaceCoordinator
     private readonly Dictionary<long, RaceInGameSnapshot> inGameActionSnapshots = [];
     private readonly Queue<long> inGameActionSnapshotOrder = [];
     private RaceInGameSnapshot? currentInGameActionSnapshot;
-    private readonly BossPenaltySettlements bossPenalties = new();
+    private readonly BossPenaltySettlements bossPenalties;
 
     public void OpenInGameMenu()
     {
@@ -291,7 +291,7 @@ internal abstract partial class RaceCoordinator
             {
                 entry = bossPenalties.Begin(session.State, value, applyRacePenalty, cancellationToken);
             }
-        }).WaitAsync(cancellationToken).ConfigureAwait(false);
+        }).ConfigureAwait(false);
         if (entry is null)
         {
             AppLog.Debug("race.penalty.ignored", new { reason = "Disabled, invalid, duplicate, or outside an active race." });
@@ -308,7 +308,7 @@ internal abstract partial class RaceCoordinator
             cancellationToken).ConfigureAwait(false);
         if (settled is null)
         {
-            if (!entry.Applied.Result)
+            if (entry.Reserved.IsCompletedSuccessfully && !entry.Reserved.Result)
             {
                 AppLog.Failure("Race", "race.penalty.apply.failed", "Could not apply the boss time penalty.",
                     "The timer rejected the penalty command.");
@@ -319,7 +319,7 @@ internal abstract partial class RaceCoordinator
         if (!settled.Succeeded)
         {
             AppLog.Failure("Race", "race.penalty.settlement.failed",
-                "Boss settlement failed after applying the time penalty.", settled.Message);
+                "The boss defeat was not confirmed; the time penalty was not applied.", settled.Message);
         }
         else
         {
@@ -328,19 +328,20 @@ internal abstract partial class RaceCoordinator
         }
     }
 
-    internal sealed class BossPenaltySettlements
+    internal sealed class BossPenaltySettlements(Func<DateTimeOffset>? clock = null)
     {
         internal sealed record RaceKey(string RoomCode, long PackageRevision, long StartSequence, string PackageDigest)
         {
             internal bool Matches(RaceRoomState? state) =>
                 state is { Status: not RaceRoomStatus.Closed, WorldSettings.BossFailurePenaltyEnabled: true } &&
-                IsRaceEntryAllowed(state) && state.RoomCode == RoomCode &&
+                (state.Status == RaceRoomStatus.Running || state.ScheduledStartUtc is not null) && state.RoomCode == RoomCode &&
                 state.PackageRevision == PackageRevision && state.StartSequence == StartSequence &&
                 state.Determinism?.CreateDigest() == PackageDigest;
         }
 
         internal sealed record Entry(
-            RaceKey Race, long SettlementId, RaceBossPenaltyKind Kinds, long PenaltyMilliseconds, Task<bool> Applied)
+            RaceKey Race, long SettlementId, RaceBossPenaltyKind Kinds, long PenaltyMilliseconds,
+            Task<bool> Reserved, TaskCompletionSource<bool> Confirmation)
         {
             internal bool Settled { get; private set; }
 
@@ -349,41 +350,70 @@ internal abstract partial class RaceCoordinator
                 Func<RaceBossPenaltyKind, string, long, CancellationToken, Task<TerrariaRaceWorldLockResult>> settle,
                 CancellationToken cancellationToken)
             {
-                if (!await Applied.WaitAsync(cancellationToken).ConfigureAwait(false) ||
-                    Settled || !Race.Matches(activeRace()))
+                if (Confirmation.Task.IsCompleted) return null;
+                using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                budget.CancelAfter(TimeSpan.FromSeconds(5));
+                try
                 {
-                    return null;
+                    if (!await Reserved.WaitAsync(budget.Token).ConfigureAwait(false)) return null;
+                    for (int attempt = 1; ; attempt++)
+                    {
+                        budget.Token.ThrowIfCancellationRequested();
+                        if (!Race.Matches(activeRace())) return null;
+                        TerrariaRaceWorldLockResult result;
+                        try
+                        {
+                            result = await settle(Kinds, Race.PackageDigest, SettlementId, budget.Token)
+                                .WaitAsync(budget.Token).ConfigureAwait(false);
+                        }
+                        catch (Exception ex) when (ex is IOException or TimeoutException)
+                        {
+                            result = TerrariaRaceWorldLockResult.Failure(ex.Message);
+                        }
+                        if (result.Succeeded)
+                        {
+                            Settled = Race.Matches(activeRace());
+                            return Settled ? result : null;
+                        }
+                        if (attempt >= 3) return result;
+                        await Task.Delay(100, budget.Token).ConfigureAwait(false);
+                    }
                 }
-
-                cancellationToken.ThrowIfCancellationRequested();
-                var result = await settle(Kinds, Race.PackageDigest, SettlementId, cancellationToken).ConfigureAwait(false);
-                Settled = result.Succeeded;
-                return result;
+                catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && budget.IsCancellationRequested)
+                {
+                    return TerrariaRaceWorldLockResult.Failure("Boss settlement timed out.");
+                }
+                finally
+                {
+                    Confirmation.TrySetResult(Settled);
+                }
             }
         }
 
         private RaceKey? race;
         private readonly Dictionary<long, Entry> entries = [];
 
-        // The menu pump serializes actions. Keep the original receipt through cancellation
-        // and hook reconnects: an unsuccessful settlement may still have charged the timer.
+        // The menu pump serializes actions. Replayed notifications may reserve
+        // again after a failure, but must never charge a successful settlement twice.
         internal Entry? Begin(
             RaceRoomState? state,
             string value,
-            Func<TimeSpan, CancellationToken, Task<bool>> apply,
+            Func<TimeSpan, Task<bool>, CancellationToken, Task<bool>> apply,
             CancellationToken cancellationToken)
         {
             if (state is not { Status: not RaceRoomStatus.Closed, Determinism: { } determinism,
-                    WorldSettings: { BossFailurePenaltyEnabled: true } settings } || !IsRaceEntryAllowed(state))
+                    WorldSettings: { BossFailurePenaltyEnabled: true } settings } || !IsRaceEntryAllowed(state, clock?.Invoke() ?? DateTimeOffset.UtcNow))
             {
                 return null;
             }
 
             string digest = determinism.CreateDigest();
+            var schedule = RaceBossPenalty.ParseScheduleOrDefault(settings.BossPenaltySchedule ?? string.Empty);
             if (!RaceBossPenalty.TryParseActionValue(
-                    RaceBossPenalty.ParseScheduleOrDefault(settings.BossPenaltySchedule ?? string.Empty),
+                    schedule,
                     value, digest, out RaceBossPenaltyKind kinds, out long milliseconds, out long id) ||
-                !RaceBossPenalty.AreKindsEnabled(settings.BossPenaltyEnabledKinds, kinds))
+                !RaceBossPenalty.AreKindsEnabled(settings.BossPenaltyEnabledKinds, kinds) ||
+                (milliseconds == 0 && !schedule.IsFree(kinds, settings.DifficultyCode - 1)))
             {
                 return null;
             }
@@ -402,14 +432,12 @@ internal abstract partial class RaceCoordinator
                     return null;
                 }
 
-                if (!existing.Applied.IsCompletedSuccessfully || existing.Applied.Result)
-                {
-                    return existing;
-                }
+                if (!existing.Confirmation.Task.IsCompleted) return existing;
             }
 
+            var confirmation = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             var entry = new Entry(current, id, kinds, milliseconds,
-                apply(TimeSpan.FromMilliseconds(milliseconds), cancellationToken));
+                apply(TimeSpan.FromMilliseconds(milliseconds), confirmation.Task, cancellationToken), confirmation);
             entries[id] = entry;
             return entry;
         }
@@ -973,7 +1001,7 @@ internal abstract partial class RaceCoordinator
                     ? await GenerateCustomSeedWorldAsync(worldSettings, setup.SeedText, progress).ConfigureAwait(false)
                     : await GenerateRandomWorldAsync(worldSettings, progress).ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
-            if (!generation.Succeeded || string.IsNullOrWhiteSpace(LocalWorldPath))
+            if (!generation.Succeeded || string.IsNullOrWhiteSpace(generation.WorldPath) || generation.Seed is null)
             {
                 SetInGameOperationFailure(
                     operationId,
@@ -983,7 +1011,7 @@ internal abstract partial class RaceCoordinator
                 return;
             }
 
-            generatedPath = LocalWorldPath;
+            generatedPath = generation.WorldPath;
             SetInGameOperationState(
                 operationId,
                 FormatInGameProgressStatus("Uploading", 0),
@@ -1000,12 +1028,12 @@ internal abstract partial class RaceCoordinator
                 inGameMenuStatus = FormatInGameProgressStatus("Uploading", uploadPercent);
                 MarkInGameMenuDirty();
             });
-            RaceOperationResult<RaceRoomState> upload = await UploadWorldAsync(
+            RaceOperationResult<RaceRoomState> upload = await UploadAssignedWorldAsync(
                 draftState.ServerUrl,
                 draftState.Nickname,
                 generatedPath,
                 worldSettings,
-                setup.SeedText,
+                generation.Seed,
                 uploadProgress,
                 token).ConfigureAwait(false);
             if (!upload.Succeeded)

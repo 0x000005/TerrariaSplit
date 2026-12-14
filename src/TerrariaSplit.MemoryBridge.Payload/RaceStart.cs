@@ -13,6 +13,8 @@ namespace TerrariaSplit.MemoryBridge.Payload
     {
         private static PayloadCommandResult StartRaceAndEnterWorld(string command)
         {
+            // Include waiting for the game thread and SaveAndQuit in the remaining budget.
+            Stopwatch countdown = Stopwatch.StartNew();
             WorldLockConfiguration current = configuration;
             if (current == null)
             {
@@ -160,12 +162,18 @@ namespace TerrariaSplit.MemoryBridge.Payload
                     {
                         Interlocked.Exchange(ref raceCountdownActive, 1);
                         menuMode.SetValue(null, 10);
-                        SetRaceCountdownText(statusText, countdownFormat, countdownDuration);
+                        var remainingAtMenu = countdownDuration - countdown.Elapsed;
+                        if (remainingAtMenu <= TimeSpan.Zero)
+                        {
+                            enterWorld();
+                            activation.TrySetResult(new PayloadCommandResult(0, current.PackageDigest, false));
+                            return;
+                        }
+                        SetRaceCountdownText(statusText, countdownFormat, remainingAtMenu);
                         Task.Factory.StartNew(delegate
                         {
                             try
                             {
-                                Stopwatch countdown = Stopwatch.StartNew();
                                 int previousSeconds = int.MinValue;
                                 while (IsCurrentRaceStart(generation, current))
                                 {
@@ -281,7 +289,7 @@ namespace TerrariaSplit.MemoryBridge.Payload
             if (parts.Length != 3 ||
                 !string.Equals(parts[0], "start-race", StringComparison.Ordinal) ||
                 !long.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out countdownMilliseconds) ||
-                countdownMilliseconds <= 0 ||
+                countdownMilliseconds < 0 ||
                 countdownMilliseconds > 60000)
             {
                 return false;

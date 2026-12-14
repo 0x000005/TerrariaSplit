@@ -455,10 +455,11 @@ internal sealed partial class MainForm : Form
 
     private Task<bool> ApplyRacePenaltyBeforeBossDefeatAsync(
         TimeSpan penalty,
+        Task<bool> confirmation,
         CancellationToken cancellationToken)
     {
         return CanDispatchToUiThread()
-            ? runtimeShell.MonitorCoordinator.SubmitRacePenalty(applicationController, penalty, cancellationToken)
+            ? runtimeShell.MonitorCoordinator.SubmitRacePenalty(applicationController, penalty, confirmation, cancellationToken)
             : Task.FromResult(false);
     }
 

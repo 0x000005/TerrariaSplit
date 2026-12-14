@@ -247,10 +247,10 @@ public sealed class DesktopRunSession : IDisposable
 
     internal OperationResult ExecuteCommand(AppCommand command) => Dispatch(new ControlCommandSystemEvent(command));
 
-    internal Task<bool> QueueRacePenalty(TimeSpan penalty, CancellationToken cancellationToken)
+    internal Task<bool> QueueRacePenalty(TimeSpan penalty, Task<bool> confirmation, CancellationToken cancellationToken)
     {
         EnsureAccess();
-        return monitor.SubmitRacePenalty(controller, penalty, cancellationToken);
+        return monitor.SubmitRacePenalty(controller, penalty, confirmation, cancellationToken);
     }
 
     internal OperationResult Dispatch(SystemEvent systemEvent)

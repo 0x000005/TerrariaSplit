@@ -13,7 +13,10 @@ public sealed record SaveOperationResult(
     int MovedPlayers = 0,
     int MovedWorlds = 0,
     string? InstalledPlayerPath = null,
-    string? InstalledWorldPath = null);
+    string? InstalledWorldPath = null)
+{
+    public SaveInventory Inventory { get; init; }
+}
 
 internal sealed class GameSaveFiles
 {
@@ -23,6 +26,7 @@ internal sealed class GameSaveFiles
     private readonly Action validateBoundSession;
     private readonly Action ensureSaveMutationSafe;
     private readonly Action? validateRollbackRoot;
+    private readonly SemaphoreSlim mutationGate = new(1, 1);
 
     internal GameSaveFiles(string saveRoot, Action validateBoundSession, Action? ensureSaveMutationSafe = null,
         Action? validateRollbackRoot = null)
@@ -39,9 +43,27 @@ internal sealed class GameSaveFiles
     public string WorldsDirectory => Path.Combine(SaveRoot, "Worlds");
     public string BackupDirectory => GameSavePaths.BackupFolder(SaveRoot);
 
-    public SaveInventory ReadInventory()
+    internal async Task<T> RunExclusiveAsync<T>(Func<T> operation, CancellationToken token)
     {
-        Favorites favorites = ReadFavorites();
+        await mutationGate.WaitAsync(token).ConfigureAwait(false);
+        try { return await Task.Run(operation, token).ConfigureAwait(false); }
+        finally { mutationGate.Release(); }
+    }
+
+    public Task<SaveOperationResult> PrepareAsync(bool preserveExistingSaves, CancellationToken token) =>
+        RunExclusiveAsync(() => Prepare(preserveExistingSaves, token), token);
+
+    public Task<SaveOperationResult> InstallPracticeAsync(PracticeWorldSlot slot, CancellationToken token)
+    {
+        ArgumentNullException.ThrowIfNull(slot);
+        var snapshot = new PracticeWorldSlot { Name = slot.Name, PlayerFilePath = slot.PlayerFilePath, WorldFilePath = slot.WorldFilePath };
+        return RunExclusiveAsync(() => Install(snapshot, token), token);
+    }
+
+    public SaveInventory ReadInventory() => ReadInventory(ReadFavorites());
+
+    private SaveInventory ReadInventory(Favorites favorites)
+    {
         string[] players = ReadPrimaryFiles(PlayersDirectory, ".plr");
         string[] worlds = ReadPrimaryFiles(WorldsDirectory, ".wld");
         return new(players.Length, worlds.Length,
@@ -57,10 +79,10 @@ internal sealed class GameSaveFiles
         {
             cancellationToken.ThrowIfCancellationRequested();
             Favorites favorites = ReadFavorites();
+            var inventory = ReadInventory(favorites);
             if (preserveExistingSaves)
             {
-                _ = ReadInventory();
-                return new(true, "Existing saves were preserved.");
+                return new(true, "Existing saves were preserved.") { Inventory = inventory };
             }
             ensureSaveMutationSafe();
             EnsureSafeSaveDirectory();
@@ -70,7 +92,8 @@ internal sealed class GameSaveFiles
             if (moved.Count > 0) PruneDeletedBackupFolders(backup);
             AppLog.Event(Microsoft.Extensions.Logging.LogLevel.Information, "SaveFiles", "saves.prepared",
                 new { saveRoot = SaveRoot, backup, movedPlayers, movedWorlds });
-            return new(true, "Non-favorite saves were moved to backup.", moved.Count > 0 ? backup : null, movedPlayers, movedWorlds);
+            return new(true, "Non-favorite saves were moved to backup.", moved.Count > 0 ? backup : null, movedPlayers, movedWorlds)
+                { Inventory = inventory };
         }
         catch (Exception exception)
         {

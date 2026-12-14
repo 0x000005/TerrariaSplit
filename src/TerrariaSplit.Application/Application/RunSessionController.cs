@@ -34,7 +34,7 @@ internal sealed class RunLifecycleController
     {
         bool shouldRecordStatistics = !runStatsRecorded && pendingArchive is null;
         pendingArchive = null;
-        if (!recordStats || isRace || raceRun || routeSettings.Route.ActiveRouteId == "race")
+        if (!recordStats || (runBaseline is null ? isRace : raceRun) || routeSettings.Route.ActiveRouteId == "race")
         {
             runStatsRecorded = false;
             runBaseline = null;
@@ -63,7 +63,7 @@ internal sealed class RunLifecycleController
     public RecordRunStatisticsEffect? CaptureRunStatisticsOnce(
         AppSettings settings, IReadOnlyList<SplitStatusSnapshot> statuses, bool isRace = false)
     {
-        if (pendingArchive is not null || runStatsRecorded || isRace || raceRun)
+        if (pendingArchive is not null || runStatsRecorded || (runBaseline is null ? isRace : raceRun))
         {
             return null;
         }

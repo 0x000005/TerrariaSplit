@@ -2,6 +2,21 @@ namespace TerrariaSplit.Storage;
 
 internal static class SettingsFileGuard
 {
+    public static FileStream AcquireSettings(string directory)
+    {
+        var lease = Acquire(directory);
+        try
+        {
+            SettingsSaveTransaction.Recover(directory);
+            return lease;
+        }
+        catch
+        {
+            lease.Dispose();
+            throw;
+        }
+    }
+
     // Use the same lock for every profile and shared route in one data directory.
     // The lock file remains in place: unlinking it could create two owners on Unix.
     public static FileStream Acquire(string directory)

@@ -90,12 +90,13 @@ internal interface IRacePanelShell
 
 internal readonly record struct RacePanelWorldGenerationResult(
     bool Succeeded,
-    string Message)
+    string Message,
+    string WorldPath = "",
+    RaceSeedAssignment? Seed = null)
 {
-    public static RacePanelWorldGenerationResult Success()
-    {
-        return new RacePanelWorldGenerationResult(true, string.Empty);
-    }
+    public static RacePanelWorldGenerationResult Success(string path, string actualSeed, bool random) =>
+        new(true, string.Empty, path, new RaceSeedAssignment(actualSeed,
+            random ? RaceSeedSource.HostGenerated : RaceSeedSource.Fixed));
 
     public static RacePanelWorldGenerationResult Failure(string message)
     {

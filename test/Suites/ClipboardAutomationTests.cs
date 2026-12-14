@@ -10,7 +10,7 @@ internal static class ClipboardAutomationTests
 {
     public static IEnumerable<TestCase> All()
     {
-        yield return TestCase.Async("template clipboard retries occupation and restores only after application is acknowledged", TestSuite.Core, PasteJourney);
+        yield return TestCase.Async("template clipboard crosses delayed hover on an OLE STA and restores after game acknowledgement", TestSuite.Flow, PasteJourney);
         yield return TestCase.Async("template clipboard retries changed text and accepts equal text with a new sequence without stealing restore ownership", TestSuite.Core, ChangedClipboardJourney);
         yield return TestCase.Async("template clipboard mismatch stops after three total attempts and preserves the last external copy", TestSuite.Core, PersistentMismatchJourney);
         yield return TestCase.Async("template clipboard occupation has bounded retries and cancellation preserves the original data", TestSuite.Core, FailureJourney);
@@ -24,17 +24,31 @@ internal static class ClipboardAutomationTests
         public int WriteFailures, ReadFailures, RestoreFailures;
         public int Writes, Restores;
         public Action? AfterWrite;
-        public object? Capture() => Data;
+        private int owner;
+        private void CheckThread()
+        {
+            Check.Equal(ApartmentState.STA, Thread.CurrentThread.GetApartmentState());
+            Check.Equal(ApartmentState.STA, System.Windows.Forms.Application.OleRequired());
+            Check.Equal(owner, Environment.CurrentManagedThreadId);
+        }
+        public object? Capture()
+        {
+            if (owner == 0) owner = Environment.CurrentManagedThreadId;
+            CheckThread();
+            return Data;
+        }
         public string Text
         {
             get
             {
+                CheckThread();
                 if (ReadFailures > 0) { ReadFailures--; throw new ExternalException("Clipboard busy."); }
                 return Data as string ?? "";
             }
         }
         public void SetText(string text)
         {
+            CheckThread();
             Writes++;
             if (WriteFailures > 0) { WriteFailures--; throw new ExternalException("Clipboard busy."); }
             Data = text; Sequence++; AfterWrite?.Invoke();
@@ -42,6 +56,7 @@ internal static class ClipboardAutomationTests
         public void CopyByUser(string text) { Data = text; Sequence++; }
         public void Restore(object? saved)
         {
+            CheckThread();
             Restores++;
             if (RestoreFailures > 0) { RestoreFailures--; throw new ExternalException("Clipboard busy."); }
             Data = saved; Sequence++;
@@ -66,8 +81,9 @@ internal static class ClipboardAutomationTests
         public bool IsForeground => true;
         public int Downs, Ups;
         public Action<bool>? OnMouse;
+        public bool DeferredHover;
         public bool Position(Point point, out string detail, bool requireForeground = false)
-        { observer.State = observer.State with { MousePosition = point }; detail = ""; return true; }
+        { observer.State = observer.State with { MousePosition = DeferredHover ? Point.Empty : point }; detail = ""; return true; }
         public bool Scroll(int direction) => throw new InvalidOperationException("Unexpected scroll.");
         public bool Mouse(bool down)
         {
@@ -87,13 +103,16 @@ internal static class ClipboardAutomationTests
         int retries = 0;
         var observer = new Observer(); var input = new Input(observer);
         bool released = false; int applicationTicks = 0;
-        input.OnMouse = down => { Check.Equal(template, clipboard.Text); if (!down) released = true; };
-        using var menu = new ModernMenuAutomation(observer, input, (_, _) =>
+        Check.Equal(ApartmentState.MTA, Thread.CurrentThread.GetApartmentState());
+        input.DeferredHover = true;
+        input.OnMouse = down => { Check.Equal(template, clipboard.Data as string); if (!down) released = true; };
+        using var menu = new ModernMenuAutomation(observer, input, async (_, ct) =>
         {
-            Check.Equal(template, clipboard.Text); Check.Equal(0, clipboard.Restores);
+            await Task.Delay(10, ct);
+            observer.State = observer.State with { MousePosition = new PointF(100, 100) };
+            Check.Equal(template, clipboard.Data as string); Check.Equal(0, clipboard.Restores);
             if (released && ++applicationTicks == 2)
                 observer.State = observer.State with { PlayerValues = new Dictionary<string, int> { ["hair"] = 4 } };
-            return Task.CompletedTask;
         });
         await using (var scope = await ClipboardBackupScope.SetTextAsync(template, (_, _) =>
             { retries++; return Task.CompletedTask; }, token, clipboard))
@@ -122,7 +141,7 @@ internal static class ClipboardAutomationTests
                 clipboard.CopyByUser(mode == "same" ? "template" : "new user text");
                 input.OnMouse = down =>
                 {
-                    Check.Equal("template", clipboard.Text);
+                    Check.Equal("template", clipboard.Data as string);
                     if (!down && mode == "after-paste") clipboard.CopyByUser("latest user text");
                 };
                 await menu.ClickAsync("paste template", new(TerrariaMenuButton.AdvancedMenu),
@@ -132,7 +151,7 @@ internal static class ClipboardAutomationTests
             Check.Equal(mode == "same" ? 0 : 1, retries);
             Check.Equal(mode == "same" ? 1 : 2, clipboard.Writes);
             Check.Equal(mode == "different" ? 1 : 0, clipboard.Restores);
-            Check.Equal(mode == "same" ? "template" : mode == "different" ? "new user text" : "latest user text", clipboard.Text);
+            Check.Equal(mode == "same" ? "template" : mode == "different" ? "new user text" : "latest user text", clipboard.Data as string);
         }
     }
 
@@ -147,7 +166,7 @@ internal static class ClipboardAutomationTests
                 { Check.Equal(TimeSpan.FromMilliseconds(50), duration); retries++; return Task.CompletedTask; }, token, clipboard);
         });
         Check.Equal(3, clipboard.Writes); Check.Equal(2, retries); Check.Equal(0, clipboard.Restores);
-        Check.Equal("external 3", clipboard.Text);
+        Check.Equal("external 3", clipboard.Data as string);
     }
 
     private static async Task FailureJourney(CancellationToken token)

@@ -2,6 +2,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Media;
+using TerrariaSplit.Client;
 using TerrariaSplit.Configuration;
 using TerrariaSplit.Infrastructure;
 using TerrariaSplit.Localization;
@@ -270,7 +271,13 @@ public sealed partial class SettingsWindow : Window
             ManagementUi.Row(T("Minimum log level"), ManagementUi.Choice(
                 DiagnosticLogLevels.All, draft.Advanced.MinimumLogLevel, value => draft.Advanced.MinimumLogLevel = value,
                 value => value == DiagnosticLogLevels.None ? T("No logging") : value)),
-            ManagementUi.Button(T("Export diagnostics"), async () => await ExportDiagnosticsAsync())))));
+            ManagementUi.Button(T("Export diagnostics"), async () => await ExportDiagnosticsAsync()))),
+        ManagementUi.Card(ManagementUi.Stack(
+            ManagementUi.Heading(T(UserDataFolder.Title)),
+            ManagementUi.Button(T(UserDataFolder.OpenLabel), () =>
+            {
+                if (!UserDataFolder.TryOpen()) SetError(T(UserDataFolder.OpenFailure));
+            })))));
     }
 
     private bool Apply(bool close)

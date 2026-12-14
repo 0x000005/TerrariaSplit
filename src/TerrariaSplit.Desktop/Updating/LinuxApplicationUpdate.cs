@@ -90,8 +90,7 @@ internal static class LinuxApplicationUpdateLauncher
         if (!LinuxUpdatePackage.IsInstallationDirectoryName(Path.GetFileName(target)))
             throw LinuxUpdateIssue.InvalidData("LinuxUpdate.DedicatedDirectory");
         LinuxUpdatePackage.EnsureNoLinks(target);
-        string dataRoot = Path.GetDirectoryName(AppContextRuntimeDataPaths.Default.SettingsDirectory)!;
-        dataRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(dataRoot));
+        string dataRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(AppContextRuntimeDataPaths.Default.UserDataRoot));
         if (target == dataRoot || LinuxUpdatePackage.IsWithin(dataRoot, target) || LinuxUpdatePackage.IsWithin(target, dataRoot))
             throw LinuxUpdateIssue.InvalidData("LinuxUpdate.UserDataOverlap");
         LinuxUpdatePackage.Validate(target, expectedVersion);

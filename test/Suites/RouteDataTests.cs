@@ -8,8 +8,11 @@ internal static class RouteDataTests
 {
     public static IEnumerable<TestCase> All()
     {
+        yield return TestCase.Sync("entering Race archives the solo run once and updates its original PBs", TestSuite.Flow, SoloToRace);
+        yield return TestCase.Sync("editing multi-target routes retires stale totals without losing unrelated times", TestSuite.Flow, ReplaceConditions);
         yield return TestCase.Sync("route data switches reference and PB selections independently of profiles and shared split ids", TestSuite.Flow, StorageJourney);
         yield return TestCase.Sync("route data editing preserves valid cumulatives and clears only invalid keys and changed segment boundaries", TestSuite.Flow, CleanupJourney);
+        yield return TestCase.Sync("route data survives disabling a split and recovering another route's damaged selection", TestSuite.Flow, DisableAndRecoverJourney);
         yield return TestCase.Sync("route data migration copies legacy files into each route without changing the originals", TestSuite.Flow, MigrationJourney);
         yield return TestCase.Sync("route data hot settings preserve running and paused progress while timing changes finalize the original route", TestSuite.Flow, HotSettingsJourney);
         yield return TestCase.Sync("route data PB finalization writes the original route after another route becomes active", TestSuite.Flow, FinalizationJourney);
@@ -113,6 +116,48 @@ internal static class RouteDataTests
         Check.True(File.Exists(Path.Combine(paths.DataDirectory, "route-data", firstId, "selection.json")));
     }
 
+    private static void DisableAndRecoverJourney()
+    {
+        using var directory = new TestDirectory("route-recovery");
+        var paths = new AppContextRuntimeDataPaths(directory.Path);
+        var repo = new AppSettingsRepository(paths);
+        var settings = Settings();
+        Fill(settings, 10);
+        string key = Key(settings, "middle");
+        string selection = Path.Combine(paths.DataDirectory, "route-data", settings.Route.ActiveRouteId, "selection.json");
+        Check.True(repo.Save(settings).Succeeded);
+        settings.Route.SplitRoute[1].Enabled = false;
+        Check.True(repo.Save(settings).Succeeded);
+        settings = repo.Load();
+        Check.False(SplitConditionDataRows.BuildKeys(settings).Contains(key));
+        AddOther(settings);
+        Check.True(repo.Save(settings).Succeeded);
+        File.WriteAllText(selection, "{broken");
+        settings = repo.Load();
+        Check.Equal("Other", settings.Route.ActiveRouteName);
+        Check.Equal("{broken", File.ReadAllText(selection + ".bak"));
+        Select(settings, "Default");
+        settings.Route.SplitRoute[1].Enabled = true;
+        Check.True(repo.Save(settings).Succeeded);
+        settings = repo.Load();
+        Check.Equal("0:22.00", ReferenceSplitSetService.GetActiveReferenceSet(settings).Splits[key]);
+        Check.Equal("0:20.00", settings.Comparison.PersonalBestTimes[key]);
+        Check.Equal("0:10.00", settings.Comparison.PersonalBestSegmentTimes["middle"]);
+        settings.Route.SplitRoute[1].Enabled = false;
+        Check.True(repo.Save(settings).Succeeded);
+        settings = repo.Load();
+        var middle = settings.Route.SplitRoute[1];
+        settings.Route.SplitRoute.RemoveAt(1);
+        settings.Route.SplitRoute.Add(middle);
+        Check.True(repo.Save(settings).Succeeded);
+        settings = repo.Load();
+        settings.Route.SplitRoute[^1].Enabled = true;
+        Check.True(repo.Save(settings).Succeeded);
+        settings = repo.Load();
+        Check.True(string.IsNullOrEmpty(settings.Comparison.PersonalBestSegmentTimes["middle"]));
+        Check.Equal("0:10.00", settings.Comparison.PersonalBestSegmentTimes["first"]);
+    }
+
     private static void CleanupJourney()
     {
         AppSettings settings = Settings();
@@ -181,6 +226,62 @@ internal static class RouteDataTests
         return controller.HandleSystemEvent(new RuntimeWatcherSystemEvent(new WatcherPollNotification(world, world,
             TerrariaSplit.Application.Diagnostics.TerrariaWatcherDiagnosticsDefaults.Empty, runtime,
             events, controller.MinimumAcceptedRuntimeCommandSequence, 0, null)));
+    }
+
+    private static void SoloToRace()
+    {
+        foreach (bool finished in new[] { false, true })
+        {
+            using var directory = new TestDirectory("solo-race");
+            var paths = new AppContextRuntimeDataPaths(directory.Path);
+            var repository = new AppSettingsRepository(paths);
+            var sets = new SplitTimeSetRepository(paths);
+            Check.True(repository.Save(Settings()).Succeeded);
+            var controller = new ApplicationController(repository.Load(), new SettingsSnapshotFactory());
+            var run = Publish(controller, finished ? SplitTimerPhase.Paused : SplitTimerPhase.Running,
+                complete: finished, started: true, completed: finished);
+            var mode = controller.HandleSystemEvent(new RaceModeSystemEvent(true));
+            var persistence = new RunFinalizationPersistence(new RunStatsRepository(sets), sets, _ => true);
+            var archive = run.Effects.Concat(mode.Effects).OfType<RecordRunStatisticsEffect>().Single();
+            Check.True(persistence.RecordStatistics(archive.Statuses, archive.RouteId, archive.Route).Succeeded);
+            var pb = mode.Effects.OfType<FinalizePersonalBestEffect>().Single();
+            Check.Equal(0, persistence.FinalizePersonalBest(pb.Plan).Failures.Count);
+            Check.Equal(SplitTimerPhase.NotStarted, controller.ViewState.TimerPhase);
+            var saved = repository.Load();
+            Check.Equal(1, sets.ForRoute(saved.Route.ActiveRouteId).LoadRunHistories().Count);
+            Check.Equal("0:10.00", saved.Comparison.PersonalBestSegmentTimes["first"]);
+            Check.Equal(finished ? "0:30.00" : "", saved.Comparison.PersonalBestTimes[Key(saved, "last")]);
+        }
+    }
+
+    private static void ReplaceConditions()
+    {
+        using var directory = new TestDirectory("replace-targets");
+        var repository = new AppSettingsRepository(new AppContextRuntimeDataPaths(directory.Path));
+        var settings = Settings();
+        var first = settings.Route.SplitRoute[0];
+        first.Condition = SplitCondition.All([SplitCondition.Fact("boss:skeletron:defeated"),
+            SplitCondition.Fact("boss:wall-of-flesh:defeated")]);
+        RouteComparisonService.Capture(settings);
+        Fill(settings, 10);
+        settings.Comparison.PersonalBestTimes[first.Id] = "0:20.00";
+        ReferenceSplitSetService.GetActiveReferenceSet(settings).Splits[first.Id] = "0:22.00";
+        Check.True(repository.Save(settings).Succeeded);
+        var draft = repository.Load();
+        first = draft.Route.SplitRoute[0];
+        first.Condition.Children.Reverse();
+        first.DisplayName = "Edited";
+        RouteComparisonService.Capture(draft);
+        Check.Equal("0:20.00", draft.Comparison.PersonalBestTimes[first.Id]);
+        first.Condition = SplitCondition.All([SplitCondition.Fact("boss:plantera:defeated"),
+            SplitCondition.Fact("boss:golem:defeated")]);
+        Check.True(repository.Save(draft).Succeeded);
+        var loaded = repository.Load();
+        Check.False(SplitConditionDataRows.TryGetSplitTime(loaded, loaded.Comparison.PersonalBestTimes, first.Id, out _));
+        Check.False(ReferenceSplitSetService.TryGetReferenceSplit(loaded, SplitCatalog.Build(loaded)[0], out _));
+        Check.Equal("", loaded.Comparison.PersonalBestSegmentTimes[first.Id]);
+        Check.Equal("", loaded.Comparison.PersonalBestSegmentTimes["middle"]);
+        Check.Equal("0:10.00", loaded.Comparison.PersonalBestSegmentTimes["last"]);
     }
 
     private static void HotSettingsJourney()
@@ -506,7 +607,7 @@ internal static class RouteDataTests
         controller.HandleSystemEvent(save.Acknowledge());
         RouteComparisonData data = controller.BaseSettings.Route.Presets.Single().Data!;
         Check.Equal(RouteComparisonService.Fingerprint(data), data.LoadedFingerprint);
-        Check.True(data.LoadedComparison is not null);
+        Check.True(data.HasBaseline);
         Check.Equal(SplitTimerPhase.NotStarted, controller.ViewState.TimerPhase);
     }
 

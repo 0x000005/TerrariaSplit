@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Windows;
 using System.Windows.Controls;
+using TerrariaSplit.Client;
 using TerrariaSplit.UI.Wpf.Controls;
 using TerrariaSplit.UI.Wpf.Interop;
 using WpfButton = System.Windows.Controls.Button;
@@ -215,6 +216,18 @@ internal sealed class WpfAdvancedSettingsPage : WpfSettingsPageBase
         WpfSettingsUi.AddSettingRow(loggingBody, Localize("Minimum log level"), minimumLogLevelBox);
         loggingBody.Children.Add(exportDiagnostics);
         parent.Children.Add(loggingCard);
+
+        var dataCard = WpfSettingsUi.CreateCard(Localize(UserDataFolder.Title), out StackPanel dataBody);
+        var openFolder = WpfSettingsUi.CreateButton(Localize(UserDataFolder.OpenLabel), minWidth: 112);
+        openFolder.HorizontalAlignment = WpfHorizontalAlignment.Left;
+        openFolder.Margin = exportDiagnostics.Margin;
+        openFolder.Click += (_, _) =>
+        {
+            if (!UserDataFolder.TryOpen())
+                Dialogs.ShowWarning(Localize(UserDataFolder.OpenFailure), Localize(UserDataFolder.Title));
+        };
+        dataBody.Children.Add(openFolder);
+        parent.Children.Add(dataCard);
     }
 
     private FrameworkElement CreateRtssExecutablePicker()

@@ -12,16 +12,6 @@ public static class PersonalBestSetService
         return settings.Comparison.PersonalBestSegmentTimes.TryGetValue(name, out string? value) ? value : string.Empty;
     }
 
-    public static void SetPersonalBestTimeText(AppSettings settings, string name, string value)
-    {
-        settings.Comparison.PersonalBestTimes[name] = value;
-    }
-
-    public static void SetPersonalBestSegmentText(AppSettings settings, string name, string value)
-    {
-        settings.Comparison.PersonalBestSegmentTimes[name] = value;
-    }
-
     public static ReferenceSplitSet GetActivePersonalBestTimeSet(AppSettings settings)
     {
         ReferenceSplitSet set = GetActivePersonalSet(

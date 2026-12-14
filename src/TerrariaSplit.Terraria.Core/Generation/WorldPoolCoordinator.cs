@@ -3,8 +3,6 @@ namespace TerrariaSplit.Terraria.Automation;
 public sealed record WorldPoolStatus(bool Running, int Count, int Target, string Diagnostic, string? Signature);
 
 internal sealed record PoolServer<T>(T Installation, string? Version, bool CanGenerate);
-internal sealed record PoolBatch<T>(bool Available, IReadOnlyList<T> Accepted, string Diagnostic,
-    int ConsecutiveCandidateFailures = 0);
 
 internal sealed record PoolWorld(string? WorldPath, TerrariaWorldSeedMetadata Metadata, string Diagnostic,
     IDisposable? Workspace = null) : IDisposable
@@ -27,7 +25,7 @@ internal interface IWorldPoolBackend<TServer, TSeed>
 {
     PoolServer<TServer>? Discover();
     string UnavailableMessage { get; }
-    Task<PoolBatch<TSeed>> ScreenAsync(TServer server, AutoCreateWorldSettings settings,
+    Task<SeedBatch<TSeed>> ScreenAsync(TServer server, AutoCreateWorldSettings settings,
         int priorFailures, CancellationToken token);
     Task<PoolWorld> GenerateAsync(TServer server, TSeed seed, string language, CancellationToken token);
 }
@@ -144,7 +142,7 @@ internal sealed class WorldPoolCoordinator<TServer, TSeed>(
             try
             {
                 if (!PooledWorldSelection.TrySelect(store, expectedSignature, settings.Automation.AutoCreate,
-                        out WorldPoolItem item, out string path))
+                        out WorldPoolItem item, out string path, server?.Version))
                 {
                     reason = "No matching pooled world is available.";
                     return false;
@@ -257,7 +255,7 @@ internal sealed class WorldPoolCoordinator<TServer, TSeed>(
             diagnostic = result.Diagnostic;
             if (result.WorldPath is null) return FillOutcome.Failed;
             if (WorldPoolFillPolicy.TryBank(store, expected, settings!.Automation.AutoCreate,
-                result.WorldPath, result.Metadata, out WorldPoolItem item))
+                result.WorldPath, result.Metadata, out WorldPoolItem item, server?.Version))
             {
                 AppLog.Event(LogLevel.Information, "Automation", "world-pool.banked", new { item.WorldFileName });
                 return FillOutcome.Banked;

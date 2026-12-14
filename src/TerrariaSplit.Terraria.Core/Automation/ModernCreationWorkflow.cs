@@ -32,12 +32,14 @@ internal interface ICreationMenu<T> where T : class, ICreationSnapshot
         CancellationToken token, int index = 0, string? path = null, Func<T, bool>? completed = null,
         Action<T>? beforePress = null);
     Task PasteAsync(PlayerAppearanceTemplate template, CancellationToken token);
+    Task HoverWorldSeedAsync(string worldPath, CancellationToken token);
     Task<IReadOnlyList<string>> ReadFilesAsync(bool players, CancellationToken token);
     (bool[] Options, string[] Secrets) ReadSeedOptions(T menu);
     void RequireFocus();
 }
 
-internal sealed record CreatedGameFiles(string PlayerPath, string WorldPath);
+// A null world path means Terraria acknowledged generation and no further input was requested.
+internal sealed record CreatedGameFiles(string PlayerPath, string? WorldPath);
 
 /// <summary>All modern clients follow this sequence. The platform supplies only live observations and input.</summary>
 internal sealed class ModernCreationWorkflow<T>(ICreationMenu<T> menu) where T : class, ICreationSnapshot
@@ -48,7 +50,7 @@ internal sealed class ModernCreationWorkflow<T>(ICreationMenu<T> menu) where T :
     public async Task<CreatedGameFiles> RunAsync(AutoCreateWorldSettings settings, PlayerAppearanceTemplate? template,
         Func<CancellationToken, Task<string?>> prepare,
         Func<AutoCreateWorldSettings, string, CancellationToken, Task<WorldSeedFilterPrediction>> evaluate,
-        Func<CancellationToken, Task> afterCreate, CancellationToken token)
+        Func<CancellationToken, Task> afterCreate, CancellationToken token, bool enterWorld = false)
     {
         token.ThrowIfCancellationRequested();
         bool filter = WorldFilterRequest.IsEnabled(settings);
@@ -56,11 +58,14 @@ internal sealed class ModernCreationWorkflow<T>(ICreationMenu<T> menu) where T :
             if (!AutoCreateSpecialWorldSeed.TryNormalize(seed, out _)) throw new InvalidDataException("Unknown special seed: " + seed);
         string? installed = await OpenPlayerListAsync(prepare, token);
         string player = await CreatePlayerAsync(settings, template, token);
-        var worlds = await menu.ReadFilesAsync(false, token);
+        bool hoverSeed = !enterWorld && AutoCreateSeedMenuPolicy.ShouldSkip(settings);
+        bool waitForSave = hoverSeed || enterWorld;
+        var worlds = installed is not null || waitForSave ? await menu.ReadFilesAsync(false, token) : [];
         if (installed is not null)
         {
             if (!worlds.Contains(installed, FileComparer))
                 throw new InvalidDataException("The installed world is absent from the live world list.");
+            if (hoverSeed) await TryHoverWorldSeedAsync(installed, token);
             return new(player, installed);
         }
 
@@ -114,6 +119,7 @@ internal sealed class ModernCreationWorkflow<T>(ICreationMenu<T> menu) where T :
                     throw new InvalidDataException("The accepted seed or world options changed before the final create press.");
             });
         await afterCreate(token);
+        if (!waitForSave) return new(player, null);
         await menu.WaitAsync("world generation and save", s => s.Page == TerrariaMenuPage.WorldSelect && s.Ready,
             token, AutomationRetryPolicy.GenerationTimeout, AutomationRetryPolicy.GenerationPollInterval);
         string world = UniqueNewFile(worlds, await menu.ReadFilesAsync(false, token), "world");
@@ -121,7 +127,19 @@ internal sealed class ModernCreationWorkflow<T>(ICreationMenu<T> menu) where T :
             throw new InvalidDataException("The game-created world is not a verified complete save: " + error);
         if (!expected.MatchesSaved(metadata))
             throw new InvalidDataException("The saved seed or options differ from the acknowledged creation options.");
+        if (hoverSeed) await TryHoverWorldSeedAsync(world, token);
         return new(player, world);
+    }
+
+    private async Task TryHoverWorldSeedAsync(string worldPath, CancellationToken token)
+    {
+        try { await menu.HoverWorldSeedAsync(worldPath, token); }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception ex)
+        {
+            AppLog.Event(Microsoft.Extensions.Logging.LogLevel.Warning, "Automation", "world-seed.hover-unavailable",
+                new { worldPath, diagnostic = ex.Message });
+        }
     }
 
     public Task OpenPracticeAsync(Func<CancellationToken, Task> install, CancellationToken token) =>

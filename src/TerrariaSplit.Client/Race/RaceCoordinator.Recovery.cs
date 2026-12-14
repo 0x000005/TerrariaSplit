@@ -17,7 +17,7 @@ internal abstract partial class RaceCoordinator
     {
         await UnlockRaceWorldBestEffortAsync();
         if (disposed || !IsRaceEnabled || state is not { WorldFile: not null } ||
-            !IsCurrentPackage(state) || !HasCurrentLocalWorld(state.RoomCode, state.WorldFile) ||
+            !IsCurrentPackage(state) || !HasCurrentLocalWorld(state, state.WorldFile) ||
             progress.Released) return;
 
         SetLocalPreparationStage(RaceLocalPreparationStage.WaitForGame);
@@ -49,7 +49,7 @@ internal abstract partial class RaceCoordinator
             !progress.Released)
         {
             // Restore the active package without resetting progress or replaying the host's Start broadcast.
-            if (HasCurrentLocalWorld(state.RoomCode, file))
+            if (HasCurrentLocalWorld(state, file))
                 StartLocalWorldPreparation(state, localWorldPath!);
             else if (!IsCurrentUserHost(state))
                 StartMemberWorldDownloadIfNeeded(state);

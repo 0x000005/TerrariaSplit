@@ -3,11 +3,11 @@ namespace TerrariaSplit.Terraria.Automation;
 internal static class PooledWorldSelection
 {
     public static bool TrySelect(IWorldPoolStore store, string signature, AutoCreateWorldSettings settings,
-        out WorldPoolItem item, out string path)
+        out WorldPoolItem item, out string path, string? version = null)
     {
         while (store.TryPeekFirst(signature, out item))
         {
-            if (item.Metadata.MatchesWorldOptions(settings) && store.TryGetWorldPath(item, out path) &&
+            if (item.Metadata.MatchesPoolRequest(settings, version) && store.TryGetWorldPath(item, out path) &&
                 TerrariaWorldFileMetadataReader.TryRead(path, out TerrariaWorldSeedMetadata actual, out _) &&
                 actual == item.Metadata)
                 return true;

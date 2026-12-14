@@ -32,6 +32,8 @@ internal static class Program
         try
         {
             if (LinuxApplicationUpdateCommandLine.TryRun(args, out int updateExitCode)) return updateExitCode;
+            using var instance = Client.ClientLifetime.TryAcquire();
+            if (instance is null) return 0;
             return AppBuilder.Configure<DesktopApp>().UsePlatformDetect()
                 .StartWithClassicDesktopLifetime(args, ShutdownMode.OnMainWindowClose);
         }

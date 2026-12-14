@@ -58,9 +58,9 @@ internal sealed class WpfDataSettingsPage : WpfSettingsPageBase
     public override void Apply(AppSettings settings)
     {
         if (usePersonalBestAsReferenceTimeBox.IsChecked != true)
-            ValidateTimes(splitTextBoxes, segments: false);
-        ValidateTimes(personalBestTimeTextBoxes, segments: false);
-        ValidateTimes(personalBestSegmentTextBoxes, segments: true);
+            ValidateTimes(splitTextBoxes, ReferenceSplitSetService.GetActiveReferenceSet(Draft).Splits, segments: false);
+        ValidateTimes(personalBestTimeTextBoxes, Draft.Comparison.PersonalBestTimes, segments: false);
+        ValidateTimes(personalBestSegmentTextBoxes, Draft.Comparison.PersonalBestSegmentTimes, segments: true);
 
         settings.Comparison.UsePersonalBestAsReferenceTime = usePersonalBestAsReferenceTimeBox.IsChecked == true;
         settings.Comparison.AutoUpdatePersonalBestData = autoUpdatePersonalBestDataBox.IsChecked == true;
@@ -432,10 +432,8 @@ internal sealed class WpfDataSettingsPage : WpfSettingsPageBase
         }
 
         ReferenceSplitSet activeSet = ReferenceSplitSetService.GetActiveReferenceSet(Draft);
-        foreach ((string name, WpfTextBox textBox) in splitTextBoxes)
-        {
-            activeSet.Splits[name] = ComparisonTimeEditor.NormalizeText(textBox.Text);
-        }
+        ComparisonTimeEditor.StoreDraft(Draft, activeSet.Splits,
+            splitTextBoxes.Select(box => (box.Key, (string?)box.Value.Text)), segments: false);
     }
 
     private void SavePersonalBestTextBoxes()
@@ -446,29 +444,23 @@ internal sealed class WpfDataSettingsPage : WpfSettingsPageBase
 
     private void SavePersonalBestTimeTextBoxes()
     {
-        foreach ((string name, WpfTextBox textBox) in personalBestTimeTextBoxes)
-        {
-            PersonalBestSetService.SetPersonalBestTimeText(Draft, name, ComparisonTimeEditor.NormalizeText(textBox.Text));
-        }
-
+        ComparisonTimeEditor.StoreDraft(Draft, Draft.Comparison.PersonalBestTimes,
+            personalBestTimeTextBoxes.Select(box => (box.Key, (string?)box.Value.Text)), segments: false);
         PersonalBestSetService.SyncActivePersonalBestTimeSetFromDictionary(Draft);
     }
 
     private void SavePersonalBestSegmentTextBoxes()
     {
-        foreach ((string name, WpfTextBox textBox) in personalBestSegmentTextBoxes)
-        {
-            PersonalBestSetService.SetPersonalBestSegmentText(Draft, name, ComparisonTimeEditor.NormalizeText(textBox.Text));
-        }
-
+        ComparisonTimeEditor.StoreDraft(Draft, Draft.Comparison.PersonalBestSegmentTimes,
+            personalBestSegmentTextBoxes.Select(box => (box.Key, (string?)box.Value.Text)), segments: true);
         PersonalBestSetService.SyncActivePersonalBestSegmentSetFromDictionary(Draft);
     }
 
-    private void ValidateTimes(Dictionary<string, WpfTextBox> boxes, bool segments)
+    private void ValidateTimes(Dictionary<string, WpfTextBox> boxes, Dictionary<string, string> baseline, bool segments)
     {
         var inputs = ComparisonTimeEditor.Rows(Draft, segments)
             .Select(row => (row.Key, row.Name, boxes.GetValueOrDefault(row.Key)?.Text));
-        if (!ComparisonTimeEditor.TryRead(Draft, null, inputs, segments, out _, out string error))
+        if (!ComparisonTimeEditor.TryRead(Draft, baseline, inputs, segments, out _, out string error))
             throw new SettingsApplyFailedException(error);
     }
 

@@ -166,9 +166,8 @@ internal static class WorldFilterStress
         {
             int count = ParsePositive(args, 1, DefaultCount, "count");
             int startIndex = ParseNonNegative(args, 2, 0, "startIndex");
-            int defaultParallelism =
-                WorldSeedFilterEvaluator.CalculateParallelism(
-                    Environment.ProcessorCount);
+            int defaultParallelism = TerrariaSplit.Terraria.WorldGeneration.WorldFilterThreadPolicy.RaceCandidates(
+                Environment.ProcessorCount);
             int parallelism = ParsePositive(
                 args,
                 3,

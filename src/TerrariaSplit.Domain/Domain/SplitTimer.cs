@@ -76,15 +76,16 @@ public sealed class SplitTimer
         return true;
     }
 
-    public void StopAt(long timestamp)
+    public void FinishAtElapsed(TimeSpan elapsed)
     {
-        if (Phase == SplitTimerPhase.Running)
-        {
-            elapsedBeforePause += ElapsedSince(runningSinceTimestamp, timestamp);
-        }
-
+        elapsedBeforePause = elapsed;
         runningSinceTimestamp = 0;
         Phase = SplitTimerPhase.Paused;
+    }
+
+    public void StopAt(long timestamp)
+    {
+        FinishAtElapsed(ElapsedAt(timestamp));
     }
 
     public void TogglePauseAt(long timestamp)
@@ -107,8 +108,7 @@ public sealed class SplitTimer
 
     private static TimeSpan ElapsedSince(long startTimestamp, long endTimestamp)
     {
-        long elapsedTicks = Math.Max(0, endTimestamp - startTimestamp);
-        return TimeSpan.FromSeconds(elapsedTicks / (double)Stopwatch.Frequency);
+        return endTimestamp <= startTimestamp ? TimeSpan.Zero : Stopwatch.GetElapsedTime(startTimestamp, endTimestamp);
     }
 }
 

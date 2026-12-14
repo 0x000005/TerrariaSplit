@@ -121,12 +121,8 @@ internal sealed class TimeSetSection : Border
     public void StoreDraft()
     {
         if (selectedSet is null || IsReadOnlyReference) return;
-        foreach (var row in timeBoxes)
-        {
-            string value = ComparisonTimeEditor.NormalizeText(row.Box.Text);
-            if (value.Length == 0) selectedSet.Splits.Remove(row.Key);
-            else selectedSet.Splits[row.Key] = value;
-        }
+        ComparisonTimeEditor.StoreDraft(draft, selectedSet.Splits,
+            timeBoxes.Select(row => (row.Key, row.Box.Text)), selectedKind == TimeSetKind.Segment);
         if (selectedKind == TimeSetKind.Personal) PersonalBestSetService.SyncPersonalBestTimesFromActiveSet(draft);
         if (selectedKind == TimeSetKind.Segment) PersonalBestSetService.SyncPersonalBestSegmentsFromActiveSet(draft);
     }

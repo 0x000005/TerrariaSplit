@@ -279,11 +279,11 @@ internal sealed partial class MainForm : Form
         {
             try
             {
-                await automationShell.StopAsync();
-                await worldPoolFillService.DisposeAsync();
-                FinalizeRunBeforeExit();
-                if (runtimeServices is { } services)
-                    await services.RaceShell.DisposeAsync();
+                await Client.ClientLifetime.CloseAsync(automationShell.StopAsync, () =>
+                {
+                    FinalizeRunBeforeExit();
+                    return Task.CompletedTask;
+                }, worldPoolFillService, raceShell);
             }
             finally
             {

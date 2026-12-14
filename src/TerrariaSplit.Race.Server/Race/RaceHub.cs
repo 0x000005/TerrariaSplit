@@ -22,14 +22,12 @@ public sealed class RaceHub : Hub
 
     private string BoundInstance(string nickname) => lifetime.BoundInstance(Context.ConnectionId, nickname);
 
+    public DateTimeOffset GetServerTime() => rooms.ServerUtcNow;
+
     public async Task<RaceOperationResult<RaceRoomState>> CreateRoom(RaceRoomCreateRequest request)
     {
-        RaceOperationResult<RaceRoomState> result = rooms.CreateRoom(request);
-        if (result.Succeeded && result.Value is RaceRoomState state)
-        {
-            await lifetime.AttachAsync(Context.ConnectionId, state, request.Nickname);
-            await BroadcastRosterAsync(state, RaceRoomStateUpdateKind.RoomCreated, request.Nickname);
-        }
+        var result = await AttachAndBroadcastAsync(rooms.CreateRoom(request),
+            RaceRoomStateUpdateKind.RoomCreated, request.Nickname);
 
         LogResult("create-room", result, nickname: request.Nickname);
         return result;
@@ -37,12 +35,8 @@ public sealed class RaceHub : Hub
 
     public async Task<RaceOperationResult<RaceRoomState>> JoinRoom(RaceRoomJoinRequest request)
     {
-        RaceOperationResult<RaceRoomState> result = rooms.JoinRoom(request);
-        if (result.Succeeded && result.Value is RaceRoomState state)
-        {
-            await lifetime.AttachAsync(Context.ConnectionId, state, request.Nickname);
-            await BroadcastRosterAsync(state, RaceRoomStateUpdateKind.PlayerJoined, request.Nickname);
-        }
+        var result = await AttachAndBroadcastAsync(rooms.JoinRoom(request),
+            RaceRoomStateUpdateKind.PlayerJoined, request.Nickname);
 
         LogResult("join-room", result, request.RoomCode, request.Nickname);
         return result;
@@ -219,12 +213,8 @@ public sealed class RaceHub : Hub
 
     public async Task<RaceOperationResult<RaceRoomState>> ResumeRoom(string roomCode, string nickname)
     {
-        RaceOperationResult<RaceRoomState> result = rooms.ResumeRoom(roomCode, nickname);
-        if (result.Succeeded && result.Value is RaceRoomState state)
-        {
-            await lifetime.AttachAsync(Context.ConnectionId, state, nickname);
-            await BroadcastRosterAsync(state, RaceRoomStateUpdateKind.RoomResumed, nickname);
-        }
+        var result = await AttachAndBroadcastAsync(rooms.ResumeRoom(roomCode, nickname),
+            RaceRoomStateUpdateKind.RoomResumed, nickname);
 
         LogResult("resume-room", result, roomCode, nickname);
         return result;
@@ -232,15 +222,22 @@ public sealed class RaceHub : Hub
 
     public async Task<RaceOperationResult<RaceRoomState>> ResumeRoomWithCompatibility(RaceRoomJoinRequest request)
     {
-        RaceOperationResult<RaceRoomState> result = rooms.ResumeRoomWithCompatibility(request);
-        if (result.Succeeded && result.Value is RaceRoomState state)
-        {
-            await lifetime.AttachAsync(Context.ConnectionId, state, request.Nickname);
-            await BroadcastRosterAsync(state, RaceRoomStateUpdateKind.RoomResumed, request.Nickname);
-        }
+        var result = await AttachAndBroadcastAsync(rooms.ResumeRoomWithCompatibility(request),
+            RaceRoomStateUpdateKind.RoomResumed, request.Nickname);
 
         LogResult("resume-room", result, request.RoomCode, request.Nickname);
         return result;
+    }
+
+    private async Task<RaceOperationResult<RaceRoomState>> AttachAndBroadcastAsync(
+        RaceOperationResult<RaceRoomState> result, RaceRoomStateUpdateKind kind, string nickname)
+    {
+        if (!result.Succeeded || result.Value is not { } state) return result;
+        var latest = await lifetime.AttachAsync(Context.ConnectionId, state, nickname);
+        if (latest is null)
+            return RaceOperationResult<RaceRoomState>.Failure(RaceErrors.RoomClosed, "Room membership ended during connection.");
+        await BroadcastRosterAsync(latest, kind, nickname);
+        return RaceOperationResult<RaceRoomState>.Success(latest);
     }
 
     public override async Task OnDisconnectedAsync(Exception? exception)

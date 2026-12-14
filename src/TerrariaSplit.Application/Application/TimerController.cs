@@ -60,7 +60,7 @@ internal sealed class TimerController
                 if (splitTracker.CurrentIndex >= splitTracker.Statuses.Count)
                 {
                     runCompleted = true;
-                    runTimer.StopAt(observedTimestamp);
+                    runTimer.FinishAtElapsed(split.Value.Time);
                 }
             }
         }

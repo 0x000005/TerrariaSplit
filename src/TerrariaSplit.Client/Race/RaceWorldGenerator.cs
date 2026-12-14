@@ -12,12 +12,19 @@ internal sealed class RaceWorldGenerator(
 {
     private const int MaxCandidates = 250_000;
 
-    public async Task<(TerrariaRaceWorldGenerationResult World, string Seed)> GenerateAsync(
+    public async Task<RacePanelWorldGenerationResult> GenerateAsync(
         RaceWorldSettings options, string? fixedSeed, string language, IProgress<int> progress, CancellationToken token)
     {
+        options = RaceWorldSettingsFactory.ResolveFixedSeed(options, fixedSeed);
         var settings = RaceWorldSettingsFactory.ToAutoCreateWorldSettings(options);
         using var operation = AppLog.BeginOperation(fixedSeed is null ? "Generate random race world" :
             "Generate fixed-seed race world", AutomationDiagnostics.WorldOptions(settings));
+
+        RacePanelWorldGenerationResult Complete(TerrariaRaceWorldGenerationResult world, string seed) =>
+            world.Succeeded
+                ? RacePanelWorldGenerationResult.Success(world.WorldPath,
+                    TerrariaWorldSeedMetadata.TryParseCopied(seed, out var copied) ? copied.SeedText : seed, random: fixedSeed is null)
+                : RacePanelWorldGenerationResult.Failure(world.Message);
 
         async Task<TerrariaRaceWorldGenerationResult> Install(string seed, bool accepted)
         {
@@ -32,7 +39,7 @@ internal sealed class RaceWorldGenerator(
         if (fixedSeed is not null || !RaceWorldSettingsFactory.HasActiveFilters(options))
         {
             string seed = fixedSeed ?? CreateRandomSeedText();
-            return (await Install(seed, false).ConfigureAwait(false), seed);
+            return Complete(await Install(seed, false).ConfigureAwait(false), seed);
         }
 
         int concurrency = WorldFilterThreadPolicy.RaceCandidates(Environment.ProcessorCount);
@@ -46,7 +53,7 @@ internal sealed class RaceWorldGenerator(
                 .Select(_ => CreateRandomSeedText()).ToArray();
             var batch = await service.FilterSeedBatchAsync(settings, seeds, token, failures).ConfigureAwait(false);
             if (batch.HasFatalError)
-                return (TerrariaRaceWorldGenerationResult.Failure(batch.FatalError), string.Empty);
+                return RacePanelWorldGenerationResult.Failure(batch.FatalError);
             if (batch.EvaluatedCount < 1 || batch.EvaluatedCount > seeds.Length)
                 throw new InvalidDataException("The Race filter returned an invalid number of evaluations.");
 
@@ -57,13 +64,13 @@ internal sealed class RaceWorldGenerator(
             {
                 var world = await Install(candidate.SeedText, true).ConfigureAwait(false);
                 if (world.Succeeded || !world.Retryable)
-                    return (world, candidate.SeedText);
+                    return Complete(world, candidate.SeedText);
                 lastFailure = world.Message;
                 progress.Report(0);
             }
         }
-        return (TerrariaRaceWorldGenerationResult.Failure(
-            $"No acceptable Race world after {MaxCandidates} candidates. {lastFailure}".TrimEnd()), string.Empty);
+        return RacePanelWorldGenerationResult.Failure(
+            $"No acceptable Race world after {MaxCandidates} candidates. {lastFailure}".TrimEnd());
     }
 
     private static string CreateRandomSeedText()

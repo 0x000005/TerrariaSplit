@@ -4,6 +4,7 @@ using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Platform.Storage;
 using Avalonia.Threading;
+using TerrariaSplit.Desktop.Management;
 using TerrariaSplit.Infrastructure;
 
 namespace TerrariaSplit.Desktop;
@@ -11,12 +12,14 @@ namespace TerrariaSplit.Desktop;
 internal static class DesktopDialogs
 {
     internal static Window Message(string title, string message, string ok, string? cancel = null,
-        AppFault? fault = null, bool chinese = false)
+        AppFault? fault = null, bool chinese = false, bool showHeading = false)
     {
         var window = new Window { Title = title, Width = fault is null ? 420 : 680, SizeToContent = SizeToContent.Height,
             MaxHeight = 500, CanResize = false, WindowStartupLocation = WindowStartupLocation.CenterOwner };
         window.Classes.Add("management");
         var panel = new StackPanel { Margin = new Thickness(18), Spacing = 16 };
+        if (showHeading)
+            panel.Children.Add(ManagementUi.Heading(title));
         panel.Children.Add(new ScrollViewer { MaxHeight = 360, Content = new SelectableTextBlock
             { Text = message, TextWrapping = TextWrapping.Wrap } });
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, HorizontalAlignment = HorizontalAlignment.Right };
@@ -92,10 +95,10 @@ internal static class DesktopDialogs
 
     // The shared finalization policy asks for a synchronous decision. Pump the
     // owner thread while the modal window is open instead of blocking its dispatcher.
-    internal static bool Confirm(Window owner, string message, string yes, string no)
+    internal static bool Confirm(Window owner, string message, string yes, string no, string? title = null)
     {
         var frame = new DispatcherFrame();
-        var dialog = Message("TerrariaSplit", message, yes, no);
+        var dialog = Message(title ?? "TerrariaSplit", message, yes, no, showHeading: title is not null);
         dialog.Closed += (_, _) => frame.Continue = false;
         var result = dialog.ShowDialog<bool>(owner);
         if (!result.IsCompleted) Dispatcher.UIThread.PushFrame(frame);

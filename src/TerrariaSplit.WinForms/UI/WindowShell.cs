@@ -23,6 +23,8 @@ internal sealed class WindowShell
 
     public bool IsClosing { get; private set; }
 
+    public bool IsFinalizing => closeFinalizationPending || closeFinalizationComplete;
+
     public WindowCloseAction RequestClose()
     {
         if (closeFinalizationComplete)

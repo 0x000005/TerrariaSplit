@@ -12,6 +12,7 @@ internal sealed class WatcherLoop : IDisposable
     private readonly Func<WatcherPollCompletion, WatcherPublishState, TimeSpan, bool> shouldPublish;
     private readonly TimeSpan suspendedPollInterval;
     private readonly TimeSpan heartbeatInterval;
+    private readonly Action<Exception, string> logError;
     private readonly object lifecycleLock = new();
     private readonly AutoResetEvent signal = new(false);
     private bool disposed;
@@ -25,7 +26,8 @@ internal sealed class WatcherLoop : IDisposable
         Action<WatcherPollCompletion> queueCompletion,
         Func<WatcherPollCompletion, WatcherPublishState, TimeSpan, bool> shouldPublish,
         TimeSpan suspendedPollInterval,
-        TimeSpan heartbeatInterval)
+        TimeSpan heartbeatInterval,
+        Action<Exception, string> logError)
     {
         this.watcherCompletions = watcherCompletions;
         this.runtimeCommands = runtimeCommands;
@@ -34,17 +36,19 @@ internal sealed class WatcherLoop : IDisposable
         this.shouldPublish = shouldPublish;
         this.suspendedPollInterval = suspendedPollInterval;
         this.heartbeatInterval = heartbeatInterval;
+        this.logError = logError;
     }
 
     public void StartIfNeeded()
     {
         lock (lifecycleLock)
         {
-            if (disposed || task is not null)
+            if (disposed || task is { IsCompleted: false })
             {
                 return;
             }
 
+            cancellation?.Dispose();
             cancellation = new CancellationTokenSource();
             CancellationToken token = cancellation.Token;
             task = Task.Factory.StartNew(
@@ -91,7 +95,7 @@ internal sealed class WatcherLoop : IDisposable
         }
     }
 
-    public bool Stop(TimeSpan waitTimeout)
+    public void Stop(TimeSpan waitTimeout, Action? afterStop = null)
     {
         CancellationTokenSource? cancellationToStop;
         Task? taskToWait;
@@ -99,7 +103,7 @@ internal sealed class WatcherLoop : IDisposable
         {
             if (disposed)
             {
-                return task?.IsCompleted != false;
+                return;
             }
 
             disposed = true;
@@ -114,22 +118,29 @@ internal sealed class WatcherLoop : IDisposable
         {
             completed = taskToWait?.Wait(waitTimeout) ?? true;
         }
-        catch (AggregateException ex) when (ex.InnerExceptions.All(error => error is OperationCanceledException))
+        catch (AggregateException ex)
         {
             completed = true;
+            if (!ex.InnerExceptions.All(error => error is OperationCanceledException))
+                logError(ex, "The watcher loop stopped unexpectedly.");
         }
         catch (ObjectDisposedException)
         {
             completed = true;
         }
 
-        if (completed)
+        void Cleanup()
         {
             signal.Dispose();
             cancellationToStop?.Dispose();
+            afterStop?.Invoke();
         }
-
-        return completed;
+        if (completed) Cleanup();
+        else _ = taskToWait!.ContinueWith(_ =>
+        {
+            try { Cleanup(); }
+            catch (Exception ex) { logError(ex, "Delayed watcher cleanup failed."); }
+        }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
     }
 
     public void Dispose()
@@ -140,6 +151,26 @@ internal sealed class WatcherLoop : IDisposable
     private void Run(CancellationToken cancellationToken)
     {
         WaitHandle[] waitHandles = [cancellationToken.WaitHandle, signal];
+        bool failed = false;
+        while (!cancellationToken.IsCancellationRequested)
+        {
+            try
+            {
+                PollUntilStopped(waitHandles, cancellationToken, ref failed);
+                return;
+            }
+            catch (Exception ex)
+            {
+                if (cancellationToken.IsCancellationRequested) return;
+                if (!failed) logError(ex, "The watcher loop interrupted a poll; retrying.");
+                failed = true;
+                if (cancellationToken.WaitHandle.WaitOne(suspendedPollInterval)) return;
+            }
+        }
+    }
+
+    private void PollUntilStopped(WaitHandle[] waitHandles, CancellationToken cancellationToken, ref bool failed)
+    {
         var publishState = WatcherPublishState.Empty;
         while (!cancellationToken.IsCancellationRequested)
         {
@@ -164,6 +195,7 @@ internal sealed class WatcherLoop : IDisposable
                 queueCompletion(completion);
             }
 
+            failed = false;
             int signaled = WaitHandle.WaitAny(waitHandles, completion.NextPollInterval);
             if (signaled == 0)
             {

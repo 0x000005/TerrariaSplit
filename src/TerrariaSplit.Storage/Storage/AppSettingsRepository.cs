@@ -29,7 +29,7 @@ public sealed class AppSettingsRepository : ISettingsRepository
 
     public AppSettings Load()
     {
-        using var lease = SettingsFileGuard.Acquire(SettingsDirectory);
+        using var lease = SettingsFileGuard.AcquireSettings(SettingsDirectory);
         var validatedJson = new Dictionary<string, string>(SettingsProfileStore.PathComparer);
         bool ValidateAndCache(string path)
         {
@@ -53,13 +53,13 @@ public sealed class AppSettingsRepository : ISettingsRepository
 
     public AppSettings Load(string path)
     {
-        using var lease = SettingsFileGuard.Acquire(SettingsDirectory);
+        using var lease = SettingsFileGuard.AcquireSettings(SettingsDirectory);
         return Load(path, validatedJson: null);
     }
 
     public SettingsProfileCandidate ReadCandidate(string path)
     {
-        using var lease = SettingsFileGuard.Acquire(SettingsDirectory);
+        using var lease = SettingsFileGuard.AcquireSettings(SettingsDirectory);
         path = NormalizeSettingsPath(path);
         if (!SettingsSerializer.TryReadValidSettingsFile(path, out string json))
             throw new InvalidDataException("The selected settings file is missing or invalid.");
@@ -138,7 +138,7 @@ public sealed class AppSettingsRepository : ISettingsRepository
     {
         try
         {
-            using var lease = SettingsFileGuard.Acquire(SettingsDirectory);
+            using var lease = SettingsFileGuard.AcquireSettings(SettingsDirectory);
             OperationResult result = SaveCore(settings, SettingsPath, loadedProfileJson, out string? saved);
             if (result.Succeeded) loadedProfileJson = saved;
             return result;
@@ -160,7 +160,7 @@ public sealed class AppSettingsRepository : ISettingsRepository
             routes.PrepareSave(snapshot.Route);
             SettingsNormalizer.Normalize(snapshot);
             RouteComparisonService.Capture(snapshot);
-            using var transaction = new SettingsSaveTransaction();
+            using var transaction = new SettingsSaveTransaction(SettingsDirectory);
             OperationResult routeResult = routes.Save(snapshot.Route, transaction);
             if (routeResult.Failed)
             {
@@ -171,7 +171,7 @@ public sealed class AppSettingsRepository : ISettingsRepository
             if (dataResult.Failed) return dataResult;
 
             saved = SettingsSerializer.SerializeProfile(AppSettingsPersistenceProjection.Create(snapshot));
-            OperationResult result = JsonFileStore.TryWriteText(path, saved, "settings");
+            OperationResult result = transaction.WriteText(path, saved, "settings");
             if (result.Succeeded) transaction.Commit();
             return result;
         }

@@ -4,14 +4,16 @@ internal sealed class NpcFactMatcher
 {
     private HashSet<int>? lastPresentNpcIds;
     private bool lastReadsAll;
+    private bool lastComplete;
     private int[]? lastNpcIds;
     private TerrariaGameFacts? lastFacts;
 
-    public TerrariaGameFacts Match(IReadOnlySet<int> presentNpcIds, TerrariaFactReadPlan readPlan)
+    public TerrariaGameFacts Match(IReadOnlySet<int> presentNpcIds, TerrariaFactReadPlan readPlan, bool complete = true)
     {
         int[] selectedNpcIds = readPlan.SelectedNpcIds;
         if (lastPresentNpcIds is not null &&
             lastFacts is not null &&
+            lastComplete == complete &&
             SelectionEquals(readPlan, selectedNpcIds) &&
             lastPresentNpcIds.SetEquals(presentNpcIds))
         {
@@ -24,12 +26,14 @@ internal sealed class NpcFactMatcher
             : selectedNpcIds;
         foreach (int npcId in npcIds)
         {
-            builder.SetBoolean(SplitCatalog.CreateNpcPresentFactKey(npcId), presentNpcIds.Contains(npcId));
+            bool present = presentNpcIds.Contains(npcId);
+            if (present || complete) builder.SetBoolean(SplitCatalog.CreateNpcPresentFactKey(npcId), present);
         }
 
         TerrariaGameFacts facts = builder.Build();
         lastPresentNpcIds = new HashSet<int>(presentNpcIds);
         lastReadsAll = readPlan.ReadsAll;
+        lastComplete = complete;
         lastNpcIds = selectedNpcIds;
         lastFacts = facts;
         return facts;

@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Logging;
+using TerrariaSplit.Race.Client;
 using TerrariaSplit.Race.Contracts;
 using TerrariaSplit.Race.InGame;
 using TerrariaSplit.Terraria.Automation;
@@ -40,7 +41,7 @@ internal abstract partial class RaceCoordinator
             advancedFiltersEligible ? setup.HookGemMask : 0);
         int worldDifficultyCode =
             TerrariaWorldSeedOptions.CopiedDifficultyCode(setup.WorldDifficulty);
-        return new RaceWorldSettings(
+        var settings = new RaceWorldSettings(
             getTerrariaVersion() ?? string.Empty,
             TerrariaWorldSeedOptions.SizeCode(setup.WorldSize),
             worldDifficultyCode,
@@ -56,6 +57,9 @@ internal abstract partial class RaceCoordinator
                 getSettings().Race?.BossPenalty),
             BossPenaltyEnabledKinds: RaceBossPenalty.NormalizeEnabledKinds(
                 setup.BossPenaltyEnabledKinds));
+        return setup.Source == RacePreferredWorldSource.CustomSeed
+            ? RaceWorldSettingsFactory.ResolveFixedSeed(settings, setup.SeedText)
+            : settings;
     }
 
     private void PersistInGameWorldSetup()

@@ -37,7 +37,6 @@ public static class TerrariaNpcCatalog
         new(368, "TravellingMerchant", "Traveling Merchant", "旅商", 21),
         new(369, "Angler", "Angler", "渔夫", 22),
         new(441, "TaxCollector", "Tax Collector", "税收官", 23),
-        new(453, "SkeletonMerchant", "Skeleton Merchant", "骷髅商人", -1),
         new(550, "DD2Bartender", "Tavernkeep", "酒馆老板", 24),
         new(588, "Golfer", "Golfer", "高尔夫球手", 25),
         new(633, "BestiaryGirl", "Zoologist", "动物学家", 26),

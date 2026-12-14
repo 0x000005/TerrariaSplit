@@ -94,6 +94,7 @@ internal static class RaceTransportJourneys
         private async Task RunCoreAsync(CancellationToken cancellationToken)
         {
             await using var proxy = new TcpFaultProxy(server.Url);
+            await using var memberProxy = new TcpFaultProxy(server.Url);
             await using var host = new RaceClientSession(hostPlatform);
             await using var member = new RaceClientSession(memberPlatform);
             Observe(host, hostEvents, () => Interlocked.Increment(ref hostReconnecting),
@@ -104,7 +105,7 @@ internal static class RaceTransportJourneys
                 new RaceRoomCreateRequest("host", RaceTerrariaCompatibility.Id), cancellationToken));
             string roomCode = state.RoomCode;
             Result.RoomCode = roomCode;
-            Success(await member.JoinRoomAsync(proxy.Url,
+            Success(await member.JoinRoomAsync(memberProxy.Url,
                 new RaceRoomJoinRequest(roomCode, "member", RaceTerrariaCompatibility.Id), cancellationToken));
             await WaitAsync(() => host.State?.Players.Count == 2, "The host did not receive the member roster.", cancellationToken);
             CheckIdentities(host.State!);
@@ -147,7 +148,7 @@ internal static class RaceTransportJourneys
             state = Success(await host.StartRaceAsync(cancellationToken));
             await VerifyStartAndProgressAsync(host, member, state, "first", cancellationToken);
 
-            Result.DroppedTcpConnections = proxy.DropConnections();
+            Result.DroppedTcpConnections = proxy.DropConnections() + memberProxy.DropConnections();
             Check(Result.DroppedTcpConnections >= 2, "The fault proxy must interrupt both established client transports.");
             await WaitAsync(() => Volatile.Read(ref hostReconnecting) > 0 && Volatile.Read(ref memberReconnecting) > 0,
                 "Both production sessions must enter automatic reconnect after a real socket interruption.", cancellationToken);
@@ -171,7 +172,7 @@ internal static class RaceTransportJourneys
                 await Task.Delay(200, cancellationToken);
                 Success(await host.JoinRoomAsync(proxy.Url,
                     new RaceRoomJoinRequest(roomCode, "host", RaceTerrariaCompatibility.Id), cancellationToken));
-                Success(await member.JoinRoomAsync(proxy.Url,
+                Success(await member.JoinRoomAsync(memberProxy.Url,
                     new RaceRoomJoinRequest(roomCode, "member", RaceTerrariaCompatibility.Id), cancellationToken));
                 await WaitAsync(() => BothPlayersConnected(host.State) && BothPlayersConnected(member.State),
                     "Explicit serial reconnection did not recover the test room for subsequent checks.", cancellationToken);
@@ -185,9 +186,20 @@ internal static class RaceTransportJourneys
             await VerifyDownloadAsync(member, "member-after-reconnect", hash, cancellationToken);
 
             string firstDigest = host.State.Determinism!.CreateDigest();
+            var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            memberProxy.HoldNewConnectionsUntil(release.Task);
+            memberProxy.DropConnections();
+            await WaitAsync(() => host.State?.Players.Any(player => player.Nickname == "member" &&
+                player.ServerConnectionStatus == RaceServerConnectionStatus.Disconnected) == true,
+                "The host did not see the member disconnect before restart.", cancellationToken);
             state = Success(await host.RestartRaceAsync(cancellationToken));
+            release.SetResult();
             long secondRevision = state.PackageRevision;
-            await WaitAsync(() => member.State?.PackageRevision == secondRevision, "The member did not receive the restart package.", cancellationToken);
+            await WaitAsync(() => member.State?.PackageRevision == secondRevision &&
+                member.ConnectionStatus == RaceServerConnectionStatus.Connected && BothPlayersConnected(host.State),
+                "The member did not resume into the restarted package.", cancellationToken);
+            Check(memberEvents.Count(item => item == "package:Restarted") == 1,
+                "A missed restart must be delivered once even when the world has not changed.");
             Check(secondRevision == firstRevision + 1 && state.ScheduledStartUtc is null &&
                 state.Players.All(player => player.CompletedSplitCount == 0 && !player.IsReady && player.PlayerFileStatus == RacePlayerFileStatus.Waiting),
                 "Restart must increment the revision and reset progress, readiness and preparation.");
@@ -203,6 +215,9 @@ internal static class RaceTransportJourneys
                 new RaceSplitReport(roomCode, "member", 1, "split-1", 2000) { PackageRevision = firstRevision, RunId = "member-first" }, cancellationToken);
             Check(!stale.Succeeded && stale.ErrorCode == RaceErrors.StalePackage, "Old-package progress must remain rejected after restarting and starting again.");
             await VerifyEventIdentityAsync(host, member, state, cancellationToken);
+            state = Success(await host.RestartRaceAsync(cancellationToken));
+            await WaitAsync(() => memberEvents.Count(item => item == "package:Restarted") == 2,
+                "An online restart must still be delivered exactly once.", cancellationToken);
 
             state = Success(await host.KickPlayerAsync("member", cancellationToken));
             Check(state.Players.Count == 1 && state.Players[0].Nickname == "host", "The host kick must remove the target from the authoritative room roster.");
@@ -212,8 +227,7 @@ internal static class RaceTransportJourneys
                 new RaceSplitReport(roomCode, "member", 1, "split-1", 2000) { PackageRevision = secondRevision, RunId = "member-second" }, cancellationToken);
             Check(!kickedProgress.Succeeded, "A kicked member must not report additional Race progress.");
             await member.LeaveLocalAsync();
-            state = Success(await host.RestartRaceAsync(cancellationToken));
-            Success(await member.JoinRoomAsync(proxy.Url,
+            Success(await member.JoinRoomAsync(memberProxy.Url,
                 new RaceRoomJoinRequest(roomCode, "member", RaceTerrariaCompatibility.Id), cancellationToken));
             await WaitAsync(() => host.State?.Players.Count == 2, "The host did not observe the new member after kick.", cancellationToken);
             state = Success(await host.CloseRoomAsync(cancellationToken));

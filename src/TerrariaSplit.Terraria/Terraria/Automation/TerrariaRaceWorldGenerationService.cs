@@ -33,7 +33,7 @@ public sealed class TerrariaRaceWorldGenerationService : ITerrariaRaceWorldGener
         if (!capability.CanAttempt)
             return TerrariaRaceWorldGenerationResult.Failure("The TerrariaServer build cannot generate a Race world: " + capability.Diagnostic);
 
-        AutoCreateWorldSettings generationSettings = CloneRaceSettings(settings);
+        AutoCreateWorldSettings generationSettings = RaceGenerationOptions.Snapshot(settings);
         using HeadlessWorldGenResult result = await generator.GenerateAsync(
             serverTarget.Value,
             appLanguage,
@@ -41,19 +41,15 @@ public sealed class TerrariaRaceWorldGenerationService : ITerrariaRaceWorldGener
             seedText,
             worldName,
             cancellationToken,
-            CreateRaceProgressMapper(progress, progressMaximum),
+            RaceGenerationOptions.MapProgress(progress, progressMaximum),
             skipSeedFilter: seedFilterAlreadyAccepted);
         if (!string.IsNullOrWhiteSpace(result.FailureDetail))
             return TerrariaRaceWorldGenerationResult.Failure(result.FailureDetail, result.Retryable);
         if (!result.Keep || string.IsNullOrWhiteSpace(result.WorldPath) || !File.Exists(result.WorldPath))
             return TerrariaRaceWorldGenerationResult.Failure("TerrariaServer.exe did not produce a matching world file.", retryable: true);
-        string installedPath = InstallWorld(result.WorldPath, worldName);
+        string directory = await TerrariaSavePaths.GetRaceWorldDirectoryAsync(cancellationToken).ConfigureAwait(false);
+        string installedPath = InstallWorld(result.WorldPath, worldName, directory);
         return TerrariaRaceWorldGenerationResult.Success(installedPath);
-    }
-
-    public static int CalculateSeedFilterConcurrency(int logicalProcessorCount)
-    {
-        return WorldSeedFilterEvaluator.CalculateParallelism(logicalProcessorCount);
     }
 
     public async Task<TerrariaRaceSeedFilterBatchResult> FilterSeedBatchAsync(
@@ -83,7 +79,7 @@ public sealed class TerrariaRaceWorldGenerationService : ITerrariaRaceWorldGener
 
         if (!serverTarget.Value.FilteringCapability.CanAttempt)
             return TerrariaRaceSeedFilterBatchResult.Fatal(seedTexts.Count, serverTarget.Value.FilteringCapability.Diagnostic);
-        AutoCreateWorldSettings filterSettings = CloneRaceSettings(settings);
+        AutoCreateWorldSettings filterSettings = RaceGenerationOptions.Snapshot(settings);
         TerrariaResourceJudgeVersion judgeVersion = serverTarget.Value.FilteringBuild.Version;
         var predictions = await evaluator.EvaluateBatchAsync(
             filterSettings, seedTexts, judgeVersion, cancellationToken).ConfigureAwait(false);
@@ -97,52 +93,9 @@ public sealed class TerrariaRaceWorldGenerationService : ITerrariaRaceWorldGener
         generator.Dispose();
     }
 
-    private static AutoCreateWorldSettings CloneRaceSettings(AutoCreateWorldSettings settings)
+    private static string InstallWorld(string sourcePath, string worldName, string worldsDirectory)
     {
-        return new AutoCreateWorldSettings
-        {
-            WorldSize = settings.WorldSize,
-            WorldDifficulty = settings.WorldDifficulty,
-            WorldEvil = settings.WorldEvil,
-            SpecialSeeds = settings.SpecialSeeds,
-            SecretSeeds = settings.SecretSeeds,
-            EnableSeedFiltering = settings.EnableSeedFiltering,
-            EnablePyramidFilter = settings.EnablePyramidFilter,
-            PyramidFilterItemMask = settings.PyramidFilterItemMask,
-            PyramidFilterCoinPileMinimum = settings.PyramidFilterCoinPileMinimum,
-            PyramidMaximumDepth = settings.PyramidMaximumDepth,
-            RequireCrimsonBetweenDungeonAndSpawn = settings.RequireCrimsonBetweenDungeonAndSpawn,
-            CrimsonDistance = settings.CrimsonDistance,
-            JungleRouteDepth = settings.JungleRouteDepth,
-            StarfuryMaximumDistance = settings.StarfuryMaximumDistance,
-            FinchStaffMaximumDistance = settings.FinchStaffMaximumDistance,
-            DungeonEntranceMask = settings.DungeonEntranceMask,
-            TreeScoreMinimum = settings.TreeScoreMinimum,
-            HookGemMask = settings.HookGemMask,
-            ResourceFilterItemMask = settings.ResourceFilterItemMask,
-            ResourceFilterLifeCrystalMinimum = settings.ResourceFilterLifeCrystalMinimum,
-            ResourceFilterSpelunkerPotionMinimum = settings.ResourceFilterSpelunkerPotionMinimum,
-            ResourceFilterFeatherfallPotionMinimum = settings.ResourceFilterFeatherfallPotionMinimum,
-            PreserveExistingSaves = true
-        };
-    }
-
-    private static IProgress<int>? CreateRaceProgressMapper(IProgress<int>? progress, int progressMaximum)
-    {
-        int maximum = Math.Clamp(progressMaximum, 0, 100);
-        return progress is null
-            ? null
-            : new Progress<int>(percent =>
-            {
-                int clamped = Math.Clamp(percent, 0, 100);
-                progress.Report(Math.Clamp((int)Math.Round(clamped * maximum / 100d), 0, maximum));
-            });
-    }
-
-    private static string InstallWorld(string sourcePath, string worldName)
-    {
-        string worldsDirectory = Path.Combine(TerrariaSavePaths.SaveRoot(), "Worlds");
-        Directory.CreateDirectory(worldsDirectory);
+        using var pin = WindowsSaveSession.PinDirectory(worldsDirectory);
         string stem = SanitizeFileStem(string.IsNullOrWhiteSpace(worldName)
             ? "TerrariaRace"
             : worldName);

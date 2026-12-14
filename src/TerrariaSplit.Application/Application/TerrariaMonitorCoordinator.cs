@@ -20,6 +20,9 @@ public sealed class TerrariaMonitorCoordinator : IDisposable
     private readonly WatcherRuntimeProcessor runtimeProcessor;
     private readonly RuntimeCommandSequencer runtimeCommands;
     private readonly WatcherLoop watcherLoop;
+    private TerrariaWatcherDiagnostics lastGoodDiagnostics = TerrariaWatcherDiagnosticsDefaults.Empty;
+    private bool diagnosticsUnavailable;
+    private bool pollFailed;
     private int currentRunPhaseValue;
     private long readyWatcherPollIntervalTicks = WatcherRunningPollInterval.Ticks;
     private bool disposed;
@@ -60,7 +63,8 @@ public sealed class TerrariaMonitorCoordinator : IDisposable
             (completion, lastPublished, heartbeatInterval) =>
                 ShouldPublishWatcherCompletion(completion, lastPublished, heartbeatInterval),
             WatcherScanPollInterval,
-            WatcherHeartbeatInterval);
+            WatcherHeartbeatInterval,
+            this.logError);
         CurrentSnapshot = new TerrariaWatchSnapshot(
             false,
             null,
@@ -156,9 +160,10 @@ public sealed class TerrariaMonitorCoordinator : IDisposable
     public Task<bool> SubmitRacePenalty(
         ApplicationController controller,
         TimeSpan penalty,
+        Task<bool> confirmation,
         CancellationToken cancellationToken)
     {
-        ApplicationUpdate update = controller.HandleSystemEvent(new RaceTimePenaltySystemEvent(penalty));
+        ApplicationUpdate update = controller.HandleSystemEvent(new RaceTimePenaltySystemEvent(penalty, confirmation));
         if (update.Effects is not [SubmitRuntimeCommandEffect { Command.Kind: RuntimeCommandKind.AddElapsedPenalty } effect])
         {
             return Task.FromResult(false);
@@ -181,12 +186,7 @@ public sealed class TerrariaMonitorCoordinator : IDisposable
         watcherCompletions.Dispose();
         uiScalePatchScheduler.Dispose();
 
-        bool loopCompleted = watcherLoop.Stop(TimeSpan.FromMilliseconds(500));
-
-        if (loopCompleted)
-        {
-            watcher.Dispose();
-        }
+        watcherLoop.Stop(TimeSpan.FromMilliseconds(500), watcher.Dispose);
     }
 
     internal static TimeSpan GetNextWatcherPollInterval(TerrariaWatchSnapshot snapshot, SplitTimerPhase runPhase)
@@ -239,7 +239,20 @@ public sealed class TerrariaMonitorCoordinator : IDisposable
         try
         {
             TerrariaWatchSnapshot snapshot = watcher.Poll();
-            TerrariaWatcherDiagnostics diagnostics = watcher.GetDiagnostics();
+            Exception? error = null;
+            try
+            {
+                lastGoodDiagnostics = watcher.GetDiagnostics();
+                diagnosticsUnavailable = false;
+            }
+            catch (Exception ex)
+            {
+                // Optional diagnostics must not turn a valid sample into a
+                // disconnect or cause a second failing call from the error path.
+                if (!diagnosticsUnavailable) error = ex;
+                diagnosticsUnavailable = true;
+            }
+            pollFailed = false;
             long completedTimestamp = Stopwatch.GetTimestamp();
             RuntimeProcessorTickResult runtimeTickResult = runtimeProcessor.Tick(
                 snapshot,
@@ -248,13 +261,13 @@ public sealed class TerrariaMonitorCoordinator : IDisposable
             TimeSpan nextPollInterval = GetNextWatcherPollInterval(snapshot, GetCurrentRunPhase(), GetReadyWatcherPollInterval());
             return new WatcherPollCompletion(
                 snapshot,
-                diagnostics,
+                lastGoodDiagnostics,
                 runtimeTickResult.Snapshot,
                 runtimeTickResult.Events,
                 runtimeCommandSequence,
                 completedTimestamp,
                 nextPollInterval,
-                null);
+                error);
         }
         catch (Exception ex)
         {
@@ -268,20 +281,17 @@ public sealed class TerrariaMonitorCoordinator : IDisposable
                 TerrariaWorldGenerationState.Unknown,
                 false,
                 $"watcher poll failed: {ex.Message}");
-            RuntimeProcessorTickResult runtimeTickResult = runtimeProcessor.Tick(
-                snapshot,
-                completedTimestamp,
-                commandEvents);
-            TimeSpan nextPollInterval = GetNextWatcherPollInterval(snapshot, GetCurrentRunPhase(), GetReadyWatcherPollInterval());
+            bool report = !pollFailed;
+            pollFailed = true;
             return new WatcherPollCompletion(
                 snapshot,
-                watcher.GetDiagnostics(),
-                runtimeTickResult.Snapshot,
-                runtimeTickResult.Events,
+                lastGoodDiagnostics,
+                runtimeProcessor.CaptureSnapshot(completedTimestamp),
+                commandEvents,
                 runtimeCommandSequence,
                 completedTimestamp,
-                nextPollInterval,
-                ex);
+                WatcherProcessLookupInterval,
+                report ? ex : null);
         }
     }
 

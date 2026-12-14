@@ -4,11 +4,11 @@ public sealed class AppContextRuntimeDataPaths : IRuntimeDataPaths
 {
     public static AppContextRuntimeDataPaths Default { get; } = new();
 
-    private readonly string baseDirectory;
+    public string UserDataRoot { get; }
 
     public AppContextRuntimeDataPaths(string? baseDirectory = null)
     {
-        this.baseDirectory = baseDirectory ?? GetUserDirectory();
+        UserDataRoot = baseDirectory ?? GetUserDirectory();
     }
 
     private static string GetUserDirectory()
@@ -21,9 +21,9 @@ public sealed class AppContextRuntimeDataPaths : IRuntimeDataPaths
         return Path.Combine(root, "TerrariaSplit");
     }
 
-    public string DataDirectory => Path.Combine(baseDirectory, "Data");
+    public string DataDirectory => Path.Combine(UserDataRoot, "Data");
 
-    public string SettingsDirectory => Path.Combine(baseDirectory, "Settings");
+    public string SettingsDirectory => Path.Combine(UserDataRoot, "Settings");
 
     public string RoutesDirectory => Path.Combine(DataDirectory, "routes");
 
@@ -35,9 +35,9 @@ public sealed class AppContextRuntimeDataPaths : IRuntimeDataPaths
 
     public string PersonalBestSegmentsDirectory => Path.Combine(DataDirectory, "personal-best-segments");
 
-    public string WorldPoolDirectory => Path.Combine(baseDirectory, "Worlds");
+    public string WorldPoolDirectory => Path.Combine(UserDataRoot, "Worlds");
 
     public string WorldPoolScratchDirectory => Path.Combine(WorldPoolDirectory, "scratch");
 
-    public string LogPath => Path.Combine(baseDirectory, "terrariasplit.log");
+    public string LogPath => Path.Combine(UserDataRoot, "terrariasplit.log");
 }

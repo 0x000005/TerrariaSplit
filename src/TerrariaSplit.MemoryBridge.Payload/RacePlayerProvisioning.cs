@@ -3,7 +3,6 @@ using System.IO;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
-using System.Threading;
 using System.Windows.Forms;
 using TerrariaSplit.Infrastructure.Windows;
 
@@ -97,7 +96,7 @@ namespace TerrariaSplit.MemoryBridge.Payload
                 return PlayerCreationNotReady();
             }
 
-            var request = new MainThreadPlayerCreationRequest();
+            var request = new GameThreadRequest<PayloadCommandResult>();
             Action action = delegate
             {
                 if (!request.TryBegin())
@@ -121,26 +120,16 @@ namespace TerrariaSplit.MemoryBridge.Payload
             }
             catch (Exception ex)
             {
-                if (request.TryCancelBeforeStart())
-                {
-                    request.Dispose();
-                    return new PayloadCommandResult(42, "The Race player creation action could not be queued: " + Unwrap(ex).Message, false);
-                }
-
-                request.Wait();
+                request.TryCancelBeforeStart(new PayloadCommandResult(42,
+                    "The Race player creation action could not be queued: " + Unwrap(ex).Message, false));
             }
 
-            if (!request.Wait(TimeSpan.FromSeconds(10)) && request.TryCancelBeforeStart())
-            {
-                request.Dispose();
-                return new PayloadCommandResult(44, "The Race player creation action timed out before it started.", false);
-            }
+            if (!request.Completion.Wait(TimeSpan.FromSeconds(10)))
+                request.TryCancelBeforeStart(new PayloadCommandResult(44,
+                    "The Race player creation action timed out before it started.", false));
 
-            // If the action started at the timeout boundary, it already owns the save operation.
-            // Waiting for completion keeps the returned path and the on-disk player in one state.
-            request.Wait();
-            PayloadCommandResult result = request.Result;
-            request.Dispose();
+            // A running action owns the save. Return its actual outcome, not a timeout.
+            PayloadCommandResult result = request.Completion.Result;
             return result ?? new PayloadCommandResult(43, "The Race player creator returned no result.", false);
         }
 
@@ -440,48 +429,5 @@ namespace TerrariaSplit.MemoryBridge.Payload
             return exception;
         }
 
-        private sealed class MainThreadPlayerCreationRequest : IDisposable
-        {
-            private const int Pending = 0;
-            private const int Running = 1;
-            private const int Completed = 2;
-            private const int Canceled = 3;
-            private readonly ManualResetEvent completed = new ManualResetEvent(false);
-            private int state;
-
-            public PayloadCommandResult Result { get; private set; }
-
-            public bool TryBegin()
-            {
-                return Interlocked.CompareExchange(ref state, Running, Pending) == Pending;
-            }
-
-            public bool TryCancelBeforeStart()
-            {
-                return Interlocked.CompareExchange(ref state, Canceled, Pending) == Pending;
-            }
-
-            public void Complete(PayloadCommandResult result)
-            {
-                Result = result;
-                Interlocked.Exchange(ref state, Completed);
-                completed.Set();
-            }
-
-            public bool Wait(TimeSpan timeout)
-            {
-                return completed.WaitOne(timeout);
-            }
-
-            public void Wait()
-            {
-                completed.WaitOne();
-            }
-
-            public void Dispose()
-            {
-                completed.Dispose();
-            }
-        }
     }
 }

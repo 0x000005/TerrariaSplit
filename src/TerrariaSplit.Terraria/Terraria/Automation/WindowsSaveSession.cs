@@ -21,7 +21,13 @@ internal sealed class WindowsSaveSession : IDisposable
 
     public static async Task<WindowsSaveSession> OpenAsync(TerrariaGameSession game, CancellationToken token)
     {
-        var layout = await TerrariaRuntimeLayoutCache.Shared.GetAsync(game.Identity, null, token);
+        var layout = await TerrariaRuntimeLayoutCache.Shared.GetAsync(game.Identity, null, token).ConfigureAwait(false);
+        return await Task.Run(() => Bind(game, layout.Core, token), token).ConfigureAwait(false);
+    }
+
+    private static WindowsSaveSession Bind(TerrariaGameSession game, TerrariaCoreMemoryLayout layout, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
         var session = new WindowsSaveSession(game.OpenProcess());
         try
         {
@@ -30,7 +36,7 @@ internal sealed class WindowsSaveSession : IDisposable
                 token.ThrowIfCancellationRequested();
                 game.Lifetime.ThrowIfCancellationRequested();
                 if (session.process.HasExited) throw new IOException("The bound Terraria process ended.");
-                return ReadPaths(session.memory, layout.Core);
+                return ReadPaths(session.memory, layout);
             }
 
             GameSavePaths paths = Read();

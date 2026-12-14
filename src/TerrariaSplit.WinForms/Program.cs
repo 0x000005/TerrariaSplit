@@ -60,6 +60,8 @@ internal static class Program
             return 1;
         }
 
+        using var instance = Client.ClientLifetime.TryAcquire();
+        if (instance is null) return 0;
         StartupDiagnostics.RecordTrace("ManagedEntry");
         ApplicationConfiguration.Initialize();
         try

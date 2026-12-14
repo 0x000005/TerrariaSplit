@@ -31,7 +31,7 @@ internal sealed class LinuxRaceWorldGenerationService : ITerrariaRaceWorldGenera
         if (server is null)
             return TerrariaRaceWorldGenerationResult.Failure("An official native Linux TerrariaServer 1.4.6.x installation was not found.");
 
-        AutoCreateWorldSettings snapshot = CreateSettingsSnapshot(settings);
+        AutoCreateWorldSettings snapshot = RaceGenerationOptions.Snapshot(settings);
         LinuxAcceptedWorldSeed? accepted = null;
         if (seedFilterAlreadyAccepted)
         {
@@ -60,7 +60,7 @@ internal sealed class LinuxRaceWorldGenerationService : ITerrariaRaceWorldGenera
         string outputDirectory = RaceWorldWorkspaceFiles.GenerationOutputDirectory;
         LinuxWorldGenerationResult result = await activeGenerator.GenerateAcceptedAsync(server.ServerPath!, accepted,
             outputDirectory, cancellation.Token, worldName,
-            CreateRaceProgressMapper(progress, progressMaximum), appLanguage).ConfigureAwait(false);
+            RaceGenerationOptions.MapProgress(progress, progressMaximum), appLanguage).ConfigureAwait(false);
         if (!result.Succeeded)
             return TerrariaRaceWorldGenerationResult.Failure(result.Diagnostic, result.Rejected);
         if (!RaceWorldWorkspaceFiles.IsGeneratedWorldPath(result.WorldPath) || !File.Exists(result.WorldPath))
@@ -102,7 +102,7 @@ internal sealed class LinuxRaceWorldGenerationService : ITerrariaRaceWorldGenera
         var keys = new string[seedTexts.Count];
         for (int index = 0; index < seedTexts.Count; index++)
         {
-            AutoCreateWorldSettings snapshot = CreateSettingsSnapshot(settings);
+            AutoCreateWorldSettings snapshot = RaceGenerationOptions.Snapshot(settings);
             keys[index] = CreateCandidateKey(snapshot, server.Version!, seedTexts[index]);
             snapshot = TerrariaWorldSeedOptions.ResolveRandomEvil(snapshot, () => Random.Shared.Next(1, 3));
             TerrariaCopiedSeed copied = CreateCopiedSeed(snapshot, seedTexts[index]);
@@ -141,14 +141,6 @@ internal sealed class LinuxRaceWorldGenerationService : ITerrariaRaceWorldGenera
         static installation => installation.ServerPath is not null &&
             Version.TryParse(installation.Version, out Version? version) && TerrariaBuilds.IsRaceVersion(version));
 
-    private static AutoCreateWorldSettings CreateSettingsSnapshot(AutoCreateWorldSettings settings)
-    {
-        AutoCreateWorldSettings snapshot = AppSettingsCloner.CloneAutoCreateWorldSettings(settings);
-        snapshot.FixedSeed = string.Empty;
-        snapshot.PreserveExistingSaves = true;
-        return snapshot;
-    }
-
     private static TerrariaCopiedSeed CreateCopiedSeed(AutoCreateWorldSettings settings, string seedText) =>
         TerrariaCopiedSeedBuilder.Create(settings, seedText.Trim(),
             TerrariaWorldSeedOptions.EvilCode(settings.WorldEvil, () => Random.Shared.Next(1, 3)));
@@ -156,11 +148,4 @@ internal sealed class LinuxRaceWorldGenerationService : ITerrariaRaceWorldGenera
     private static string CreateCandidateKey(AutoCreateWorldSettings settings, string serverVersion, string seedText) =>
         WorldPoolSignature.From(settings, LanguageNames.English, serverVersion) + "|raceSeed=" +
             Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(seedText.Trim()));
-
-    private static IProgress<int>? CreateRaceProgressMapper(IProgress<int>? progress, int progressMaximum)
-    {
-        int maximum = Math.Clamp(progressMaximum, 0, 100);
-        return progress is null ? null : new Progress<int>(percent =>
-            progress.Report(Math.Clamp((int)Math.Round(Math.Clamp(percent, 0, 100) * maximum / 100d), 0, maximum)));
-    }
 }

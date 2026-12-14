@@ -58,7 +58,7 @@ internal sealed class ModernCreationPlan(AutoCreateWorldSettings settings)
         yield return new(WorldMenuAction.Size, Size);
         yield return new(WorldMenuAction.Difficulty, Mode);
         yield return new(WorldMenuAction.Evil, Evil);
-        if (settings.SkipAdvancedSeedMenu && AutoCreateSeedMenuPolicy.CanSkip(settings)) yield break;
+        if (AutoCreateSeedMenuPolicy.ShouldSkip(settings)) yield break;
         yield return new(WorldMenuAction.Advanced);
         foreach (string special in AutoCreateSpecialWorldSeed.ParseList(settings.SpecialSeeds))
             yield return new(WorldMenuAction.Special, AutoCreateSpecialWorldSeed.MenuIndex(special), special);
@@ -72,32 +72,20 @@ internal sealed class ModernCreationPlan(AutoCreateWorldSettings settings)
         bool[]? options, IReadOnlyList<string>? secrets, string? layoutError = null)
     {
         string text = input.Trim();
-        string remaining = text;
-        static bool ReadCode(ref string value, out int code)
+        if (TerrariaWorldSeedMetadata.TryParseCopied(text, out var copied))
         {
-            int separator = value.IndexOf('.');
-            code = 0;
-            if (separator < 0 || !int.TryParse(value.AsSpan(0, separator), out code)) return false;
-            value = value[(separator + 1)..];
-            return true;
-        }
-        // Copied seeds are parsed by Terraria into settings, a secret-seed list, and the numeric/text seed.
-        if (ReadCode(ref remaining, out int size) && size is >= 1 and <= 3 &&
-            ReadCode(ref remaining, out int difficulty) && difficulty is >= 1 and <= 4 &&
-            ReadCode(ref remaining, out int copiedEvil) && copiedEvil is >= 1 and <= 2)
-        {
-            _ = ReadCode(ref remaining, out int mask); // Terraria permits the special-seed mask to be omitted.
             if (layoutError is not null) throw new InvalidDataException(layoutError);
             string[] serializedOrder = [AutoCreateSpecialWorldSeed.Drunk, AutoCreateSpecialWorldSeed.NotTheBees,
                 AutoCreateSpecialWorldSeed.ForTheWorthy, AutoCreateSpecialWorldSeed.Celebration, AutoCreateSpecialWorldSeed.TheConstant,
                 AutoCreateSpecialWorldSeed.Remix, AutoCreateSpecialWorldSeed.NoTraps, AutoCreateSpecialWorldSeed.Zenith, AutoCreateSpecialWorldSeed.Skyblock];
             var expectedOptions = new bool[serializedOrder.Length + 1];
             for (int bit = 0; bit < serializedOrder.Length; bit++)
-                expectedOptions[AutoCreateSpecialWorldSeed.MenuIndex(serializedOrder[bit])] = (mask & (1 << bit)) != 0;
+                expectedOptions[AutoCreateSpecialWorldSeed.MenuIndex(serializedOrder[bit])] = (copied.SpecialSeedMask & (1 << bit)) != 0;
             ApplyDependencies(expectedOptions);
-            return secrets is not null && seed is not null && string.Join("|", secrets.Append(seed)) == remaining &&
+            return secrets is not null && seed is not null && string.Join("|", secrets.Append(seed)) == copied.SeedText &&
                 options is not null && options.SequenceEqual(expectedOptions) &&
-                width == (size == 1 ? 4200 : size == 2 ? 6400 : 8400) && mode == difficulty - 1 && evil == copiedEvil - 1;
+                width == (copied.SizeCode == 1 ? 4200 : copied.SizeCode == 2 ? 6400 : 8400) &&
+                mode == copied.DifficultyCode - 1 && evil == (copied.HasCrimson ? 1 : 0);
         }
         return seed == text || seed == "" && secrets is not null && secrets.Contains(text, StringComparer.Ordinal);
     }

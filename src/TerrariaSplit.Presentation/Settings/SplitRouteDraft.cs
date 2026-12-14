@@ -41,28 +41,7 @@ internal sealed class SplitRouteDraft(List<SplitRouteEntry>? entries = null)
         return SplitSettingsRouteIdFactory.CreateUniqueSplitId(preferredId, seenIds, Entries.Count + 1);
     }
 
-    public void NormalizeAttachedRouteFlags()
-    {
-        bool hasFollowingEnabledAnchor = false;
-        for (int i = Entries.Count - 1; i >= 0; i--)
-        {
-            SplitRouteEntry entry = Entries[i];
-            if (!entry.Enabled)
-            {
-                continue;
-            }
-
-            if (entry.IsAttached && !hasFollowingEnabledAnchor)
-            {
-                entry.IsAttached = false;
-            }
-
-            if (!entry.IsAttached)
-            {
-                hasFollowingEnabledAnchor = true;
-            }
-        }
-    }
+    public void NormalizeAttachedRouteFlags() => SettingsNormalizer.NormalizeAttachedRouteFlags(Entries);
 
     public bool CanEntryAttachToFollowingAnchor(int index, bool? enabled = null)
     {

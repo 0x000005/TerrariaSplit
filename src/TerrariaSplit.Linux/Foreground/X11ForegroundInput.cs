@@ -283,7 +283,7 @@ public sealed class X11ForegroundInput : IDisposable
         {
             // Bound validation and one input request are serialized by the server, closing
             // the focus-change race between checking the target and dispatching system input.
-            connection.GrabServer();
+            connection.GrabServer(processId);
             grabbed = true;
             action();
             detail = allowStopped ? "Released session-owned input." :

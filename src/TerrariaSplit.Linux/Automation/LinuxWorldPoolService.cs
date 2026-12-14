@@ -49,7 +49,7 @@ public sealed class LinuxWorldPoolService : IAsyncDisposable
         public string UnavailableMessage => $"A verified native Terraria {LinuxGameSupport.Family} server is required for the world pool.";
         public PoolServer<LinuxTerrariaInstallation>? Discover() => Resolve(discover().PreferredInstallation);
 
-        public Task<PoolBatch<LinuxAcceptedWorldSeed>> ScreenAsync(LinuxTerrariaInstallation server,
+        public Task<SeedBatch<LinuxAcceptedWorldSeed>> ScreenAsync(LinuxTerrariaInstallation server,
             AutoCreateWorldSettings settings, int priorFailures, CancellationToken token) =>
             generator.ScreenPoolCandidatesAsync(settings, server.Version!,
                 WorldFilterRequest.IsEnabled(settings) ? CalculateCandidateParallelism(Environment.ProcessorCount) : 1, token, priorFailures);

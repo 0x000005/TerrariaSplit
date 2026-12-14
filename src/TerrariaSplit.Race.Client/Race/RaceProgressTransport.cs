@@ -18,7 +18,7 @@ internal interface IRaceProgressSession
 /// <summary>One reset barrier per run. Progress is ordered; death notifications cannot hold up splits.</summary>
 internal sealed class RaceProgressTransport : IDisposable, IAsyncDisposable
 {
-    private const int MaxAttempts = 4;
+    private const int MaxDeathAttempts = 4;
     private readonly IRaceProgressSession session;
     private readonly Action<string> logDebug;
     private readonly Action<Exception, string> logError;
@@ -38,7 +38,7 @@ internal sealed class RaceProgressTransport : IDisposable, IAsyncDisposable
     }
 
     private sealed record Submission(string? Key, string Operation, Func<CancellationToken, Task<Reply>> Send);
-    private enum SendOutcome { Acknowledged, Rejected, RetryLater }
+    private enum SendOutcome { Acknowledged, Rejected }
     private readonly record struct Reply(bool Succeeded, string ErrorCode, string Message)
     {
         public static async Task<Reply> From<T>(Task<RaceOperationResult<T>> request)
@@ -166,7 +166,7 @@ internal sealed class RaceProgressTransport : IDisposable, IAsyncDisposable
             run.Prepared.TrySetResult();
             var reset = new Submission(null, "reset", ct => Reply.From(session.ResetProgressAsync(run.Revision, run.Id, ct)));
             if (await SendAsync(reset, token).ConfigureAwait(false) != SendOutcome.Acknowledged) return;
-            await Task.WhenAll(DrainAsync(run, run.Progress.Reader, token), DrainAsync(run, run.Deaths.Reader, token)).ConfigureAwait(false);
+            await Task.WhenAll(DrainAsync(run.Progress.Reader, token), DrainAsync(run.Deaths.Reader, token)).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception ex) { logError(ex, "Race progress processing failed."); }
@@ -180,14 +180,13 @@ internal sealed class RaceProgressTransport : IDisposable, IAsyncDisposable
         }
     }
 
-    private async Task DrainAsync(Run run, ChannelReader<Submission> queue, CancellationToken token)
+    private async Task DrainAsync(ChannelReader<Submission> queue, CancellationToken token)
     {
         await foreach (Submission item in queue.ReadAllAsync(token).ConfigureAwait(false))
         {
             // A future status snapshot includes already reported splits. Keep permanent rejections
             // in the same deduplication set as acknowledgements until this run ends.
-            if (await SendAsync(item, token).ConfigureAwait(false) == SendOutcome.RetryLater && item.Key is not null)
-                run.Scheduled.TryRemove(item.Key, out _);
+            await SendAsync(item, token).ConfigureAwait(false);
         }
     }
 
@@ -212,10 +211,10 @@ internal sealed class RaceProgressTransport : IDisposable, IAsyncDisposable
                     logDebug($"Race {item.Operation} rejected: {reply.ErrorCode}; {reply.Message}");
                     return SendOutcome.Rejected;
                 }
-                if (attempt == MaxAttempts)
+                if (item.Operation == "death" && attempt >= MaxDeathAttempts)
                 {
                     logError(new InvalidOperationException(reply.Message), $"Race {item.Operation} was not accepted.");
-                    return SendOutcome.RetryLater;
+                    return SendOutcome.Rejected;
                 }
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
@@ -223,14 +222,16 @@ internal sealed class RaceProgressTransport : IDisposable, IAsyncDisposable
             {
                 bool transient = ex is IOException or HttpRequestException or TimeoutException or
                     OperationCanceledException or InvalidOperationException;
-                if (attempt == MaxAttempts || !transient)
+                if (!transient || (item.Operation == "death" && attempt >= MaxDeathAttempts))
                 {
                     logError(ex, $"Race {item.Operation} upload failed.");
-                    return transient ? SendOutcome.RetryLater : SendOutcome.Rejected;
+                    return SendOutcome.Rejected;
                 }
             }
             logDebug($"Retrying Race {item.Operation} upload after attempt {attempt}.");
-            await Task.Delay(TimeSpan.FromSeconds(1 << (attempt - 1)), clock, token).ConfigureAwait(false);
+            // No further snapshot is guaranteed after the last split. Preserve the
+            // same report and run ID, in order, until acknowledgement or run end.
+            await Task.Delay(TimeSpan.FromSeconds(1 << Math.Min(attempt - 1, 3)), clock, token).ConfigureAwait(false);
         }
     }
 

@@ -46,17 +46,16 @@ public sealed class WorldPoolFillService : IDisposable, IAsyncDisposable
             return new(server, version.ToString(), true);
         }
 
-        public async Task<PoolBatch<Candidate>> ScreenAsync(TerrariaServerTarget server,
+        public async Task<SeedBatch<Candidate>> ScreenAsync(TerrariaServerTarget server,
             AutoCreateWorldSettings settings, int priorFailures, CancellationToken token)
         {
             if (!WorldFilterRequest.IsEnabled(settings))
                 return new(true, [new(settings, null)], "Resource filters are disabled.");
             if (!server.FilteringCapability.CanAttempt) return new(false, [], server.FilteringCapability.Diagnostic);
-            if (priorFailures == 0) filter.Reset();
-            var batch = await filter.FilterBatchAsync(settings, server.FilteringBuild.Version, token).ConfigureAwait(false);
-            return new(batch.Failure is null,
-                batch.AcceptedSeeds.Select(seed => new Candidate(seed.GenerationSettings(settings), seed.SeedText)).ToArray(),
-                batch.Failure ?? string.Empty, filter.ConsecutiveCandidateFailures);
+            var batch = await filter.FilterBatchAsync(settings, server.FilteringBuild.Version, token, priorFailures).ConfigureAwait(false);
+            return new(batch.Available,
+                batch.Accepted.Select(seed => new Candidate(seed.GenerationSettings(settings), seed.SeedText)).ToArray(),
+                batch.Diagnostic, batch.ConsecutiveCandidateFailures);
         }
 
         public async Task<PoolWorld> GenerateAsync(TerrariaServerTarget server, Candidate candidate, string language, CancellationToken token)

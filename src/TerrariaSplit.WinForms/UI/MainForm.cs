@@ -108,7 +108,7 @@ internal sealed partial class MainForm : Form
             startupCore.HotkeyManager,
             () => settings,
             () => Handle,
-            () => IsHandleCreated,
+            () => IsHandleCreated && runtimeServices?.SettingsShell.IsOpen != true,
             registerGlobalHotkeys,
             ShowHotkeyWarning);
         RefreshTimerOverlaySettingsSnapshot();

@@ -56,10 +56,12 @@ public static class ReferenceSplitSetService
 
     public static ReferenceSplitSet CreatePersonalBestReferenceSet(AppSettings settings)
     {
+        var rows = SplitConditionDataRows.Describe(settings.Route.SplitRoute);
         return CreateReferenceSet(
             PersonalBestReferenceSetName,
             settings.Comparison.PersonalBestTimes,
-            SplitConditionDataRows.BuildKeys(settings));
+            SplitConditionDataRows.BuildKeys(settings).Concat(rows.Where(group => group.Rows.Count > 1 &&
+                settings.Comparison.PersonalBestTimes.ContainsKey(group.Id)).Select(group => group.Id)));
     }
 
     public static ReferenceSplitSet CreateReferenceSet(

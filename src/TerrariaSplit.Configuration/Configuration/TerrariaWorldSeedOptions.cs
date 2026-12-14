@@ -89,6 +89,14 @@ public static class TerrariaWorldSeedOptions
             : string.Equals(evil, AutoCreateWorldEvil.Crimson, StringComparison.OrdinalIgnoreCase) ? "2" : "1";
     }
 
+    internal static int NormalizeCopiedMask(int mask)
+    {
+        mask &= ZenithDependencyMask | ZenithMask | SkyblockMask;
+        if ((mask & ZenithMask) != 0 || (mask & ZenithDependencyMask) == ZenithDependencyMask)
+            mask |= ZenithDependencyMask | ZenithMask;
+        return mask;
+    }
+
     public static int SpecialSeedMask(string? specialSeeds)
     {
         int mask = 0;

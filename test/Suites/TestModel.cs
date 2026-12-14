@@ -8,6 +8,8 @@ internal enum TestSuite
     Core,
     Flow,
     Windows,
+    Audio,
+    Diagnostics,
     Native,
     Release
 }

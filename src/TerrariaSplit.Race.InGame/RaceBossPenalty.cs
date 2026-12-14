@@ -39,6 +39,11 @@ namespace TerrariaSplit.Race.InGame
             return seconds[GetValueOffset(kind, gameMode) + 1];
         }
 
+        public bool IsFree(RaceBossPenaltyKind kind, int gameMode)
+        {
+            return GetBaseSeconds(kind, gameMode) == 0 && GetProportionalSeconds(kind, gameMode) == 0;
+        }
+
         public long GetMaximumMilliseconds(RaceBossPenaltyKind kinds)
         {
             long maximumSeconds = 0L;
@@ -187,10 +192,11 @@ namespace TerrariaSplit.Race.InGame
             }
 
             double remainingRatio = Math.Min(1d, currentLife / (double)maximumLife);
-            return (long)Math.Round(
+            if (schedule.IsFree(kind, gameMode)) return 0L;
+            return Math.Max(1L, (long)Math.Round(
                 (schedule.GetBaseSeconds(kind, gameMode) +
                     schedule.GetProportionalSeconds(kind, gameMode) * remainingRatio) * 1000d,
-                MidpointRounding.AwayFromZero);
+                MidpointRounding.AwayFromZero));
         }
 
         public static bool IsValidMilliseconds(RaceBossPenaltyKind kind, long milliseconds)
@@ -203,10 +209,18 @@ namespace TerrariaSplit.Race.InGame
             RaceBossPenaltyKind kind,
             long milliseconds)
         {
-            return schedule != null &&
-                AreSupportedKinds(kind) &&
-                milliseconds > 0L &&
-                milliseconds <= schedule.GetMaximumMilliseconds(kind);
+            if (schedule == null || !AreSupportedKinds(kind) || milliseconds < 0L) return false;
+            if (milliseconds > 0L) return milliseconds <= schedule.GetMaximumMilliseconds(kind);
+            if (!IsSupportedKind(kind)) return false;
+            for (int mode = 0; mode < 4; mode++)
+                if (schedule.IsFree(kind, mode)) return true;
+            return false;
+        }
+
+        public static bool CultistDisengaged(bool active, bool dead, float dx, float dy)
+        {
+            const float limit = 5600f;
+            return !active || dead || dx * dx + dy * dy > limit * limit;
         }
 
         public static bool IsSupportedKind(RaceBossPenaltyKind kind)

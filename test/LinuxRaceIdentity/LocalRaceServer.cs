@@ -140,6 +140,7 @@ internal sealed class TcpFaultProxy : IAsyncDisposable
     private readonly ConcurrentBag<Task> relays = [];
     private readonly Uri upstream;
     private readonly Task accepting;
+    private volatile Task? reconnectGate;
     private int nextId;
 
     public TcpFaultProxy(string upstreamUrl)
@@ -156,6 +157,8 @@ internal sealed class TcpFaultProxy : IAsyncDisposable
     }
 
     public string Url { get; }
+
+    public void HoldNewConnectionsUntil(Task release) => reconnectGate = release;
 
     public int DropConnections()
     {
@@ -201,6 +204,7 @@ internal sealed class TcpFaultProxy : IAsyncDisposable
     {
         try
         {
+            if (reconnectGate is { } gate) await gate.WaitAsync(lifetime.Token);
             await connection.Upstream.ConnectAsync(upstream.Host, upstream.Port, lifetime.Token);
             Task forward = connection.Client.GetStream().CopyToAsync(connection.Upstream.GetStream(), lifetime.Token);
             Task backward = connection.Upstream.GetStream().CopyToAsync(connection.Client.GetStream(), lifetime.Token);

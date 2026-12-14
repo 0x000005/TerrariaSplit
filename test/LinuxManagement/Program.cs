@@ -28,6 +28,7 @@ internal static partial class Program
     [STAThread]
     private static int Main(string[] args)
     {
+        if (args is ["--instance-probe", var name]) return ClientLifetimeJourney.Probe(name);
         workspace = FindWorkspace();
         render = args.Contains("--render", StringComparer.OrdinalIgnoreCase);
         AppBuilder.Configure<SmokeApp>().UsePlatformDetect().SetupWithoutStarting();
@@ -41,12 +42,19 @@ internal static partial class Program
             PracticeInputChecks.Run();
             return 0;
         }
+        if (args.Contains("--exit-x11"))
+        {
+            ExitChecks.Run(Path.Combine(workspace, "test", "Temp", "LinuxManagement", Guid.NewGuid().ToString("N")));
+            return 0;
+        }
         if (args.Contains("--route-only", StringComparer.OrdinalIgnoreCase))
         {
             foreach (string language in new[] { LanguageNames.English, LanguageNames.Chinese }) TestRouteEditor(language);
             Console.WriteLine($"PASS: {assertions} route editor assertions; English and Chinese.");
             return 0;
         }
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        ClientLifetimeJourney.Run(timeout.Token).GetAwaiter().GetResult();
         foreach (string language in new[] { LanguageNames.English, LanguageNames.Chinese })
         {
             string root = Path.Combine(workspace, "test", "Temp", "LinuxManagement", Guid.NewGuid().ToString("N"));
@@ -185,7 +193,18 @@ internal static partial class Program
             navigation.SelectedIndex = page;
             Layout(window, window.Width, window.Height);
             if (render && page is 1 or 2 or 3 or 4 or 6 or 7 or 9) Render(window, $"page-{page}-{language}");
-            if (page == 8) CheckHotkeyDisplay(window, "advanced-" + language, 1);
+            bool chinese = LanguageNames.IsChinese(language);
+            if (page == 0)
+                Assert(Controls(window).OfType<TextBlock>().Any(text => text.Text?.EndsWith(chinese
+                    ? "设置窗口打开时快捷键不生效。" : "Hotkeys are inactive while the settings window is open.", StringComparison.Ordinal) == true),
+                    "General explains when timer shortcuts are inactive");
+            if (page == 8)
+            {
+                CheckHotkeyDisplay(window, "advanced-" + language, 1);
+                var advanced = Find<ContentControl>(window, "Page");
+                Assert(Controls(advanced).OfType<Button>().Last().Content?.ToString() ==
+                    (chinese ? "打开数据文件夹" : "Open data folder"), "Advanced ends with the data folder action");
+            }
             Assert(navigation.SelectedIndex == page, "page layout " + page);
         }
         Assert(calls == 0, "browsing settings never applies changes");
